@@ -269,6 +269,55 @@ build/alloyc project --target=thumbv8m.main-none-eabi
 timeout 15 arm-none-eabi-gdb -nx -batch build/alloy/thumbv8m.main-none-eabi/blink.elf -x examples/frdm-mcxn947/verify.gdb
 ```
 
+### Compare stack reports with the board
+
+[check_stack.py](check_stack.py) tests the
+[stack bounds](../../docs/projects.md#stack-and-task-storage) on the device.
+It starts LinkServer itself and loads SRAM only, so stop other debug sessions
+first. It also needs pyserial and the `.resources.json` files from `--stack`.
+
+```sh
+build/alloyc project --target=thumbv8m.main-none-eabi --stack
+python3 examples/frdm-mcxn947/check_stack.py /dev/ttyACM0 build/alloy/thumbv8m.main-none-eabi/blink.elf build/alloy/thumbv8m.main-none-eabi/uart_echo.elf
+```
+
+`running` is the deepest word written over a painted stack in normal use,
+with serial input for the echo programs. For `nested` the debugger stops at
+the deepest reported point, raises each interrupt there in turn and reads the
+stack pointer. These are the results in bytes on the FRDM-MCXN947, built with
+LLVM 23. No run exceeded its bound.
+
+| Image | Level | Reported | Running | Nested |
+|---|---|---|---|---|
+| blink | O0 | 228 | 144 | 224 |
+| blink | O2 | 112 | 72 | 104 |
+| blink | Oz | 112 | 56 | 104 |
+| uart_echo | O0 | 600 | 472 | 592 |
+| uart_echo | O2 | 324 | 248 | 312 |
+| uart_echo | Oz | 364 | 288 | 352 |
+| hal_echo | O0 | 188 | 152 | 184 |
+| hal_echo | O2 | 72 | 32 | 72 |
+| hal_echo | Oz | 100 | 64 | 96 |
+| diagnostic | O0 | 92 | 56 | 88 |
+| diagnostic | O2 | 36 | 0 | 32 |
+| diagnostic | Oz | 60 | 24 | 56 |
+| large_values | O0 | 4956 | 4920 | 4952 |
+| large_values | O2 | 5220 | 4780 | - |
+| large_values | Oz | 4156 | 4120 | 4152 |
+| [tasks](../resources/tasks.alloy) | O0 | 436 | 340 | 432 |
+| [tasks](../resources/tasks.alloy) | O2 | 208 | 100 | 200 |
+| [tasks](../resources/tasks.alloy) | Oz | 188 | 72 | 176 |
+
+The bound allows 4 bytes of alignment for each exception, which the processor
+only uses if needed. That is the whole difference between `Reported` and
+`Nested`. The nested case is forced. In blink, hal_echo, diagnostic and
+large_values, interrupts are off at the deepest point, so the script turns
+them on there and real use stays lower.
+
+large_values is recursive. Its reports use `--assume-stack=descend=1920` at
+O0 and 1696 at O2 and Oz, which is four times the frame of `descend`. At O2
+the deepest path goes through that function and was not forced.
+
 ### Debug Alloy source
 
 With a fresh LinkServer session, build and run the smaller diagnostic.

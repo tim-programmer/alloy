@@ -123,6 +123,9 @@ be the ELF entry point.
 The total assumes one stack. It does not include the additional state saved
 when a non-secure interrupt stops secure code on TrustZone devices.
 
+Bounds for six programs were
+[compared with a board](../examples/frdm-mcxn947/README.md#compare-stack-reports-with-the-board).
+
 ### Tasks
 
 `task_poll` runs [tasks](async.md) on the stack of its caller. Its part
