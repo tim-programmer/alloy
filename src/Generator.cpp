@@ -457,7 +457,7 @@ class Generator {
       return string(id, n.span);
     if (key == "type") {
       if (n.kind == "field" || n.kind == "param" || n.kind == "mut-param" ||
-          n.kind == "shared")
+          n.kind == "shared" || n.kind == "protected")
         return string(id, nodes[n.children[0]].span);
       if (n.kind == "register")
         return string(id, nodes[n.children.back()].span);

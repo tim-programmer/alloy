@@ -1,0 +1,115 @@
+# Critical sections and protected state
+
+Use `#protected` for data that interrupt handlers and the main program both
+change, and `critical` to access it. Each section turns interrupts off and
+restores the previous setting when it ends.
+
+```alloy
+Stats :: struct { samples: u32; sum: u32; }
+#protected stats: Stats = Stats.{0, 0};
+
+#interrupt(16) ADC_IRQHandler :: () {
+    value := read_adc();
+    critical { record(&mut stats, value); }
+}
+
+take_stats :: () -> Stats {
+    critical {
+        result := Stats.{stats.samples, stats.sum};
+        stats = Stats.{0, 0};
+        return result;
+    }
+}
+```
+
+See the [complete example](../examples/critical.alloy). For a single word,
+the [atomic operations](language.md#cortex-m-interrupts-and-shared-words) on
+`#shared` words are still available and do not delay interrupts.
+
+## Protected state
+
+`#protected name: type = value;` declares a module variable. The value must be
+a literal, constant, enum member, `#run` result, or a struct or array of these.
+The type cannot contain references or slices, or values that need `Drop`.
+
+Inside a section, the name works like a local `mut` variable. Functions can
+take `&mut Stats` as usual. The compiler rejects the following.
+
+- Access outside a `critical` block, including in a function called from one.
+  Such a function needs its own section or a reference parameter.
+- References that outlive the section, whether returned, stored or used later
+- Moving the value out. Copy its fields or assign a new value instead.
+- Access that conflicts with a live borrow, also through nested sections
+- Calls that can reach borrowed state. This follows the called functions,
+  every implementation of a trait object method, and destructors.
+
+```alloy
+critical {
+    entry := &mut stats;
+    log_stats();              // error if log_stats uses stats
+    entry.samples += 1;
+}
+```
+
+There is no guard object, so a section cannot be left open, ended early or
+passed around.
+
+## Leaving a section
+
+The previous mask is restored on normal completion, `return` and `?`.
+Sections nest, and one entered with interrupts already off leaves them off.
+The result of a `return` is evaluated inside the section. Deferred calls and
+destructors registered inside it also run before the mask is restored.
+
+A trap does not restore the mask. A failed overflow or bounds check stops
+the program with interrupts off.
+
+## What is masked
+
+On Cortex-M, a section saves PRIMASK, executes `cpsid i`, and later writes the
+saved value back. The compiler keeps memory, register and volatile accesses
+inside. This delays every exception with configurable priority, including
+SysTick and all external interrupts.
+
+It does not cover
+
+- NMI, HardFault and reset. Their handlers must not use protected state.
+- Other cores, DMA and peripherals
+- Secure interrupts, when used from non-secure code
+- Code running unprivileged, where the processor ignores `cpsid`
+- `SVC` inside a section, which escalates to a HardFault
+- C or assembly code that enables interrupts itself, or that calls back
+  into Alloy while protected state is borrowed
+
+A pending interrupt may run a few instructions after the section ends. Keep
+sections short, as their length adds to the latency of every interrupt.
+
+`interrupts_masked()` reads the current state. RV32IM is not supported.
+
+## Test interleavings on the host
+
+Host tests simulate the mask. Inside `#test` functions,
+`simulate_interrupt(Handler, n)` makes a handler pending after `n` preemption
+points. It then runs at the first point with interrupts enabled. There is a
+point on both sides of each mask change, and one before every atomic and
+register operation. Other code cannot observe an interrupt, unless it uses
+`#unsafe` to share memory.
+
+Repeat a test with a growing delay to cover every possible moment.
+
+```alloy
+mut delay: u32 = 0;
+mut pending := false;
+while (!pending) {
+    simulate_interrupt(ADC_IRQHandler, delay);
+    code_under_test();
+    pending = simulate_pending(ADC_IRQHandler);   // true once it came too late
+    delay += 1;
+}
+```
+
+`simulate_mask(true)` acts like a caller that has already turned interrupts
+off. All handlers have the same simulated priority, so they run one at a time
+in vector order. Scheduling a handler again replaces its earlier request.
+The model does not include timing or nested handlers. Host programs outside
+`#test` only track the mask.

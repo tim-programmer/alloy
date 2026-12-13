@@ -142,6 +142,7 @@ denote literal tokens. The C ABI string token includes both double quotes.
 module      = { declaration | foreign | "#unsafe" function | "#test" function
             | "#interrupt" "(" integer ")" function
             | "#shared" name ":" "u32" "=" integer ";"
+            | "#protected" name ":" type "=" expr ";"
             | "#register" "(" ("ro" | "wo" | "rw") "," integer ")" name ":" type ";"
             | ("#import" | "#c_import") string ";" | "#assert" "(" expr ")" ";"
             | enumeration | trait | implementation | generic | insertion | "#run" generator_block
@@ -172,7 +173,7 @@ type        = name ["." name] | ("&" | "*") ["mut"] type | "&" ["mut"] "dyn" nam
             | "[" "]" ["mut"] type | [layout] "[" expr "]" type ;
 layout      = "#aos" | "#soa" ;
 block       = "{" {statement} "}" ;
-statement   = declaration | "defer" expr ";" | "return" [expr] ";" | "#unsafe" block
+statement   = declaration | "defer" expr ";" | "return" [expr] ";" | ("#unsafe" | "critical") block
             | "match" "(" expr ")" "{" arm {"," arm} [","] "}"
             | "#assert" "(" expr ")" ";"
             | "if" "(" expr ")" block ["else" block]
@@ -686,6 +687,10 @@ access this storage. All are sequentially consistent. Add wraps modulo
 atomic extension. Separate operations do not form a transaction. These
 checks do not cover unsafe globals, peripheral races, DMA or interrupt
 latency. Exclusive-store retries may occur under contention.
+
+Use `#protected` state and `critical { ... }` for data larger than a word, or
+for changes that belong together. See [critical sections](critical.md) for the
+checks, the exceptions covered and simulated interrupts in host tests.
 
 ## Embedded standard library
 

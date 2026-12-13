@@ -4,6 +4,7 @@
 #include <llvm/IR/DIBuilder.h>
 #include <llvm/IR/DebugInfo.h>
 #include <llvm/IR/IRBuilder.h>
+#include <llvm/IR/InlineAsm.h>
 #include <llvm/IR/Module.h>
 #include <llvm/IR/Verifier.h>
 #include <llvm/MC/TargetRegistry.h>
@@ -341,8 +342,10 @@ class Backend {
         (n.kind == "unary" && n.value == "-" &&
          nodes[n.children[0]].kind == "literal"))
       return cast<Constant>(expr(id));
+    if (n.kind == "name" && nodes[a.declarations[id]].kind == "constant")
+      return initializer(nodes[a.declarations[id]].children.back());
     if (n.kind != "elements" && n.kind != "construct")
-      fail(id, "module arrays require literal or #run initializers");
+      fail(id, "module storage requires literal or #run initializers");
     SmallVector<Constant *> items;
     for (auto child : n.children)
       items.push_back(initializer(child));
@@ -364,6 +367,15 @@ class Backend {
           cast<ArrayType>(record->getElementType(f)), column));
     }
     return ConstantStruct::get(record, columns);
+  }
+  GlobalVariable *protectedState(Id decl) {
+    auto &state = arrays[decl];
+    if (!state)
+      state = new GlobalVariable(
+          module, type(decl), false, GlobalValue::InternalLinkage,
+          initializer(nodes[decl].children.back()),
+          "alloy.protected." + StringRef(nodes[decl].value));
+    return state;
   }
   GlobalVariable *globalArray(Id decl) {
     if (!arrays.contains(decl)) {
@@ -458,6 +470,8 @@ class Backend {
     auto &c = n.children;
     if (n.kind == "name" && locals.contains(a.declarations[id]))
       return locals.at(a.declarations[id]);
+    if (n.kind == "name" && nodes[a.declarations[id]].kind == "protected")
+      return protectedState(a.declarations[id]);
     if (n.kind == "name" && a.types[id] == "[]<fixed>")
       return globalArray(a.declarations[id]);
     if (n.kind == "unary" && n.value == "*")
@@ -909,11 +923,13 @@ class Backend {
     }
     constexpr auto order = AtomicOrdering::SequentiallyConsistent;
     if (n.value == "atomic_load") {
+      preempt();
       auto load = b.CreateLoad(b.getInt32Ty(), word);
       load->setAtomic(order);
       return load;
     }
     auto value = expr(c[1]);
+    preempt();
     if (n.value == "atomic_store") {
       auto store = b.CreateStore(value, word);
       store->setAtomic(order);
@@ -922,6 +938,157 @@ class Backend {
     return b.CreateAtomicRMW(n.value == "atomic_add" ? AtomicRMWInst::Add
                                                      : AtomicRMWInst::Xchg,
                              word, value, Align(4), order);
+  }
+  // Critical sections disable all interrupts with configurable priority by
+  // setting PRIMASK. The memory clobber keeps other accesses inside.
+  Value *readMask(bool disable) {
+    auto word = b.getInt32Ty();
+    auto code = InlineAsm::get(FunctionType::get(word, {}, false),
+                               disable ? "mrs $0, primask\n\tcpsid i"
+                                       : "mrs $0, primask",
+                               disable ? "=r,~{memory}" : "=r", true);
+    return b.CreateCall(code);
+  }
+  Function *maskHelper(bool enter) {
+    auto &helper = maskHelpers[enter];
+    if (helper)
+      return helper;
+    IRBuilderBase::InsertPointGuard insertion(b);
+    auto word = b.getInt32Ty();
+    auto signature = enter ? FunctionType::get(word, {}, false)
+                           : FunctionType::get(b.getVoidTy(), {word}, false);
+    helper = Function::Create(
+        signature, Function::InternalLinkage,
+        enter ? "alloy.critical.enter" : "alloy.critical.exit", module);
+    helper->addFnAttr(Attribute::AlwaysInline);
+    helper->setDoesNotThrow();
+    SaveAndRestore current(fn, helper);
+    b.SetCurrentDebugLocation({});
+    b.SetInsertPoint(label("entry"));
+    Value *before = nullptr;
+    if (a.target != Target::Host) {
+      if (enter)
+        before = readMask(true);
+      else
+        b.CreateCall(
+            InlineAsm::get(FunctionType::get(b.getVoidTy(), {word}, false),
+                           "msr primask, $0", "r,~{memory}", true),
+            {fn->getArg(0)});
+    } else {
+      preempt();
+      if (enter)
+        before = b.CreateLoad(word, hostMask());
+      b.CreateStore(enter ? cast<Value>(b.getInt32(1)) : fn->getArg(0),
+                    hostMask());
+      preempt();
+    }
+    if (enter)
+      b.CreateRet(before);
+    else
+      b.CreateRetVoid();
+    return helper;
+  }
+  std::map<bool, Function *> maskHelpers;
+
+  // Host tests model one interrupt priority. A scheduled handler becomes
+  // pending after a number of preemption points and then runs at the first
+  // one that has interrupts enabled. Points surround every mask change and
+  // precede every atomic or register access.
+  struct Simulated {
+    GlobalVariable *armed, *delay;
+    Function *handler;
+  };
+  std::map<unsigned, Simulated> simulated;
+  Function *preemption = nullptr;
+  GlobalVariable *maskModel = nullptr;
+  GlobalVariable *hostWord(StringRef name) {
+    return new GlobalVariable(module, b.getInt32Ty(), false,
+                              GlobalValue::InternalLinkage, b.getInt32(0),
+                              name);
+  }
+  GlobalVariable *hostMask() {
+    if (!maskModel)
+      maskModel = hostWord("alloy.mask");
+    return maskModel;
+  }
+  void preempt() {
+    if (!testing)
+      return;
+    if (!preemption)
+      preemption =
+          Function::Create(FunctionType::get(b.getVoidTy(), {}, false),
+                           Function::InternalLinkage, "alloy.preempt", module);
+    b.CreateCall(preemption);
+  }
+  Simulated &simulation(Id handler) {
+    auto vector = a.interrupts.at(handler);
+    auto &entry = simulated[vector];
+    if (!entry.handler)
+      entry = {hostWord("alloy.armed"), hostWord("alloy.delay"),
+               declare(handler)};
+    return entry;
+  }
+  // Emitted last, once every simulated handler is known.
+  void lowerPreemption() {
+    if (!preemption)
+      return;
+    fn = preemption;
+    b.SetCurrentDebugLocation({});
+    b.SetInsertPoint(label("entry"));
+    auto word = b.getInt32Ty();
+    auto zero = b.getInt32(0);
+    for (auto &[vector, s] : simulated) {
+      // Count down, and hold at zero while the handler cannot run.
+      auto left = b.CreateLoad(word, s.delay);
+      auto due = b.CreateICmpEQ(left, zero);
+      b.CreateStore(b.CreateSelect(due, zero, b.CreateSub(left, b.getInt32(1))),
+                    s.delay);
+      b.CreateStore(
+          b.CreateSelect(
+              b.CreateAnd(due, b.CreateICmpEQ(b.CreateLoad(word, s.armed),
+                                              b.getInt32(1))),
+              b.getInt32(2), b.CreateLoad(word, s.armed)),
+          s.armed);
+    }
+    auto busy = simulated.empty() ? nullptr : hostWord("alloy.handling");
+    for (auto &[vector, s] : simulated) {
+      auto run = label("handle"), next = label("next");
+      auto blocked =
+          b.CreateOr(b.CreateLoad(word, hostMask()), b.CreateLoad(word, busy));
+      b.CreateCondBr(b.CreateAnd(b.CreateICmpEQ(blocked, zero),
+                                 b.CreateICmpEQ(b.CreateLoad(word, s.armed),
+                                                b.getInt32(2))),
+                     run, next);
+      b.SetInsertPoint(run);
+      b.CreateStore(zero, s.armed);
+      b.CreateStore(b.getInt32(1), busy);
+      b.CreateCall(s.handler);
+      b.CreateStore(zero, busy);
+      b.CreateBr(next);
+      b.SetInsertPoint(next);
+    }
+    b.CreateRetVoid();
+  }
+  Value *interruptOp(Id id) {
+    auto &n = nodes[id];
+    auto &c = n.children;
+    if (n.value == "interrupts_masked")
+      return b.CreateICmpNE(a.target == Target::Host
+                                ? b.CreateLoad(b.getInt32Ty(), hostMask())
+                                : readMask(false),
+                            b.getInt32(0));
+    if (n.value == "simulate_mask") {
+      auto masked = b.CreateZExt(expr(c[0]), b.getInt32Ty());
+      auto store = b.CreateStore(masked, hostMask());
+      preempt();
+      return store;
+    }
+    auto &s = simulation(a.declarations[c[0]]);
+    if (n.value == "simulate_pending")
+      return b.CreateICmpNE(b.CreateLoad(b.getInt32Ty(), s.armed),
+                            b.getInt32(0));
+    b.CreateStore(expr(c[1]), s.delay);
+    return b.CreateStore(b.getInt32(1), s.armed);
   }
   void vectorEntry(Id id) {
     if (a.target == Target::Host)
@@ -955,9 +1122,13 @@ class Backend {
         fail(id, "register access needs an embedded target or test mode");
       ptr = ConstantExpr::getIntToPtr(b.getInt32(address), b.getPtrTy());
     }
-    if (c.size() == 1)
+    if (c.size() == 1) {
+      preempt();
       return b.CreateLoad(t, ptr, true);
-    return b.CreateStore(expr(c[1]), ptr, true);
+    }
+    auto value = expr(c[1]);
+    preempt();
+    return b.CreateStore(value, ptr, true);
   }
   std::map<Id, GlobalVariable *> metadata;
   Constant *labelBytes(Text value) {
@@ -1159,6 +1330,8 @@ class Backend {
     }
     if (n.kind == "name") {
       Id decl = a.declarations[id];
+      if (nodes[decl].kind == "protected")
+        return b.CreateLoad(type(id), protectedState(decl));
       if (!locals.contains(decl)) {
         if (a.types[id] == "[]<fixed>")
           return b.CreateLoad(type(id), globalArray(decl));
@@ -1180,6 +1353,8 @@ class Backend {
       return atomicAccess(id);
     if (n.kind == "hardware")
       return registerAccess(id);
+    if (n.kind == "interrupt-op")
+      return interruptOp(id);
     if (n.kind == "volatile") {
       auto addr = expr(c[0]);
       if (op == "volatile_load")
@@ -1418,7 +1593,14 @@ class Backend {
         b.CreateRetVoid();
     } else if (n.kind == "unsafe" || n.kind == "scope")
       block(c.front());
-    else if (n.kind == "expr") {
+    else if (n.kind == "critical") {
+      // The restore is the oldest cleanup of the section, so deferred calls
+      // and destructors registered inside still run with interrupts masked.
+      auto first = deferred.size();
+      auto mask = b.CreateCall(maskHelper(true));
+      deferred.push_back({maskHelper(false), {mask}});
+      block(c.front(), first);
+    } else if (n.kind == "expr") {
       if (owns(c.front())) {
         auto slot = scratch(type(c.front()));
         into(c.front(), slot);
@@ -1765,6 +1947,7 @@ public:
       }
       for (size_t i = 0; i < pending.size(); ++i)
         lower(pending[i]);
+      lowerPreemption();
       if (di)
         di->finalize();
     } catch (Unsupported &) {

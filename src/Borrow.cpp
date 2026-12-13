@@ -95,7 +95,8 @@ class BorrowChecker {
         uses(c[0], id);
         for (size_t i = 1; i < c.size(); ++i)
           edge(flow(nodes[c[i]].children.back(), next));
-      } else if (n.kind == "unsafe" || n.kind == "scope")
+      } else if (n.kind == "unsafe" || n.kind == "scope" ||
+                 n.kind == "critical")
         edge(flow(c[0], next));
       else {
         uses(id, id);
@@ -134,6 +135,83 @@ class BorrowChecker {
       } else
         it = loans.erase(it);
     }
+  }
+  // Protected state that a function can reach through its own code, the
+  // functions it calls and the destructors of values it may release. Nested
+  // critical sections do not exclude each other, so a call must not reach
+  // state that the caller is still borrowing.
+  std::map<Id, Set> reaches;
+  void destructors(Id t, Set &out) const {
+    if (!a.needsDrop(t))
+      return;
+    auto &shape = a.shapes[t];
+    if (auto it = a.destructors.find(shape.name); it != a.destructors.end())
+      out.insert(it->second);
+    if (shape.element)
+      destructors(shape.element, out);
+    if (auto it = a.records.find(shape.name); it != a.records.end())
+      for (auto field : nodes[it->second].children)
+        destructors(a.typeIds[field], out);
+    if (auto it = a.sums.find(shape.name); it != a.sums.end())
+      for (auto &[name, v] : it->second)
+        if (v.payload)
+          destructors(v.payload, out);
+  }
+  void targets(Id id, Set &out) const {
+    if (auto it = a.dynamicCalls.find(id); it != a.dynamicCalls.end()) {
+      auto receiver = nodes[nodes[id].children[0]].children[0];
+      auto trait = a.shapes[a.typeIds[receiver]].trait;
+      for (auto &[key, methods] : a.vtables)
+        if (key.first == trait)
+          out.insert(methods[it->second]);
+    } else if (nodes[id].kind == "call" && !a.cases.contains(id))
+      out.insert(a.declarations[nodes[id].children.front()]);
+  }
+  void reach(Id id, Set &state, Set &calls) const {
+    if (nodes[id].kind == "name" &&
+        nodes[a.declarations[id]].kind == "protected")
+      state.insert(a.declarations[id]);
+    targets(id, calls);
+    destructors(a.typeIds[id], calls);
+    for (auto child : nodes[id].children)
+      reach(child, state, calls);
+  }
+  void reachability() {
+    if (std::ranges::none_of(nodes,
+                             [](auto &n) { return n.kind == "protected"; }))
+      return;
+    std::map<Id, Set> calls;
+    for (Id id = 0; id < nodes.size(); ++id)
+      if (nodes[id].kind == "function")
+        reach(id, reaches[id], calls[id]);
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (auto &[fn, targets] : calls) {
+        auto before = reaches[fn].size();
+        for (auto target : targets)
+          if (target != fn)
+            if (auto it = reaches.find(target); it != reaches.end())
+              reaches[fn].insert(it->second.begin(), it->second.end());
+        changed |= reaches[fn].size() != before;
+      }
+    }
+  }
+  void exclude(const Loans &loans, Id site, const Set &calls, Text message) {
+    if (inferring || reaches.empty())
+      return;
+    for (auto target : calls)
+      if (auto it = reaches.find(target); it != reaches.end())
+        for (auto &[holder, loan] : loans)
+          for (auto &place : loan.roots)
+            if (it->second.contains(place.root)) {
+              error(site, message);
+              return;
+            }
+  }
+  void owners(Id id, Set &out) const {
+    destructors(a.typeIds[id], out);
+    for (auto child : nodes[id].children)
+      owners(child, out);
   }
   void conflict(const Loans &loans, Id id, const Place &place, bool write) {
     if (inferring)
@@ -190,6 +268,15 @@ class BorrowChecker {
     }
     return p;
   }
+  void checkCall(const Loans &loans, Id id) {
+    if (reaches.empty())
+      return;
+    Set calls;
+    targets(id, calls);
+    exclude(loans, id, calls,
+            "call can reach protected state that is still "
+            "borrowed");
+  }
   std::optional<Loan> visit(Loans &loans, Id id, bool write = false) {
     auto &n = nodes[id];
     auto &c = n.children;
@@ -207,6 +294,7 @@ class BorrowChecker {
         live[receiver] = *loan;
       for (size_t i = 1; i < c.size(); ++i)
         visit(live, c[i]);
+      checkCall(live, id);
       return {};
     }
     if (n.kind == "metadata") {
@@ -306,6 +394,8 @@ class BorrowChecker {
         }
       }
     }
+    if (n.kind == "call")
+      checkCall(live, id);
     if (n.kind == "construct")
       return result;
     if (ref(id)) {
@@ -319,6 +409,13 @@ class BorrowChecker {
     for (Id child : nodes[id].children) {
       if (!loans.empty())
         prune(loans, child);
+      if (!loans.empty() && !reaches.empty() && !a.owning.empty()) {
+        Set drops;
+        owners(child, drops);
+        exclude(loans, child, drops,
+                "destructor can reach protected state "
+                "that is still borrowed");
+      }
       auto &n = nodes[child];
       auto &c = n.children;
       if (n.kind == "match") {
@@ -331,7 +428,8 @@ class BorrowChecker {
         block(loans, c[1]);
         if (c.size() == 3)
           block(loans, c[2]);
-      } else if (n.kind == "unsafe" || n.kind == "scope")
+      } else if (n.kind == "unsafe" || n.kind == "scope" ||
+                 n.kind == "critical")
         block(loans, c[0]);
       else if (n.kind == "defer") {
         auto &args = nodes[c.front()].children;
@@ -455,6 +553,7 @@ public:
     if (diag.errors)
       return;
     liveness();
+    reachability();
     infer();
     for (Id id = 0; id < nodes.size(); ++id) {
       auto &n = nodes[id];

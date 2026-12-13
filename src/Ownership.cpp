@@ -43,6 +43,8 @@ class Ownership {
         s.moved.erase(decl);
       else if (s.moved.contains(decl))
         error(id, "use of moved value");
+      else if (mode == Consume && affine(id) && nodes[decl].kind == "protected")
+        error(id, "cannot move out of protected state");
       else if (mode == Consume && affine(id)) {
         s.moved.insert(decl);
         if (a.needsDrop(a.typeIds[id]))
@@ -120,7 +122,8 @@ class Ownership {
           if (s.moved == before.moved)
             break;
         }
-      } else if (n.kind == "unsafe" || n.kind == "scope")
+      } else if (n.kind == "unsafe" || n.kind == "scope" ||
+                 n.kind == "critical")
         block(s, c[0]);
       else if (n.kind == "assign") {
         use(s, c[1]);

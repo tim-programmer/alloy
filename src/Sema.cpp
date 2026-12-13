@@ -108,6 +108,7 @@ class Checker {
   Analysis &analysis;
   bool inTest = false;
   bool unsafe = false;
+  bool critical = false;
   unsigned depth = 0;
 
   Type intern(Text name, Type element = 0, uint64_t length = 0,
@@ -491,6 +492,63 @@ class Checker {
       match(c[1], t, expr(c[1], t).type);
     return {n.value == "atomic_store" ? intern("void") : t};
   }
+  bool borrows(Type t) const {
+    auto &s = shapes[t];
+    if (reference(s.name) || dynamicRef(s.name) || s.name == "[]" ||
+        s.name == "[]mut")
+      return true;
+    if (s.name == "[]<fixed>")
+      return borrows(s.element);
+    if (auto it = records.find(s.name); it != records.end())
+      return std::ranges::any_of(it->second, [&](auto &field) {
+        return borrows(values[field.second].type);
+      });
+    if (auto it = analysis.sums.find(s.name); it != analysis.sums.end())
+      return std::ranges::any_of(it->second, [&](auto &v) {
+        return v.second.payload && borrows(v.second.payload);
+      });
+    return false;
+  }
+  void protectedState(Id id) {
+    auto &c = nodes[id].children;
+    auto t = type(c.front());
+    match(c.back(), t, expr(c.back(), t).type);
+    declare(scopes.front(), id);
+    values[id] = {t, true, true};
+    guarded.push_back(id);
+  }
+  // PRIMASK on Cortex-M, and a model of it on the host.
+  Value interruptOp(Id id) {
+    auto &n = nodes[id];
+    auto &c = n.children;
+    auto boolean = intern("bool"), word = intern("u32");
+    size_t count = n.value == "interrupts_masked"    ? 0
+                   : n.value == "simulate_interrupt" ? 2
+                                                     : 1;
+    if (c.size() != count)
+      return error(id, "wrong interrupt argument count");
+    if (analysis.target == Target::RV32IM)
+      error(id, "interrupt masking requires Cortex-M");
+    if (!count)
+      return {boolean};
+    if (!inTest)
+      error(id, "interrupt simulation is only available inside #test "
+                "functions");
+    if (n.value == "simulate_mask") {
+      match(c[0], boolean, expr(c[0], boolean).type);
+      return {intern("void")};
+    }
+    auto handler = lookup(nodes[c[0]].value);
+    if (nodes[c[0]].kind != "name" || !handler ||
+        !analysis.interrupts.contains(*handler))
+      return error(c[0], "expected an #interrupt handler");
+    analysis.declarations[c[0]] = *handler;
+    if (count == 1)
+      return {boolean};
+    match(c[1], word, expr(c[1], word).type);
+    return {intern("void")};
+  }
+  std::vector<Id> guarded;
   void deviceRegister(Id id) {
     auto &c = nodes[id].children;
     declare(scopes.front(), id);
@@ -901,6 +959,8 @@ class Checker {
         return error(id, "shared words require atomic access");
       if (nodes[*decl].kind == "register")
         return error(id, "use reg_load or reg_store for a register");
+      if (nodes[*decl].kind == "protected" && !critical)
+        error(id, "protected state requires a critical section");
       if (functions.contains(*decl) || nodes[*decl].kind == "struct" ||
           nodes[*decl].kind == "enum" || nodes[*decl].kind == "union")
         return error(id, "expected a value");
@@ -914,6 +974,8 @@ class Checker {
       return atomic(id);
     if (n.kind == "hardware")
       return hardware(id);
+    if (n.kind == "interrupt-op")
+      return interruptOp(id);
     if (n.kind == "volatile") {
       if (!unsafe)
         error(id, "volatile access requires #unsafe");
@@ -1206,6 +1268,12 @@ class Checker {
     }
     if (n.kind == "scope")
       return block(c[0]);
+    if (n.kind == "critical") {
+      if (analysis.target == Target::RV32IM)
+        error(id, "critical sections require Cortex-M");
+      llvm::SaveAndRestore guard(critical, true);
+      return block(c[0]);
+    }
     if (n.kind == "unsafe") {
       llvm::SaveAndRestore guard(unsafe, true);
       return block(c[0]);
@@ -1336,6 +1404,8 @@ public:
         auto k = nodes[id].kind;
         if (k == "binding" || k == "mut" || k == "constant")
           binding(id);
+        if (k == "protected")
+          protectedState(id);
       }
       for (auto id : items)
         if (nodes[id].kind == "static-assert") {
@@ -1361,6 +1431,10 @@ public:
       }
     }
     checkLayouts();
+    if (!diag.errors)
+      for (auto id : guarded)
+        if (borrows(values[id].type))
+          error(id, "protected state cannot contain a borrow");
     for (Id id = 0; id < values.size(); ++id)
       if (values[id].type) {
         analysis.types[id] = shapes[values[id].type].name;
@@ -1370,7 +1444,8 @@ public:
     if (!inspect && !diag.errors && !analysis.owning.empty())
       for (auto id : items) {
         auto k = nodes[id].kind;
-        if ((k == "binding" || k == "mut" || k == "constant") &&
+        if ((k == "binding" || k == "mut" || k == "constant" ||
+             k == "protected") &&
             analysis.needsDrop(analysis.typeIds[id]))
           error(id, "module storage cannot own values requiring Drop");
       }

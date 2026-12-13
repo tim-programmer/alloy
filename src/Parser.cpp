@@ -241,6 +241,13 @@ class Parser {
                    (callee == "volatile_load" || callee == "volatile_store")) {
           args.erase(args.begin());
           left = node(start, "volatile", callee, std::move(args));
+        } else if (tree.nodes[left].kind == "name" &&
+                   (callee == "interrupts_masked" ||
+                    callee == "simulate_interrupt" ||
+                    callee == "simulate_pending" ||
+                    callee == "simulate_mask")) {
+          args.erase(args.begin());
+          left = node(start, "interrupt-op", callee, std::move(args));
         } else
           left = node(start, "call", {}, std::move(args));
       } else if (eat("?")) {
@@ -350,6 +357,15 @@ class Parser {
       auto value = node(p, "literal", tokens[p].text);
       expect(";");
       return node(start, "shared", key, {t, value});
+    }
+    if (eat("#protected")) {
+      auto key = name();
+      expect(":");
+      auto t = type();
+      expect("=");
+      auto value = expression();
+      expect(";");
+      return node(start, "protected", key, {t, value});
     }
     if (eat("#register")) {
       expect("(");
@@ -698,6 +714,10 @@ class Parser {
     if (at() == "#unsafe" && at(1) == "{") {
       ++pos;
       return node(start, "unsafe", {}, {block()});
+    }
+    if (at() == "critical" && at(1) == "{") {
+      ++pos;
+      return node(start, "critical", {}, {block()});
     }
     if (eat("match")) {
       expect("(");

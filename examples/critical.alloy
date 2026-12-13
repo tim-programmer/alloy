@@ -1,0 +1,73 @@
+// Share a record between an interrupt handler and the main program.
+Stats :: struct { samples: u32; sum: u32; largest: u32; }
+#protected stats: Stats = Stats.{0, 0, 0};
+#shared dropped: u32 = 0;
+
+record :: (state: &mut Stats, value: u32) {
+    state.samples += 1;
+    state.sum += value;
+    if (value > state.largest) { state.largest = value; }
+}
+
+next_sample :: () -> u32 { return 7; }
+
+#interrupt(16) ADC_IRQHandler :: () {
+    value := next_sample();
+    critical { record(&mut stats, value); }
+}
+
+// Read all fields from the same moment, then start over.
+take_stats :: () -> Stats {
+    critical {
+        result := Stats.{stats.samples, stats.sum, stats.largest};
+        stats = Stats.{0, 0, 0};
+        return result;
+    }
+}
+
+average :: (taken: &Stats) -> Option(u32) {
+    if (taken.samples == 0) { return .None; }
+    return .Some(taken.sum / taken.samples);
+}
+
+#test snapshots_are_consistent :: () {
+    // Try every moment at which the interrupt can arrive.
+    mut delay: u32 = 0;
+    mut pending := false;
+    mut after := 0;
+    while (!pending) {
+        simulate_interrupt(ADC_IRQHandler, delay);
+        critical { record(&mut stats, 5); }
+        first := take_stats();
+        // The handler either ran before the snapshot or is not part of it.
+        #assert((first.samples == 1 && first.sum == 5 && first.largest == 5)
+            || (first.samples == 2 && first.sum == 12 && first.largest == 7));
+        // Hold back further interrupts while counting what is left.
+        simulate_mask(true);
+        rest := take_stats();
+        pending = simulate_pending(ADC_IRQHandler);
+        simulate_mask(false);
+        if (first.samples == 1) { after += 1; }
+        #assert(pending || first.samples + rest.samples == 2);
+        take_stats();
+        delay += 1;
+    }
+    #assert(delay > 8 && after > 1);
+}
+
+#test masking_nests :: () {
+    #assert(!interrupts_masked());
+    critical {
+        simulate_interrupt(ADC_IRQHandler, 0);
+        critical { #assert(stats.samples == 0); }
+        // Leaving the inner section keeps interrupts off.
+        #assert(interrupts_masked() && stats.samples == 0);
+    }
+    #assert(!interrupts_masked());
+    critical { #assert(stats.samples == 1); }
+    // A caller that already disabled interrupts finds them disabled afterwards.
+    simulate_mask(true);
+    taken := take_stats();
+    #assert(interrupts_masked() && taken.sum == 7);
+    simulate_mask(false);
+}

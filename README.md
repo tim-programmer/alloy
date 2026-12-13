@@ -249,6 +249,13 @@ build/alloyc test examples/frdm-mcxn947/model.alloy
 examples/frdm-mcxn947/blink.sh
 ```
 
+[Critical sections](docs/critical.md) protect data shared with interrupt
+handlers. Host tests can run a handler at every possible moment.
+
+```sh
+build/alloyc test examples/critical.alloy
+```
+
 The [hardware abstraction layer](docs/hal.md) runs one UART echo on a simulated
 port and on the board. Device handles prevent reuse after closing, and a
 comparison checks that static traits add no instructions to `-O2` operations.

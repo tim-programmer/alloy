@@ -61,6 +61,8 @@ if(BUILD_TESTING)
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/svd.py $<TARGET_FILE:alloyc>)
   add_test(NAME hal COMMAND Python3::Interpreter
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/hal.py $<TARGET_FILE:alloyc>)
+  add_test(NAME critical COMMAND Python3::Interpreter
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/critical.py $<TARGET_FILE:alloyc>)
   add_test(NAME traits COMMAND Python3::Interpreter
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/traits.py $<TARGET_FILE:alloyc>)
   add_test(NAME generics COMMAND Python3::Interpreter

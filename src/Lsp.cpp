@@ -153,7 +153,7 @@ struct Session {
     if (k == "constant")
       return 14;
     if (k == "binding" || k == "mut" || k == "param" || k == "mut-param" ||
-        k == "shared" || k == "register")
+        k == "shared" || k == "protected" || k == "register")
       return 13;
     return 0;
   }
