@@ -10,6 +10,7 @@
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/FileUtilities.h>
 #include <llvm/Support/Program.h>
+#include <llvm/Support/SaveAndRestore.h>
 #include <llvm/Support/TargetSelect.h>
 #include <llvm/Target/TargetMachine.h>
 #include <llvm/TargetParser/Host.h>
@@ -483,13 +484,135 @@ class Backend {
       fail(id, "global storage is not supported");
     auto slot = scratch(type(id));
     into(id, slot);
+    if (owns(id))
+      protect(id, slot);
     return slot;
   }
   struct CapturedCall {
     Function *callee;
     std::vector<Value *> arguments;
+    Value *flag = nullptr;
   };
   std::vector<CapturedCall> deferred;
+  std::map<Id, Function *> dropHelpers;
+  std::map<Id, AllocaInst *> dropFlags;
+
+  // Emit one internal routine per owning shape. This keeps nested aggregates
+  // compact even when the same type occurs in several different fields.
+  Function *dropHelper(Id site, Id index) {
+    if (auto it = dropHelpers.find(index); it != dropHelpers.end())
+      return it->second;
+    IRBuilderBase::InsertPointGuard insertion(b);
+    auto *signature = FunctionType::get(b.getVoidTy(), {b.getPtrTy()}, false);
+    auto *helper =
+        Function::Create(signature, Function::InternalLinkage,
+                         "alloy.drop." + std::to_string(index), module);
+    dropHelpers[index] = helper;
+    SaveAndRestore current(fn, helper);
+    b.SetCurrentDebugLocation({});
+    b.SetInsertPoint(label("entry"));
+    auto slot = fn->getArg(0);
+    auto shape = a.shapes[index];
+    auto t = lowerType(site, index);
+    if (auto it = a.destructors.find(shape.name); it != a.destructors.end())
+      b.CreateCall(declare(it->second), {slot});
+    if (a.records.contains(shape.name)) {
+      auto &fields = nodes[a.records.at(shape.name)].children;
+      for (size_t i = fields.size(); i > 0; --i) {
+        auto field = a.typeIds[fields[i - 1]];
+        if (a.needsDrop(field))
+          b.CreateCall(dropHelper(site, field),
+                       {b.CreateStructGEP(t, slot, i - 1)});
+      }
+    } else if (shape.name == "[]<fixed>") {
+      eachElement(shape.length, [&](Value *i) {
+        auto reverse = b.CreateSub(b.getInt64(shape.length - 1), i);
+        auto element = shape.soa
+                           ? gatherRow(site, {slot, index, reverse})
+                           : b.CreateGEP(t, slot, {b.getInt32(0), reverse});
+        b.CreateCall(dropHelper(site, shape.element), {element});
+      });
+    } else {
+      auto end = label("drop.end");
+      auto tag = b.CreateLoad(b.getInt8Ty(), b.CreateStructGEP(t, slot, 0));
+      auto dispatch = b.CreateSwitch(tag, end);
+      for (auto &[name, v] : a.sums.at(shape.name)) {
+        if (!v.payload || !a.needsDrop(v.payload))
+          continue;
+        auto active = label("drop.payload");
+        dispatch->addCase(b.getInt8(v.tag), active);
+        b.SetInsertPoint(active);
+        b.CreateCall(dropHelper(site, v.payload),
+                     {b.CreateStructGEP(t, slot, 2)});
+        b.CreateBr(end);
+      }
+      b.SetInsertPoint(end);
+    }
+    b.CreateRetVoid();
+    return helper;
+  }
+  // SoA storage has no row address. Gather a dying row once, just before
+  // its destructor runs. No code can observe the dead columns afterwards.
+  Value *gatherRow(Id site, const Projection &row) {
+    auto t = lowerType(site, a.shapes[row.type].element);
+    auto slot = scratch(t);
+    for (unsigned i = 0; i < t->getStructNumElements(); ++i)
+      copy(t->getStructElementType(i), columnAddress(site, row, i),
+           b.CreateStructGEP(t, slot, i));
+    return slot;
+  }
+  bool owns(Id id) const { return a.needsDrop(a.typeIds[id]); }
+  void protect(Id id, Value *slot, Value *flag = nullptr) {
+    deferred.push_back({dropHelper(id, a.typeIds[id]), {slot}, flag});
+  }
+  void forget(Id id) {
+    if (a.moves.contains(id))
+      b.CreateStore(b.getFalse(), dropFlags.at(a.declarations[id]));
+  }
+  void runCleanup(const CapturedCall &call) {
+    if (!call.flag) {
+      invoke(call);
+      return;
+    }
+    auto yes = label("drop.live"), end = label("drop.done");
+    b.CreateCondBr(b.CreateLoad(b.getInt1Ty(), call.flag), yes, end);
+    b.SetInsertPoint(yes);
+    b.CreateStore(b.getFalse(), call.flag);
+    invoke(call);
+    b.CreateBr(end);
+    b.SetInsertPoint(end);
+  }
+  void finishTemps(size_t first) {
+    cleanup(first);
+    deferred.resize(first);
+  }
+  // If a later initializer exits via ?, destroy only completed fields.
+  // On success the complete object takes over their ownership.
+  void buildOwned(Id id, Value *slot) {
+    auto first = deferred.size();
+    auto &c = nodes[id].children;
+    auto t = type(id);
+    auto shape = a.shapes[a.typeIds[id]];
+    for (unsigned i = 0; i < c.size(); ++i) {
+      Value *part;
+      if (shape.soa)
+        part = scratch(type(c[i]));
+      else if (shape.name == "[]<fixed>")
+        part = b.CreateGEP(t, slot, {b.getInt32(0), b.getInt32(i)});
+      else
+        part = b.CreateStructGEP(t, slot, i);
+      into(c[i], part);
+      if (owns(c[i]))
+        protect(c[i], part);
+      if (shape.soa) {
+        auto row = type(c[i]);
+        for (unsigned f = 0; f < row->getStructNumElements(); ++f)
+          copy(row->getStructElementType(f), b.CreateStructGEP(row, part, f),
+               columnAddress(id, {slot, a.typeIds[id], b.getInt32(i)}, f));
+      }
+    }
+    deferred.resize(first);
+  }
   // Naming a large local as an argument moves it, and ownership checking has
   // rejected later uses, so the callee can take over its storage.
   Value *movedLocal(Id id) const {
@@ -503,10 +626,17 @@ class Backend {
   CapturedCall capture(Id id, bool later = false) {
     auto &c = nodes[id].children;
     CapturedCall call{declare(a.declarations[c.front()]), {}};
+    auto first = deferred.size();
     for (size_t i = 1; i < c.size(); ++i) {
       auto t = type(c[i]);
       if (!large(t)) {
-        call.arguments.push_back(expr(c[i]));
+        auto value = expr(c[i]);
+        call.arguments.push_back(value);
+        if (owns(c[i]) && i + 1 < c.size() && !a.propagatedErrors.empty()) {
+          auto slot = scratch(t);
+          store(value, slot);
+          protect(c[i], slot);
+        }
         continue;
       }
       // A deferred call may run after its moved argument was reassigned.
@@ -515,9 +645,17 @@ class Backend {
       if (!local) {
         local = scratch(t);
         into(c[i], local);
+      } else {
+        auto arg = c[i];
+        while (nodes[arg].kind == "unary")
+          arg = nodes[arg].children.front();
+        forget(arg);
       }
+      if (owns(c[i]) && i + 1 < c.size() && !a.propagatedErrors.empty())
+        protect(c[i], local);
       call.arguments.push_back(local);
     }
+    deferred.resize(first);
     return call;
   }
   // Functions with a large result need a destination that the callee cannot
@@ -532,7 +670,7 @@ class Backend {
   }
   void cleanup(size_t first) {
     for (size_t i = deferred.size(); i > first; --i)
-      invoke(deferred[i - 1]);
+      runCleanup(deferred[i - 1]);
   }
   Constant *scalar(Type *t, uint64_t bits) {
     if (t->isFloatingPointTy())
@@ -635,6 +773,11 @@ class Backend {
   Constant *emit(Id id, Slot slot) {
     while (nodes[id].kind == "unary" && nodes[id].value == "#unsafe")
       id = nodes[id].children.front();
+    if (owns(id) &&
+        (nodes[id].kind == "construct" || nodes[id].kind == "elements")) {
+      buildOwned(id, slot());
+      return nullptr;
+    }
     if (!inPlace(id)) {
       auto value = expr(id);
       if (auto constant = dyn_cast<Constant>(value))
@@ -864,7 +1007,8 @@ class Backend {
       b.SetInsertPoint(good);
       return unpack(value, type(id));
     }
-    if (inPlace(id)) {
+    if (inPlace(id) || (owns(id) && (nodes[id].kind == "construct" ||
+                                     nodes[id].kind == "elements"))) {
       AllocaInst *temp = nullptr;
       auto t = type(id);
       auto constant = emit(id, [&] { return temp ? temp : temp = scratch(t); });
@@ -890,8 +1034,12 @@ class Backend {
     if (n.kind == "literal" && op.starts_with('"'))
       return stringLiteral(id);
     if (n.kind == "member" && op == "len" &&
-        (isSlice(c[0]) || a.shapes[receiverType(c[0])].name == "[]<fixed>"))
-      return b.CreateZExtOrTrunc(view(c[0]).size, type(id));
+        (isSlice(c[0]) || a.shapes[receiverType(c[0])].name == "[]<fixed>")) {
+      auto first = deferred.size();
+      auto length = b.CreateZExtOrTrunc(view(c[0]).size, type(id));
+      finishTemps(first);
+      return length;
+    }
     if (n.kind == "slice") {
       auto v = view(c[0]);
       Value *first =
@@ -905,8 +1053,12 @@ class Backend {
                        b.CreateSub(end, first));
     }
     if (n.kind == "index" || n.kind == "member" ||
-        (n.kind == "unary" && op == "*"))
-      return b.CreateLoad(type(id), address(id));
+        (n.kind == "unary" && op == "*")) {
+      auto first = deferred.size();
+      auto value = b.CreateLoad(type(id), address(id));
+      finishTemps(first);
+      return value;
+    }
     if (n.kind == "unary" && (op == "&" || op == "&mut"))
       return address(c[0]);
     if (n.kind == "elements" || n.kind == "construct") {
@@ -955,6 +1107,7 @@ class Backend {
                    "backend");
         return expr(init);
       }
+      forget(id);
       return b.CreateLoad(type(id), locals.at(decl));
     }
     if (n.kind == "widen")
@@ -1125,6 +1278,12 @@ class Backend {
   }
   void place(Id id, Value *slot, unsigned param = 0) {
     locals[id] = slot;
+    if (owns(id)) {
+      auto flag = scratch(b.getInt1Ty());
+      dropFlags[id] = flag;
+      b.CreateStore(b.getTrue(), flag);
+      protect(id, slot, flag);
+    }
     if (di) {
       auto p = position(id);
       auto ty = debugType(id, a.typeIds[id]);
@@ -1137,14 +1296,14 @@ class Backend {
                         b.getCurrentDebugLocation().get(), b.GetInsertBlock());
     }
   }
-  void block(Id id) {
+  void block(Id id, std::optional<size_t> start = {}) {
     auto outer = scope;
     auto previous = b.getCurrentDebugLocation();
     if (di) {
       auto p = position(id);
       scope = di->createLexicalBlock(scope, p.file, p.line, p.column);
     }
-    auto first = deferred.size();
+    auto first = start.value_or(deferred.size());
     for (auto child : nodes[id].children) {
       if (b.GetInsertBlock()->hasTerminator())
         break;
@@ -1179,6 +1338,12 @@ class Backend {
     } else if (n.kind == "unsafe" || n.kind == "scope")
       block(c.front());
     else if (n.kind == "expr") {
+      if (owns(c.front())) {
+        auto slot = scratch(type(c.front()));
+        into(c.front(), slot);
+        b.CreateCall(dropHelper(id, a.typeIds[c.front()]), {slot});
+        return;
+      }
       // A discarded load would still expand to one load per scalar.
       auto unused = dyn_cast_or_null<LoadInst>(expr(c.front()));
       if (unused && unused->use_empty() && large(unused->getType()))
@@ -1209,11 +1374,12 @@ class Backend {
         dispatch->addCase(
             ConstantInt::get(cast<IntegerType>(tag->getType()), v.tag), target);
         b.SetInsertPoint(target);
+        auto first = deferred.size();
         if (v.payload) {
           auto p = arm.children.front();
           bind(p, unpack(value, type(p)));
         }
-        block(arm.children.back());
+        block(arm.children.back(), first);
         if (!b.GetInsertBlock()->hasTerminator())
           b.CreateBr(end);
       }
@@ -1242,6 +1408,8 @@ class Backend {
         auto t = type(c[1]);
         auto value = scratch(t);
         into(c[1], value);
+        if (owns(c[0]))
+          b.CreateCall(dropHelper(id, a.typeIds[c[0]]), {gatherRow(id, row)});
         for (unsigned field = 0; field < t->getStructNumElements(); ++field)
           copy(t->getStructElementType(field),
                b.CreateStructGEP(t, value, field),
@@ -1249,6 +1417,22 @@ class Backend {
         return;
       }
       auto dest = address(c[0]);
+      if (owns(c[0])) {
+        auto t = type(c[0]);
+        auto fresh = scratch(t);
+        into(c[1], fresh);
+        auto lhs = c[0];
+        while (nodes[lhs].kind == "unary" && nodes[lhs].value == "#unsafe")
+          lhs = nodes[lhs].children.front();
+        Value *flag = nodes[lhs].kind == "name"
+                          ? dropFlags.at(a.declarations[lhs])
+                          : nullptr;
+        runCleanup({dropHelper(id, a.typeIds[lhs]), {dest}, flag});
+        copy(t, fresh, dest);
+        if (flag)
+          b.CreateStore(b.getTrue(), flag);
+        return;
+      }
       auto rhs = expr(c[1]);
       if (n.value != "=")
         rhs = binary(id, n.value.substr(0, n.value.size() - 1),
@@ -1271,6 +1455,7 @@ class Backend {
       fn->addFnAttr(Attribute::MinSize);
     entry = a.target == Target::Host && fn->getName() == "main";
     locals.clear();
+    dropFlags.clear();
     unsigned hidden = fn->hasStructRetAttr() ? 1 : 0;
     resultSlot = hidden ? fn->getArg(0) : nullptr;
     b.SetInsertPoint(label("entry"));
@@ -1284,7 +1469,7 @@ class Backend {
       else
         bind(param, fn->getArg(i), i - hidden + 1);
     }
-    block(parts.back());
+    block(parts.back(), 0);
     if (!b.GetInsertBlock()->hasTerminator()) {
       if (a.types[id] != "void")
         b.CreateUnreachable();

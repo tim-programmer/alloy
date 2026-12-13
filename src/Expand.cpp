@@ -51,6 +51,8 @@ class Expander {
     return type;
   }
   void collectTraits(const std::vector<Id> &items) {
+    // Drop's signature is checked against the implementing struct in Sema.
+    traits["Drop"].emplace("drop", 0);
     for (auto id : items) {
       auto &n = nodes[id];
       if (n.kind != "trait")
@@ -102,6 +104,8 @@ class Expander {
   // no generic has yet requested this implementation.
   Id implementation(Id id) {
     auto &n = nodes[id];
+    if (n.value == "Drop")
+      return clone(id);
     auto type = n.children.front();
     std::vector<Id> checks{clone(type)};
     self = nodes[type].value;

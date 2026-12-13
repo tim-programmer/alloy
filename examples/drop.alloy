@@ -1,0 +1,37 @@
+// A move-only peripheral lease. The flag models an exclusive device claim.
+#shared claimed: u32 = 0;
+#opaque Lease :: struct { channel: u32; }
+#impl Drop for Lease { drop = release_channel; }
+
+release_channel :: (lease: &mut Lease) {
+    atomic_store(claimed, 0);
+}
+
+acquire :: () -> Option(Lease) {
+    if (atomic_exchange(claimed, 1) != 0) { return .None; }
+    return .Some(Lease.{4});
+}
+
+sample :: (ready: bool) -> Option(u32) {
+    if (!ready) { return .None; }
+    return .Some(42);
+}
+
+read_channel :: (ready: bool) -> Option(u32) {
+    lease := acquire()?;
+    value := sample(ready)?;
+    return .Some(value + lease.channel);
+}
+
+#test releases_on_both_paths :: () {
+    match (read_channel(false)) {
+        .Some(value) => { #assert(false); },
+        .None => {},
+    }
+    #assert(atomic_load(claimed) == 0);
+    match (read_channel(true)) {
+        .Some(value) => { #assert(value == 46); },
+        .None => { #assert(false); },
+    }
+    #assert(atomic_load(claimed) == 0);
+}

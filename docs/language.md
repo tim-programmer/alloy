@@ -268,7 +268,7 @@ in this draft. Binding, passing or returning one by value consumes it.
 Numbers, booleans, raw pointers and shared references copy. A whole-variable
 assignment can reinitialize a moved mutable local. The checker joins moves
 from reachable branches and iterates loop back edges. Partial moves from
-fields, indices and dereferences are rejected. There is no destructor pass.
+fields, indices and dereferences are rejected. See [scope cleanup](#scope-cleanup).
 
 ## Opaque structs
 
@@ -285,7 +285,7 @@ the file containing the template, and generated code those of the file
 containing the `#run` block that inserts it. Functions and globals have no
 such protection, so a module should not offer a safe function that makes a
 token without checks. Size, offsets and reflection data remain available.
-Values can be dropped without notice. See the
+Use `Drop` for automatic cleanup of owned resources. See the
 [opaque example](../examples/opaque/main.alloy).
 
 ## Borrow checking subset
@@ -487,9 +487,58 @@ the statement, including any moves. Borrowed arguments stay borrowed
 until the enclosing block exits. Deferred calls run in reverse order on
 normal fallthrough and on return, after the result is evaluated. Each
 loop iteration has its own cleanup. A trap or failed assertion terminates
-execution without unwinding. Cleanup is explicit. Automatic destructors
-and compile-time deferred calls are not implemented.
+execution without unwinding. Compile-time deferred calls are unsupported.
 See [cleanup.alloy](../examples/cleanup.alloy).
+
+### Automatic resource destruction
+
+Use the built-in `Drop` trait when ownership of a struct carries a cleanup
+obligation. Declare the implementation in the file defining the struct.
+The compiler requires a safe Alloy function with one `&mut Self` argument
+and no result. The function name is reserved for automatic calls.
+A binding can remain immutable while its destructor receives exclusive
+access at the end of its lifetime.
+
+```alloy
+#shared claimed: u32 = 0;
+#opaque Lease :: struct { channel: u32; }
+#impl Drop for Lease { drop = release_channel; }
+
+release_channel :: (lease: &mut Lease) {
+    atomic_store(claimed, 0);
+}
+```
+
+See [the complete example](../examples/drop.alloy) for acquisition and
+release through `Option`. Keep acquisition checks inside the module.
+A destructor cannot prevent duplicate acquisition by code that can
+construct the struct.
+
+- Initialized owners and `defer` calls share one cleanup order, newest
+  first within each scope. Parameters precede locals. A loop cleans up
+  each iteration, and a match arm owns the payload it binds.
+- Passing by value, returning and assigning move ownership. An owner
+  moved on one branch is released only on paths that still own it.
+  Reassignment evaluates the replacement, releases the previous value
+  if live, then installs the replacement. A discarded owned value is
+  released at its expression statement.
+- The custom destructor runs before automatic cleanup of owned fields
+  in reverse declaration order. Fixed arrays release elements in reverse
+  index order. A dying `#soa` row is gathered into temporary storage.
+  Tagged unions, `Option` and `Result` release only the active payload.
+  Containers inherit cleanup without an explicit implementation.
+- A successful return transfers its result before cleanup. A failed `?`
+  cleans up already initialized fields and evaluated arguments as well
+  as enclosing scopes. It transfers the error payload to the caller.
+- Stored borrows that a destructor could observe stay live until scope
+  exit. Module-level storage cannot own resources requiring cleanup.
+  Use a by-value function to end ownership early. A `T: Drop` bound
+  requires an explicit implementation on the concrete type.
+
+Cleanup covers ordinary control flow. Traps, failed test assertions, resets
+and power loss do not unwind. Use explicit shutdown code when a hardware
+operation needs an acknowledgement or can fail. Destructors cannot report
+errors to a caller. Compile-time evaluation does not run destructors.
 
 ## Tagged unions and exhaustive matching
 

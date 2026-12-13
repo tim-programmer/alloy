@@ -269,6 +269,8 @@ class Checker {
       for (Text dependent : dependents[name]) {
         if (borrowed.contains(name))
           borrowed.insert(dependent);
+        if (analysis.owning.contains(name))
+          analysis.owning.insert(dependent);
         if (!--pending[dependent])
           ready.push_back(dependent);
       }
@@ -304,6 +306,35 @@ class Checker {
     declare(scopes.front(), id);
     functions.emplace(id, readSignature(id, restricted));
   }
+  std::set<Id> dropFunctions;
+  void destructor(Id id) {
+    auto &n = nodes[id];
+    auto name = nodes[n.children.front()].value;
+    if (!analysis.records.contains(name) ||
+        nodes[analysis.records.at(name)].module != n.module) {
+      error(id, "Drop requires a struct defined in this module");
+      return;
+    }
+    auto binding = nodes[n.children.at(1)].children.front();
+    auto target = lookup(nodes[binding].value);
+    if (!target || !functions.contains(*target) ||
+        functions.at(*target).unsafe || analysis.interrupts.contains(*target) ||
+        std::ranges::binary_search(analysis.tests, *target)) {
+      error(binding, "Drop requires a safe Alloy function");
+      return;
+    }
+    auto &sig = functions.at(*target);
+    if (sig.params.size() != 1 ||
+        sig.params.front() != intern("&mut", intern(name)) ||
+        sig.result != intern("void")) {
+      error(binding, "expected drop function (&mut " + std::string(name) +
+                         ") returning void");
+      return;
+    }
+    analysis.destructors[name] = *target;
+    analysis.owning.insert(name);
+    dropFunctions.insert(*target);
+  }
   void implementation(Id id) {
     auto &parts = nodes[id].children;
     type(parts.front());
@@ -317,6 +348,8 @@ class Checker {
         error(check, "trait method requires a safe Alloy function");
         continue;
       }
+      if (dropFunctions.contains(*target))
+        error(check, "drop functions cannot implement other traits");
       auto expected = readSignature(check, false);
       auto &actual = functions.at(*target);
       if (expected.params != actual.params || expected.result != actual.result)
@@ -471,6 +504,8 @@ class Checker {
     if (!functions.contains(*decl))
       return error(args[0], "value is not callable");
     analysis.declarations[args[0]] = *decl;
+    if (dropFunctions.contains(*decl))
+      return error(id, "drop functions are called automatically");
     if (std::ranges::binary_search(analysis.tests, *decl))
       return error(args[0], "test functions cannot be called directly");
     if (analysis.interrupts.contains(*decl))
@@ -1099,7 +1134,10 @@ public:
         analysis.layouts[t].name = display(t);
     } else {
       for (Id id : items)
-        if (nodes[id].kind == "impl")
+        if (nodes[id].kind == "impl" && nodes[id].value == "Drop")
+          destructor(id);
+      for (Id id : items)
+        if (nodes[id].kind == "impl" && nodes[id].value != "Drop")
           implementation(id);
       for (Id id : items) {
         auto k = nodes[id].kind;
@@ -1136,6 +1174,13 @@ public:
         analysis.typeIds[id] = values[id].type;
       }
     analysis.shapes = std::move(shapes);
+    if (!inspect && !diag.errors && !analysis.owning.empty())
+      for (auto id : items) {
+        auto k = nodes[id].kind;
+        if ((k == "binding" || k == "mut" || k == "constant") &&
+            analysis.needsDrop(analysis.typeIds[id]))
+          error(id, "module storage cannot own values requiring Drop");
+      }
   }
 };
 } // namespace

@@ -4,6 +4,7 @@
 #include <llvm/Support/raw_ostream.h>
 #include <map>
 #include <optional>
+#include <set>
 #include <string_view>
 #include <vector>
 
@@ -104,6 +105,17 @@ struct Analysis {
   unsigned pointerBits() const {
     return target == Target::Host ? sizeof(void *) * 8 : 32;
   }
+  // Custom drop functions and the transitive set of owning aggregates.
+  std::map<Text, Id> destructors;
+  std::set<Text> owning;
+  std::set<Id> moves;
+  bool needsDrop(Id t) const {
+    if (owning.empty())
+      return false;
+    while (shapes[t].name == "[]<fixed>")
+      t = shapes[t].element;
+    return owning.contains(shapes[t].name);
+  }
   std::vector<Shape> shapes;
   std::vector<Id> typeIds;
   std::map<Text, Id> records;
@@ -119,8 +131,7 @@ struct Analysis {
 };
 void checkBorrows(const Tree &tree, const Analysis &analysis,
                   Diagnostics &diag);
-void checkOwnership(const Tree &tree, const Analysis &analysis,
-                    Diagnostics &diag);
+void checkOwnership(const Tree &tree, Analysis &analysis, Diagnostics &diag);
 Analysis inspectTypes(const Tree &, Diagnostics &, Target);
 void measureTypes(const Tree &, Analysis &, Diagnostics &);
 void reflect(const Tree &tree, Analysis &analysis, Diagnostics &diag);

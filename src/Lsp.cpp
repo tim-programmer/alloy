@@ -242,10 +242,10 @@ struct Session {
                tokens[i + 1].text == ":"))
             add(tokens[i].text, 6, "declaration");
       for (auto key :
-           {"mut",     "return",  "if",      "else",   "while", "match",
-            "struct",  "defer",   "bool",    "i32",    "u32",   "usize",
-            "#test",   "#unsafe", "#import", "#trait", "#impl", "#generic",
-            "#insert", "#run",    "#assert"})
+           {"mut",      "return",  "if",      "else",   "while", "match",
+            "struct",   "defer",   "bool",    "i32",    "u32",   "usize",
+            "#test",    "#unsafe", "#import", "#trait", "#impl", "Drop",
+            "#generic", "#insert", "#run",    "#assert"})
         add(key, 14, "Alloy");
       return list;
     }

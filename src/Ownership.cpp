@@ -11,7 +11,7 @@ struct State {
 
 class Ownership {
   const std::vector<Node> &nodes;
-  const Analysis &a;
+  Analysis &a;
   Diagnostics &diag;
   Set reported;
 
@@ -41,8 +41,11 @@ class Ownership {
         s.moved.erase(decl);
       else if (s.moved.contains(decl))
         error(id, "use of moved value");
-      else if (mode == Consume && affine(id))
+      else if (mode == Consume && affine(id)) {
         s.moved.insert(decl);
+        if (a.needsDrop(a.typeIds[id]))
+          a.moves.insert(id);
+      }
       return;
     }
     if (n.kind == "slice") {
@@ -125,7 +128,7 @@ class Ownership {
   }
 
 public:
-  Ownership(const Tree &tree, const Analysis &a, Diagnostics &diag)
+  Ownership(const Tree &tree, Analysis &a, Diagnostics &diag)
       : nodes(tree.nodes), a(a), diag(diag) {}
   void run() {
     for (auto &n : nodes)
@@ -136,8 +139,7 @@ public:
   }
 };
 } // namespace
-void checkOwnership(const Tree &tree, const Analysis &analysis,
-                    Diagnostics &diag) {
+void checkOwnership(const Tree &tree, Analysis &analysis, Diagnostics &diag) {
   Ownership(tree, analysis, diag).run();
 }
 } // namespace alloy

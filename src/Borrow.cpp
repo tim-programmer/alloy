@@ -361,6 +361,10 @@ class BorrowChecker {
         } else if (origin &&
                    (ref(child) || a.records.contains(a.types[child]))) {
           loans[child] = *origin;
+          // A destructor can read stored borrows even after the last
+          // explicit access to the binding.
+          if (a.needsDrop(a.typeIds[child]))
+            pinned.insert(child);
         }
       }
     }

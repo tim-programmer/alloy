@@ -1,0 +1,180 @@
+// Append decimal digits so each test can check the exact cleanup order.
+#shared history: u32 = 0;
+record :: (n: u32) { atomic_store(history, atomic_load(history) * 10 + n); }
+Token :: struct { id: u32; }
+#impl Drop for Token { drop = release; }
+release :: (t: &mut Token) { record(t.id); }
+consume :: (t: Token) {}
+pass :: (t: Token) -> Token { return t; }
+pair :: (t: Token, n: u32) { record(n); }
+branch :: (flag: bool) {
+    a := Token.{1};
+    defer record(2);
+    b := Token.{3};
+    if (flag) { consume(a); return; }
+}
+
+#test order :: () {
+    branch(true);
+    #assert(atomic_exchange(history, 0) == 132);
+    branch(false);
+    #assert(atomic_exchange(history, 0) == 321);
+}
+
+replace :: (flag: bool) {
+    mut a := Token.{1};
+    if (flag) { consume(a); }
+    a = Token.{2};
+    a = pass(a);
+    defer consume(a);
+    a = Token.{3};
+}
+
+#test moves :: () {
+    replace(false);
+    #assert(atomic_exchange(history, 0) == 123);
+    replace(true);
+    #assert(atomic_exchange(history, 0) == 123);
+}
+
+Box :: struct { first: Token; rest: [2]Token; }
+#impl Drop for Box { drop = before; }
+before :: (b: &mut Box) { record(4); }
+nested :: () {
+    b := Box.{Token.{1}, [Token.{2}, Token.{3}]};
+}
+
+#test nesting :: () {
+    nested();
+    #assert(atomic_load(history) == 4321);
+}
+
+rows :: () {
+    mut a := #soa [Token.{1}, Token.{2}];
+    a[1] = Token.{3};
+}
+
+#test soa :: () {
+    rows();
+    #assert(atomic_load(history) == 231);
+}
+
+#test discarded :: () {
+    Token.{1};
+    pass(Token.{2});
+    id := pass(Token.{3}).id;
+    #assert(id == 3);
+    #assert(atomic_load(history) == 123);
+}
+
+option :: (flag: bool) -> Option(u32) {
+    if (flag) { return .Some(2); }
+    return .None;
+}
+
+Partial :: struct { item: Token; number: u32; }
+partial :: (flag: bool) -> Option(u32) {
+    a := Token.{1};
+    b := Partial.{Token.{2}, option(flag)?};
+    return .Some(b.number);
+}
+
+arguments :: (flag: bool) -> Option(u32) {
+    a := Token.{1};
+    pair(a, option(flag)?);
+    return .Some(3);
+}
+
+#test propagation :: () {
+    partial(false);
+    #assert(atomic_exchange(history, 0) == 21);
+    partial(true);
+    #assert(atomic_exchange(history, 0) == 21);
+    arguments(false);
+    #assert(atomic_exchange(history, 0) == 1);
+    arguments(true);
+    #assert(atomic_exchange(history, 0) == 21);
+}
+
+#test variants :: () {
+    a: Option(Token) = .Some(Token.{1});
+    match (a) { .Some(t) => { record(2); }, .None => {} }
+    #assert(atomic_exchange(history, 0) == 21);
+    b: Option(Token) = .Some(Token.{3});
+    b;
+    #assert(atomic_exchange(history, 0) == 3);
+    c: Option(Token) = .None;
+    c;
+    #assert(atomic_load(history) == 0);
+}
+
+#test looped :: () {
+    mut i: u32 = 1;
+    while (i <= 3) {
+        t := Token.{i};
+        if (i == 2) { consume(t); }
+        i += 1;
+    }
+    #assert(atomic_load(history) == 123);
+}
+
+Large :: struct { t: Token; pad: [400]u8; }
+use_large :: (l: Large) { record(2); }
+make_large :: (t: Token) -> Large { return Large.{t, [0; 400]}; }
+large :: () {
+    mut l := make_large(Token.{1});
+    use_large(l);
+    l = make_large(Token.{3});
+    defer use_large(l);
+    l = make_large(Token.{4});
+}
+
+#test large_moves :: () {
+    large();
+    #assert(atomic_load(history) == 21234);
+}
+
+#test reference_replace :: () {
+    mut p := Token.{1};
+    r := &mut p;
+    *r = Token.{2};
+    #assert(atomic_exchange(history, 0) == 1);
+    consume(p);
+    #assert(atomic_load(history) == 2);
+}
+
+err :: () -> Result(u32, Token) { return .Err(Token.{2}); }
+forward :: () -> Result(u32, Token) {
+    a := Token.{1};
+    n := err()?;
+    return .Ok(n);
+}
+
+#test owned_error :: () {
+    v := forward();
+    #assert(atomic_load(history) == 1);
+    match (v) { .Ok(n) => { #assert(false); }, .Err(e) => { record(3); } }
+    #assert(atomic_load(history) == 132);
+}
+
+Guard :: struct { value: &u32; }
+#impl Drop for Guard { drop = observe; }
+observe :: (guard: &mut Guard) { record(*guard.value); }
+with_guard :: () {
+    v: u32 = 4;
+    guard := Guard.{&v};
+}
+
+#test stored_borrow :: () {
+    with_guard();
+    #assert(atomic_load(history) == 4);
+}
+
+#generic(T: Drop) by_value :: (a: T) {}
+#insert by_value(Token) as finish;
+
+#test explicit_move :: () {
+    a := Token.{3};
+    finish(a);
+    #assert(atomic_load(history) == 3);
+}

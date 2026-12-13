@@ -268,6 +268,10 @@ Constrain generics with [traits](docs/language.md#traits-and-static-dispatch).
 Run `build/alloyc test examples/traits.alloy` for a counter that implements
 two traits. Inspect the direct calls with `build/alloyc ir examples/traits.alloy`.
 
+Use the built-in [Drop trait](docs/language.md#automatic-resource-destruction)
+to release owned resources on normal scope exit, return and `?` propagation.
+Try `build/alloyc test examples/drop.alloy` for a move-only device lease.
+
 ## Debug an Alloy program
 
 Pass `-g` to `build`, `object`, `ir` or `project` to emit source locations
