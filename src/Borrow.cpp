@@ -265,8 +265,10 @@ class BorrowChecker {
           // first to avoid re-walking shared ancestors.
           auto pending = origin->roots;
           while (!pending.empty()) {
-            auto root = pending.rbegin()->root;
-            pending.erase(root);
+            // Erase the visited projection itself, not just a whole-root place.
+            auto newest = std::prev(pending.end());
+            auto root = newest->root;
+            pending.erase(newest);
             if (ref(root) && loans.contains(root)) {
               const auto &parents = loans.at(root).roots;
               pending.insert(parents.begin(), parents.end());

@@ -175,7 +175,8 @@ public:
       for (Id i = n.children.front() + 1; i < n.children.back(); ++i) {
         auto &p = nodes[i];
         if ((p.kind == "binding" || p.kind == "mut" || p.kind == "constant" ||
-             p.kind == "param" || p.kind == "mut-param") &&
+             p.kind == "param" || p.kind == "mut-param" ||
+             p.kind == "pattern") &&
             names.contains(p.value))
           fail(i, "local shadows generic parameter or template name");
       }

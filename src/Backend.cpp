@@ -144,8 +144,16 @@ class Backend {
       name = "alloy." + name;
     if (testing && foreign && name == "main")
       fail(id, "foreign main conflicts with test entry point");
+    auto existing = foreign ? module.getFunction(name) : nullptr;
     auto f =
         Function::Create(signature, Function::ExternalLinkage, name, module);
+    // The test runtime may already have declared this C symbol. Keep its exact
+    // name, since a renamed declaration would not resolve.
+    if (existing) {
+      f->takeName(existing);
+      existing->replaceAllUsesWith(f);
+      existing->eraseFromParent();
+    }
     functions[id] = f;
     // Embedded ABI boundaries never unwind, including foreign drivers.
     if (a.target != Target::Host)
@@ -430,7 +438,7 @@ class Backend {
     auto temp = expr(id);
     IRBuilder<> alloc(&fn->getEntryBlock(), fn->getEntryBlock().begin());
     auto slot = alloc.CreateAlloca(type(id));
-    b.CreateStore(temp, slot);
+    store(temp, slot);
     return slot;
   }
   struct CapturedCall {
@@ -465,12 +473,103 @@ class Backend {
     IRBuilder<> alloc(&fn->getEntryBlock(), fn->getEntryBlock().begin());
     return alloc.CreateAlloca(t);
   }
+  // Visit every element with a loop. A memset or memcpy intrinsic could need a
+  // C library, which freestanding images do not have.
+  template <typename Body> void eachElement(uint64_t count, Body body) {
+    if (!count)
+      return;
+    auto before = b.GetInsertBlock();
+    auto loop = label("element"), done = label("elements.end");
+    b.CreateBr(loop);
+    b.SetInsertPoint(loop);
+    auto index = b.CreatePHI(b.getInt64Ty(), 2);
+    index->addIncoming(b.getInt64(0), before);
+    body(index);
+    auto next = b.CreateAdd(index, b.getInt64(1));
+    index->addIncoming(next, b.GetInsertBlock());
+    b.CreateCondBr(b.CreateICmpEQ(next, b.getInt64(count)), done, loop);
+    b.SetInsertPoint(done);
+  }
+  bool large(Type *t) {
+    return t->isAggregateType() &&
+           module.getDataLayout().getTypeAllocSize(t) > 256;
+  }
+  void copy(Type *t, Value *from, Value *to) {
+    if (!large(t))
+      b.CreateStore(b.CreateLoad(t, from), to);
+    else if (auto array = dyn_cast<ArrayType>(t))
+      eachElement(array->getNumElements(), [&](Value *i) {
+        copy(array->getElementType(), b.CreateGEP(t, from, {b.getInt32(0), i}),
+             b.CreateGEP(t, to, {b.getInt32(0), i}));
+      });
+    else
+      for (unsigned i = 0; i < t->getStructNumElements(); ++i)
+        copy(t->getStructElementType(i), b.CreateStructGEP(t, from, i),
+             b.CreateStructGEP(t, to, i));
+  }
+  // LLVM splits an aggregate store into one store per scalar, which exhausts
+  // the code generator for large arrays. Lower those element by element.
+  void store(Value *value, Value *to) {
+    auto t = value->getType();
+    if (!large(t)) {
+      b.CreateStore(value, to);
+      return;
+    }
+    if (auto constant = dyn_cast<Constant>(value)) {
+      if (auto array = dyn_cast<ArrayType>(t)) {
+        auto first = constant->getAggregateElement(0u);
+        bool uniform = true;
+        for (uint64_t i = 1;
+             uniform && !constant->isNullValue() && i < array->getNumElements();
+             ++i)
+          uniform = constant->getAggregateElement(i) == first;
+        if (uniform) {
+          eachElement(array->getNumElements(), [&](Value *i) {
+            store(first, b.CreateGEP(t, to, {b.getInt32(0), i}));
+          });
+          return;
+        }
+        auto data =
+            new GlobalVariable(module, t, true, GlobalValue::PrivateLinkage,
+                               constant, "alloy.init");
+        data->setUnnamedAddr(GlobalValue::UnnamedAddr::Global);
+        copy(t, data, to);
+        return;
+      }
+      for (unsigned i = 0; i < t->getStructNumElements(); ++i)
+        store(constant->getAggregateElement(i), b.CreateStructGEP(t, to, i));
+      return;
+    }
+    // Literals with runtime parts are insertions into a constant. Remove each
+    // unused insertion, since instruction selection would still expand it.
+    if (auto insert = dyn_cast<InsertValueInst>(value)) {
+      auto base = insert->getAggregateOperand();
+      auto part = insert->getInsertedValueOperand();
+      SmallVector<Value *> path{b.getInt32(0)};
+      for (auto i : insert->getIndices())
+        path.push_back(b.getInt32(i));
+      if (insert->use_empty())
+        insert->eraseFromParent();
+      store(base, to);
+      store(part, b.CreateGEP(t, to, path));
+      return;
+    }
+    // Copy directly when nothing can have changed the source since its load.
+    if (auto load = dyn_cast<LoadInst>(value);
+        load && load == &b.GetInsertBlock()->back()) {
+      auto from = load->getPointerOperand();
+      load->eraseFromParent();
+      copy(t, from, to);
+      return;
+    }
+    b.CreateStore(value, to);
+  }
   Value *pack(Type *t, uint64_t tag, Value *payload) {
     auto slot = scratch(t);
-    b.CreateStore(Constant::getNullValue(t), slot);
+    store(Constant::getNullValue(t), slot);
     b.CreateStore(b.getInt8(tag), b.CreateStructGEP(t, slot, 0));
     if (payload)
-      b.CreateStore(payload, b.CreateStructGEP(t, slot, 2));
+      store(payload, b.CreateStructGEP(t, slot, 2));
     return b.CreateLoad(t, slot);
   }
   Value *unpack(Value *sum, Type *payload) {
@@ -858,7 +957,7 @@ class Backend {
       di->insertDeclare(slot, var, di->createExpression(),
                         b.getCurrentDebugLocation().get(), b.GetInsertBlock());
     }
-    b.CreateStore(value, slot);
+    store(value, slot);
   }
   void block(Id id) {
     auto outer = scope;
@@ -964,7 +1063,7 @@ class Backend {
         rhs = binary(id, n.value.substr(0, n.value.size() - 1),
                      b.CreateLoad(type(c[0]), dest), rhs,
                      a.types[c[0]].starts_with('i'));
-      b.CreateStore(rhs, dest);
+      store(rhs, dest);
     } else
       bind(id, expr(c.back()));
   }

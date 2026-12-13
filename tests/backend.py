@@ -216,6 +216,67 @@ A :: #run adjust();
         self.assertNotIn("square_negative", result.stdout)
         self.assertNotIn("sum_squares", result.stdout)
 
+    def test_runtime_symbol_collision(self):
+        # The assertion makes the runner declare write and _Exit first.
+        self.invoke("""#foreign "C" {
+    write :: (fd: i32, data: *u8, count: usize) -> isize;
+    _Exit :: (status: i32);
+}
+#test calls :: () {
+    x := 1;
+    #assert(x == 1);
+    #assert(#unsafe write(1, null, 0) == 0);
+    if (x == 2) { #unsafe _Exit(3); }
+}""")
+        result = self.invoke("""#foreign "C" { write :: (fd: i32, data: *u8, count: usize) -> isize; }
+#test fails :: () { #assert(#unsafe write(1, null, 0) == 1); }""", status=1)
+        self.assertIn("assertion failed", result.stderr)
+
+    def test_large_arrays(self):
+        source = """
+Buffer :: struct { data: [65536]u8; used: u32; }
+ramp :: () -> [512]u32 {
+    mut a: [512]u32 = [0; 512];
+    mut i: u32 = 0;
+    while (i < 512) { a[i] = i; i += 1; }
+    return a;
+}
+RAMP :: #run ramp();
+check :: (n: u32) -> bool {
+    mut zero: [65536]u8 = [0; 65536];
+    zero[3] = 1;
+    mut sevens: [65536]u8 = [7; 65536];
+    table := RAMP;
+    mut b := Buffer.{[9; 65536], n};
+    if (zero[2] != 0 || zero[3] != 1 || zero[65535] != 0) { return false; }
+    if (sevens[0] != 7 || sevens[65535] != 7) { return false; }
+    if (table[0] != 0 || table[511] != 511) { return false; }
+    if (b.data[0] != 9 || b.data[65535] != 9 || b.used != n) { return false; }
+    sevens = zero;
+    b = Buffer.{[4; 65536], n + 1};
+    moved := b;
+    return sevens[3] == 1 && sevens[4] == 0 && moved.data[65535] == 4 && moved.used == n + 1;
+}
+"""
+        self.invoke(source + "#test large :: () { #assert(check(5)); }")
+        with tempfile.TemporaryDirectory() as directory:
+            for flags in [[], ["-g"]]:
+                with self.subTest(flags=flags):
+                    exe = Path(directory) / "large"
+                    path = Path(directory) / "large.alloy"
+                    path.write_text(source + "main :: () -> i32 { if (check(5)) { return 0; } return 1; }")
+                    result = subprocess.run([compiler, "build", *flags, path, exe],
+                                            capture_output=True, text=True, timeout=20)
+                    self.assertEqual(result.returncode, 0, result)
+                    self.assertEqual(subprocess.run([exe], timeout=5).returncode, 0)
+                    obj = Path(directory) / "large.o"
+                    subprocess.run([compiler, "object", *flags, "--target=thumbv8m.main-none-eabi",
+                                    path, obj], check=True, capture_output=True, timeout=20)
+                    # Per-element stores for the large arrays would exceed this.
+                    self.assertLess(obj.stat().st_size, 32 * 1024)
+                    self.assertNotIn(b"memset", obj.read_bytes())
+                    self.assertNotIn(b"memcpy", obj.read_bytes())
+
     def test_slices(self):
         self.invoke(example.with_name("slices.alloy").read_text())
         for body, message in [

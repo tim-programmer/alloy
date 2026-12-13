@@ -49,6 +49,22 @@ class Ownership(unittest.TestCase):
         self.check("", "ambiguous", "bad :: (x: &int,y: &int) -> &int { return y; }")
         self.check("", "reference input", "bad :: () -> &int { x := 1; return &x; }")
 
+    def test_return_projection(self):
+        pair = "Pair :: struct { x: int; y: int; }"
+        for source in [
+            pair + "get :: (p: &Pair) -> &int { return &p.x; }",
+            pair + "get :: (p: &Pair) -> &int { r := &p.y; return r; }",
+            pair + "get :: (p: &Pair, q: &Pair) -> &int from(p, q) { return &q.x; }",
+            "get :: (s: []mut int) -> &mut int { return &mut s[0]; }",
+            "get :: (s: []int) -> []int { t := s[1..4]; return t[1..2]; }",
+        ]:
+            with self.subTest(source=source):
+                self.check("", extra=source)
+        self.check("", "escapes", pair +
+                   "bad :: (p: &Pair, q: &Pair) -> &int from(p) { r := &q.x; return r; }")
+        self.check("", "escapes", pair +
+                   "bad :: (p: &Pair) -> &int { v := Pair.{1, 2}; return &v.x; }")
+
     def test_declared_origins(self):
         start = "mut a := 1; mut b := 2; r := pick(&a,&b);"
         both = "pick :: (x:&int,y:&int) -> &int from(x,y) { return x; }"

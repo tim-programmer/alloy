@@ -41,6 +41,8 @@ class Generics(unittest.TestCase):
             ("#insert larger(bool) as bad;", "invalid operands"),
             ("#insert larger(u32) as max_byte;", "duplicate declaration"),
             ("#generic(T:type) f :: (x:T) { x = x; } #insert f(i32) as g;", "immutable"),
+            ("#generic(N:usize) f :: (o:Option(u32)) { match (o) { .Some(N) => {}, .None => {} } }"
+             " #insert f(7) as g;", "shadows generic parameter"),
             ("#generic(T:type) f :: (x:T) { p:= &x; y:=x; p.data[0]; } #insert f(Bytes) as g;", "active borrow"),
             ("#generic(T:type) f :: (x:T) { *x; } #insert f(*i32) as g;", "requires #unsafe"),
         ]:
