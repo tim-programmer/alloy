@@ -2438,7 +2438,8 @@ class Backend {
       else if (a.target != Target::Host)
         args.push_back(a.debug ? "-O0" : "-O2");
       if (a.target != Target::Host) {
-        args.append({"-ffreestanding", "-c", "-ffunction-sections"});
+        args.append({"-ffreestanding", "-c", "-ffunction-sections",
+                     "-fstack-size-section"});
         if (a.target == Target::CortexM33)
           args.append({"--target=thumbv8m.main-none-eabi", "-mcpu=cortex-m33",
                        "-mfloat-abi=soft"});

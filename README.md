@@ -263,6 +263,14 @@ by interrupts.
 build/alloyc test examples/async.alloy
 ```
 
+[Budgets](docs/projects.md#stack-and-task-storage) limit flash, RAM, stack and
+task storage. The compiler derives the largest stack use from the linked
+firmware.
+
+```sh
+build/alloyc project --target=thumbv8m.main-none-eabi --max-stack=208 --max-tasks=150 examples/resources/build.alloy
+```
+
 The [hardware abstraction layer](docs/hal.md) runs one UART echo on a simulated
 port and on the board. Device handles prevent reuse after closing, and a
 comparison checks that static traits add no instructions to `-O2` operations.

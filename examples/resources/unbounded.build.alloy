@@ -1,0 +1,5 @@
+// Any stack budget fails for this project, see unbounded.alloy.
+#run {
+    board := "../frdm-mcxn947/";
+    build_firmware("unbounded.alloy", "unbounded", board + "blink_start.S", board + "blink.ld");
+}

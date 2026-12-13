@@ -56,7 +56,7 @@ int main(int argc, char **argv) {
     return package(first < argc ? argv[first] : ".", locked);
   }
   ProjectOptions options;
-  Text depfile;
+  Text depfile, report;
   auto &debug = options.debug;
   while (first < argc) {
     Text option = argv[first];
@@ -75,14 +75,54 @@ int main(int argc, char **argv) {
       ++first;
       continue;
     }
-    if ((mode == "project" || mode == "size") && option.starts_with("--max-")) {
+    bool stack = mode == "project" || mode == "stack";
+    if (mode == "project" && option == "--stack") {
+      options.stack = true;
+      ++first;
+      continue;
+    }
+    if (mode == "stack" && option.starts_with("--json=") && report.empty() &&
+        option.size() > 7) {
+      report = option.substr(7);
+      ++first;
+      continue;
+    }
+    if (stack && (option.starts_with("--assume-stack=") ||
+                  option.starts_with("--interrupt-nesting="))) {
+      auto eq = option.rfind('=');
+      uint64_t value;
+      auto result = std::from_chars(option.data() + eq + 1,
+                                    option.data() + option.size(), value);
+      bool valid = result.ec == std::errc{} &&
+                   result.ptr == option.data() + option.size();
+      auto &assume = options.stackOptions;
+      if (option.starts_with("--interrupt-nesting=")) {
+        valid = valid && !assume.nesting;
+        assume.nesting = value;
+      } else
+        valid = valid && eq > 15 &&
+                assume.assumed
+                    .try_emplace(std::string(option.substr(15, eq - 15)), value)
+                    .second;
+      if (!valid) {
+        llvm::errs() << "expected --assume-stack=FUNCTION=BYTES once per "
+                        "function, or a single --interrupt-nesting=N\n";
+        return 2;
+      }
+      options.stack = true;
+      ++first;
+      continue;
+    }
+    if ((stack || mode == "size") && option.starts_with("--max-")) {
       auto eq = option.find('=');
       auto key = option.substr(0, eq);
       auto &budget = options.budget;
-      auto limit = key == "--max-image"   ? &budget.image
-                   : key == "--max-ram"   ? &budget.ram
-                   : key == "--max-flash" ? &budget.flash
-                                          : nullptr;
+      auto limit = key == "--max-image"            ? &budget.image
+                   : key == "--max-ram"            ? &budget.ram
+                   : key == "--max-flash"          ? &budget.flash
+                   : stack && key == "--max-stack" ? &budget.stack
+                   : stack && key == "--max-tasks" ? &budget.tasks
+                                                   : nullptr;
       uint64_t bytes;
       auto result =
           std::from_chars(option.data() + (eq == Text::npos ? 0 : eq + 1),
@@ -169,6 +209,22 @@ int main(int argc, char **argv) {
   if (mode == "size" && first + 1 == argc && !debug &&
       options.optimization.empty() && target == Target::Host)
     return reportSize(argv[first], argv[first], options.budget) ? 0 : 1;
+  if (mode == "stack" && first + 1 == argc && !debug &&
+      options.optimization.empty() && target == Target::Host) {
+    if (options.budget.enabled()) {
+      llvm::errs() << "use alloyc size for image, flash and ram budgets\n";
+      return 2;
+    }
+    options.stackOptions.functions = true;
+    if (!report.empty() && llvm::sys::fs::equivalent(argv[first], report)) {
+      llvm::errs() << "report must differ from the firmware\n";
+      return 2;
+    }
+    return reportStack(argv[first], argv[first], options.budget,
+                       options.stackOptions, std::string(report))
+               ? 0
+               : 1;
+  }
   if (mode == "lsp" && argc == first && !debug && options.optimization.empty())
     return languageServer(target);
   bool writes = mode == "build" || mode == "object";
@@ -187,12 +243,15 @@ int main(int argc, char **argv) {
   if (!valid ||
       (!options.optimization.empty() && !writes && mode != "project")) {
     llvm::errs()
-        << "usage: alloyc project [-g] [-OLEVEL] [--size] [budgets] "
+        << "usage: alloyc project [-g] [-OLEVEL] [--size] [--stack] "
+           "[budgets] [assumptions] "
            "[--target=TRIPLE | --board=frdm-mcxn947 "
            "[--flash [--probe=SERIAL]]] [build.alloy]\n"
            "       alloyc package [--locked] [directory]\n"
            "       alloyc lsp [--target=TRIPLE]\n"
            "       alloyc size [budgets] <firmware.elf>\n"
+           "       alloyc stack [--max-stack=N] [--max-tasks=N] [assumptions] "
+           "[--json=PATH] <firmware.elf>\n"
            "       alloyc {test|parse|ast|tokens} <file.alloy|->\n"
            "       alloyc ir [-g] [--target=TRIPLE] <file.alloy|->\n"
            "       alloyc {check|expand} [--target=TRIPLE] <file.alloy|->\n"
@@ -201,7 +260,10 @@ int main(int argc, char **argv) {
            "       alloyc build [-g] [-OLEVEL] [--depfile=PATH] "
            "<file.alloy|-> <output> [driver.c|driver.o ...]\n"
            "levels: 0, 1, 2, 3, s, z\n"
-           "budgets: --max-image=N --max-flash=N --max-ram=N (bytes)\n"
+           "budgets: --max-image=N --max-flash=N --max-ram=N --max-stack=N "
+           "--max-tasks=N (bytes)\n"
+           "assumptions: --assume-stack=FUNCTION=BYTES "
+           "--interrupt-nesting=N\n"
            "targets: thumbv7em-none-eabi, thumbv8m.main-none-eabi, "
            "riscv32-unknown-elf\n";
     return mode == "--help" && argc == 2 ? 0 : 2;

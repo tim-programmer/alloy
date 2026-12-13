@@ -1,0 +1,16 @@
+// Deliberately has no stack bound, because depth calls itself. A build with
+// --max-stack must fail, unless it also states how much depth can use.
+#foreign "C" { enable_interrupts :: (); }
+
+#shared level: u32 = 3;
+
+depth :: (n: u32) -> u32 {
+    if (n == 0) { return atomic_load(level); }
+    below := depth(n - 1);
+    return below ^ depth(n / 2);
+}
+
+firmware :: () {
+    #unsafe enable_interrupts();
+    while (true) { atomic_store(level, depth(atomic_load(level) & 7)); }
+}

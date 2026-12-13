@@ -114,7 +114,8 @@ given number of further ticks, where the first may already be partly over.
 Every slot has room for the largest spawned function, including the functions
 it awaits. All of it is in `.bss`, in symbols starting with `alloy.task.`.
 Each slot also takes five bytes for bookkeeping, plus two words per executor
-and one per event. Calls between pauses use the normal stack.
+and one per event. Calls between pauses use the normal stack. Use the
+[stack and task budgets](projects.md#stack-and-task-storage) to limit both.
 
 ## Rejected programs
 

@@ -1,0 +1,6 @@
+// Build with --target=thumbv8m.main-none-eabi --max-stack=208 --max-tasks=150.
+// With LLVM 23 the program needs exactly that much at the default level.
+#run {
+    board := "../frdm-mcxn947/";
+    build_firmware("tasks.alloy", "tasks", board + "blink_start.S", board + "blink.ld");
+}

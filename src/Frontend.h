@@ -179,14 +179,24 @@ struct BuildStep {
   std::vector<std::string> args;
 };
 struct Budget {
-  std::optional<uint64_t> image, flash, ram;
+  std::optional<uint64_t> image, flash, ram, stack, tasks;
   bool enabled() const { return image || flash || ram; }
 };
 bool reportSize(Text path, Text name, const Budget &limits);
+struct StackOptions {
+  // Bounds supplied by the user, each covering a function and its callees.
+  std::map<std::string, uint64_t> assumed;
+  std::optional<uint64_t> nesting;
+  bool functions = false;
+};
+// Writes a JSON report as well, unless its path is empty.
+bool reportStack(Text path, Text name, const Budget &limits,
+                 const StackOptions &options, const std::string &json);
 struct ProjectOptions {
   Budget budget;
   Text optimization;
-  bool size = false;
+  bool size = false, stack = false;
+  StackOptions stackOptions;
   Text board, probe;
   bool debug = false, flash = false;
 };

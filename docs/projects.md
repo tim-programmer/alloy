@@ -81,3 +81,81 @@ data for flash. Each region counts the span from first to last byte.
 These estimates assume one contiguous bank per region. RAM includes
 zero-initialized storage and RAM-resident code. Reserve space separately
 for stack and heap outside the segments. Debug sections have no cost here.
+
+## Stack and task storage
+
+```sh
+build/alloyc project --target=thumbv8m.main-none-eabi --stack --max-stack=208 --max-tasks=150 examples/resources/build.alloy
+build/alloyc stack examples/resources/build/alloy/thumbv8m.main-none-eabi/tasks.elf
+```
+
+`--stack` prints the largest stack use of each linked firmware and writes
+`<stem>.resources.json` next to the image. `--max-stack` and `--max-tasks`
+imply it and set limits in bytes. Exceeding one stops the build like the other
+budgets. `alloyc stack` also lists every function and takes `--json=PATH`.
+
+```
+tasks  stack=208  tasks=150 bytes (2 slots, part of ram)
+  entry  100  Reset_Handler 0 > firmware 40 > average 60
+  interrupt 2-14,17-171  36  exception 36 > Default_Handler 0
+  interrupt 15  36  exception 36 > SysTick_Handler 0
+  interrupt 16  36  exception 36 > Sample_Handler 0
+```
+
+The numbers depend on the optimization level, as they come from the linked
+image. Frame sizes are those recorded by LLVM, or the sum of all stack
+adjustments in the function if that is larger. The calls come from the
+machine code, after inlining. Tail calls count as ordinary calls. Assembly
+counts as zero if it never changes the stack pointer.
+
+### Interrupts
+
+Each interrupt adds an exception frame of 32 bytes and up to 4 bytes for
+alignment, or 108 bytes in total if any code uses floating-point
+instructions. By default the total assumes that every handler interrupts
+another one once. A handler in several vector table entries counts once per
+entry. One that never returns, such as a default handler, counts once.
+
+Use `--interrupt-nesting=N` if priorities allow at most N active handlers. It
+counts the N largest ones. The table is found by its reset vector, which must
+be the ELF entry point.
+
+The total assumes one stack. It does not include the additional state saved
+when a non-secure interrupt stops secure code on TrustZone devices.
+
+### Tasks
+
+`task_poll` runs [tasks](async.md) on the stack of its caller. Its part
+covers the deepest poll or cancellation of any task, and shows separately as
+`task_poll` unless it was inlined. Tasks do not add up, because only one runs
+at a time.
+
+`tasks=` is the static storage of the executor and its events. It is already
+in the RAM figure, so do not add the two. The stack is not in the RAM figure.
+
+### Unknown bounds
+
+The total is `unknown` if the program can reach one of these, and then any
+`--max-stack` fails.
+
+- Recursion
+- Calls or jumps through a pointer, including `&dyn` methods. RISC-V jump
+  tables for large `match` statements also count.
+- Functions with a dynamic frame or a stack switch
+- Assembly or C that changes the stack pointer without frame data. Compile C
+  with `-fstack-size-section` to include it.
+
+If you know a limit, state it for the function and everything it calls.
+
+```sh
+build/alloyc project --target=thumbv8m.main-none-eabi --max-stack=400 --assume-stack=depth=300 examples/resources/unbounded.build.alloy
+```
+
+The report lists each assumption and why it was needed. An assumption never
+replaces a computed result, and one below the function's own frame is an
+error. Without it, this [example](../examples/resources/unbounded.alloy) fails
+on purpose.
+
+The JSON report has `version` 1. Unknown values are `null`, and their reasons
+are in the `unknown` field of the function. `interrupts` gives the number of
+activations counted in the total, and `assumptions` every supplied value.

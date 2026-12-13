@@ -50,6 +50,9 @@ class Project {
     diag.error(span, message);
     throw Failed{};
   }
+  bool stackReport() const {
+    return options.stack || options.budget.stack || options.budget.tasks;
+  }
   void declareOutput(const std::string &name) {
     fs::path file = name;
     if (file.has_parent_path() || file == "." || file == ".." ||
@@ -90,6 +93,8 @@ class Project {
                                "assembly and linker script");
       declareOutput(args[1] + ".elf");
       declareOutput(args[1] + ".bin");
+      if (stackReport())
+        declareOutput(args[1] + ".resources.json");
     } else
       fail("unknown project action " + std::string(op));
     for (size_t i = 0; i < args.size(); ++i) {
@@ -224,6 +229,10 @@ class Project {
     if ((options.size || options.budget.enabled()) &&
         !reportSize(base + ".elf", args[1], options.budget))
       throw Failed{};
+    if (stackReport() &&
+        !reportStack(base + ".elf", args[1], options.budget,
+                     options.stackOptions, base + ".resources.json"))
+      throw Failed{};
     run({"llvm-objcopy", "-O", "binary", base + ".elf", base + ".bin"});
   }
 
@@ -245,10 +254,11 @@ public:
         fail("project output directory cannot use symlinks");
       for (auto &step : plan)
         validate(step);
-      if ((options.size || options.budget.enabled()) && !flashStep &&
-          std::ranges::none_of(
-              plan, [](auto &s) { return s.action == "build_firmware"; }))
-        fail("size reporting requires a linked firmware image");
+      if ((options.size || options.budget.enabled() || stackReport()) &&
+          !flashStep && std::ranges::none_of(plan, [](auto &s) {
+            return s.action == "build_firmware";
+          }))
+        fail("resource reporting requires a linked firmware image");
       if (options.flash && !flashStep)
         fail("--flash requires a build_flash action");
       for (auto &path : outputs)

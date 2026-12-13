@@ -1,0 +1,78 @@
+// Two tasks on any Cortex-M with a 12 MHz core clock. See build.alloy for
+// the resource budgets.
+#import "../../std/timer.alloy";
+
+#executor(2);
+
+#foreign "C" {
+    enable_interrupts :: ();
+    wait_interrupt :: ();
+}
+#register(rw, 0xE000E010) TICK_CONTROL: u32;
+#register(rw, 0xE000E014) TICK_LOAD: u32;
+#register(rw, 0xE000E018) TICK_VALUE: u32;
+
+Sample :: struct { count: u32; sum: u32; }
+#protected total: Sample = Sample.{0, 0};
+#shared alarms: u32 = 0;
+
+#interrupt(15) SysTick_Handler :: () { timer_advance(); }
+// A converter's interrupt adds one sample.
+#interrupt(16) Sample_Handler :: () {
+    critical { total.count += 1; total.sum += 7; }
+}
+
+take_total :: () -> Sample {
+    critical {
+        result := Sample.{total.count, total.sum};
+        total = Sample.{0, 0};
+        return result;
+    }
+}
+
+#async watch :: (limit: u32) {
+    while (true) {
+        await sleep(100);
+        sample := take_total();
+        if (sample.sum > limit) { atomic_add(alarms, 1); }
+    }
+}
+
+// Keeps a window of the last readings, so it has the larger frame.
+#async average :: () {
+    mut window: [8]u32 = [0, 0, 0, 0, 0, 0, 0, 0];
+    mut next: usize = 0;
+    while (true) {
+        await sleep(10);
+        window[next] = atomic_load(timer_now);
+        next = (next + 1) % 8;
+        mut sum: u32 = 0;
+        mut i: usize = 0;
+        while (i < window.len) { sum += window[i] % 1000; i += 1; }
+        if (sum == 0) { atomic_add(alarms, 1); }
+    }
+}
+
+spawned :: (id: Option(u32)) -> bool {
+    match (id) { .Some(task) => { return true; }, .None => { return false; }, }
+}
+
+firmware :: () {
+    if (!spawned(task_spawn(watch(1000))) || !spawned(task_spawn(average()))) { return; }
+    match (systick_reload(12000000, 1000)) {
+        .None => { return; },
+        .Some(reload) => {
+            #unsafe {
+                reg_store(TICK_LOAD, reload);
+                reg_store(TICK_VALUE, 0);
+                reg_store(TICK_CONTROL, 7);
+            }
+        },
+    }
+    #unsafe enable_interrupts();
+    while (true) {
+        if (!task_poll()) {
+            critical { if (!task_ready()) { #unsafe wait_interrupt(); } }
+        }
+    }
+}
