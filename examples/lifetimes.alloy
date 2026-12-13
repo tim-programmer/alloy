@@ -1,0 +1,13 @@
+choose :: (a: &int, b: &int, flag: bool) -> &int from(a, b) {
+    if (flag) { return a; }
+    return b;
+}
+
+#test both_sources :: () {
+    mut x := 1;
+    mut y := 2;
+    r := choose(&x, &y, false);
+    #assert(*r == 2);
+    x += 1;
+    y += 1;
+}

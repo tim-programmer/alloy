@@ -132,7 +132,7 @@ errors. Diagnostics go to stderr with one-based line and column numbers.
   Types are interned within one invocation of the checker.
 - [Move analysis](src/Ownership.cpp) joins ownership state across branches
   and loops. [Borrow checking](src/Borrow.cpp) tracks whole-variable loans
-  and infers a single input lifetime for reference results.
+  and infers single-input lifetimes and checks explicit multi-input origins.
 - [Compile-time evaluation](src/Comptime.cpp) interprets a bounded subset of
   checked expressions and functions. Try [factorial](examples/comptime.alloy).
 - [LLVM backend](src/Backend.cpp) uses checked types and resolved names to

@@ -48,6 +48,17 @@ class Ownership(unittest.TestCase):
         self.check("", "ambiguous", "bad :: (x: &int,y: &int) -> &int { return y; }")
         self.check("", "reference input", "bad :: () -> &int { x := 1; return &x; }")
 
+    def test_declared_origins(self):
+        start = "mut a := 1; mut b := 2; r := pick(&a,&b);"
+        both = "pick :: (x:&int,y:&int) -> &int from(x,y) { return x; }"
+        for name in ["a","b"]:
+            self.check(start + name + " += 1; *r;", "active borrow", both)
+        self.check(start + "b += 1; *r;", extra=both.replace("from(x,y)", "from(x)"))
+        self.check("", "escapes", both.replace("from(x,y)", "from(y)"))
+        self.check("", "duplicate lifetime", both.replace("from(x,y)", "from(x,x)"))
+        self.check("", "parameter", both.replace("from(x,y)", "from(nope)"))
+        self.check("", "escapes", "fwd :: (x:&int) -> &int { y:=1; return pick(x,&y); }" + both)
+
     def test_moves(self):
         start = "mut t := Token.{1};"
         for body in ["take(t); take(t);", "other := t; t.number;",

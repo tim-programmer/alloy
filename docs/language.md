@@ -144,7 +144,7 @@ declaration = binding | constant | function | structure ;
 binding     = ["mut"] name (":=" | ":" type "=") expr ";" ;
 constant    = name ("::" | ":" type ":") expr ";" ;
 function    = signature block ;
-signature   = name "::" "(" [param {"," param}] ")" ["->" type] ;
+signature   = name "::" "(" [param {"," param}] ")" ["->" type ["from" "(" name {"," name} ")"]] ;
 param       = ["mut"] name ":" type ;
 foreign     = "#foreign" '"C"' "{" {signature ";"} "}" ;
 structure   = name "::" "struct" "{" {name ":" type ";"} "}" ;
@@ -279,3 +279,10 @@ counts bytes after decoding escapes, including embedded zero bytes.
 Slices borrow their backing storage. Exclusive slices require writable
 storage. SoA rows cannot form contiguous slices. See
 [slices.alloy](../examples/slices.alloy).
+
+When multiple reference or slice parameters are available, declare the
+possible sources after the result type, as in `-> &int from(a, b)`.
+Each return must be derived from those parameters. Callers keep every
+listed source borrowed through the last use of the result. Parameters
+omitted from the list do not extend the result lifetime. See
+[lifetimes.alloy](../examples/lifetimes.alloy).

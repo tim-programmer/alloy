@@ -186,6 +186,14 @@ class Parser {
     if (eat("->")) {
       size_t result = pos;
       parts.push_back(node(result, "result", {}, {type()}));
+      if (eat("from")) {
+        expect("(");
+        do {
+          size_t origin = pos;
+          parts.push_back(node(origin, "origin", name()));
+        } while (eat(","));
+        expect(")");
+      }
     }
     if (foreign)
       expect(";");

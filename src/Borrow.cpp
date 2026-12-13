@@ -1,13 +1,14 @@
 #include "Frontend.h"
 #include <algorithm>
 #include <optional>
+#include <set>
 
 namespace alloy {
 namespace {
 // Loans are attached to the local that carries the reference. The source
 // declaration is the unit of exclusion, including all its fields and indices.
 struct Loan {
-  Id root;
+  std::set<Id> roots;
   bool exclusive;
 };
 using Loans = std::map<Id, Loan>;
@@ -17,7 +18,8 @@ class BorrowChecker {
   const Analysis &a;
   Diagnostics &diag;
   std::map<Id, Id> last;
-  std::optional<Id> returnSource;
+  std::map<Id, std::set<Id>> sources;
+  Id function = 0;
 
   bool ref(Id id) const {
     return a.types[id] == "&" || a.types[id] == "&mut" || a.types[id] == "[]" ||
@@ -42,7 +44,7 @@ class BorrowChecker {
   }
   void conflict(const Loans &loans, Id id, Id root, bool write) {
     for (auto &[holder, loan] : loans)
-      if (loan.root == root && (write || loan.exclusive)) {
+      if (loan.roots.contains(root) && (write || loan.exclusive)) {
         error(id, "access conflicts with an active borrow");
         return;
       }
@@ -64,7 +66,7 @@ class BorrowChecker {
     auto &n = nodes[id];
     auto &c = n.children;
     if (n.kind == "literal" && ref(id))
-      return Loan{id, false};
+      return Loan{{id}, false};
     if (n.kind == "name") {
       auto decl = a.declarations[id];
       auto t = a.types[id];
@@ -74,7 +76,7 @@ class BorrowChecker {
       if (ref(id)) {
         if (loans.contains(decl))
           return loans.at(decl);
-        return Loan{decl, t == "&mut" || t == "[]mut"};
+        return Loan{{decl}, t == "&mut" || t == "[]mut"};
       }
       return {};
     }
@@ -109,7 +111,7 @@ class BorrowChecker {
       if (borrow && n.kind != "slice" && ref(c[0]))
         error(id, "nested reference borrowing is unsupported");
       if (borrow)
-        return Loan{root, exclusive};
+        return Loan{{root}, exclusive};
       if (ref(id))
         error(id, "extracting stored references is unsupported");
       return {};
@@ -125,7 +127,13 @@ class BorrowChecker {
         error(arg, "storing references in aggregates is unsupported");
       if (n.kind == "call") {
         live[arg] = *loan;
-        result = loan;
+        auto target = a.declarations[c[0]];
+        auto param = nodes[target].children[i - 1];
+        if (sources[target].contains(param)) {
+          if (!result)
+            result = Loan{{}, a.types[id] == "&mut" || a.types[id] == "[]mut"};
+          result->roots.insert(loan->roots.begin(), loan->roots.end());
+        }
       }
     }
     if (ref(id)) {
@@ -154,11 +162,21 @@ class BorrowChecker {
       } else if (!c.empty()) {
         auto origin = visit(loans, c.back());
         if (n.kind == "return" && origin) {
-          auto root = origin->root;
-          while (loans.contains(root))
-            root = loans.at(root).root;
-          if (!returnSource || root != *returnSource)
-            error(child, "reference to local storage escapes function");
+          // Reborrows always point to earlier bindings, so visit newest
+          // first to avoid re-walking shared ancestors.
+          auto pending = origin->roots;
+          while (!pending.empty()) {
+            auto root = *pending.rbegin();
+            pending.erase(root);
+            if (loans.contains(root)) {
+              const auto &parents = loans.at(root).roots;
+              pending.insert(parents.begin(), parents.end());
+            } else if (!sources[function].contains(root)) {
+              error(child,
+                    "reference escapes function outside its declared origins");
+              break;
+            }
+          }
         } else if (ref(child) && origin) {
           loans[child] = *origin;
         }
@@ -168,7 +186,7 @@ class BorrowChecker {
         --it;
         auto holder = it->first;
         if (last[holder] <= child && !std::ranges::any_of(loans, [&](auto &p) {
-              return p.second.root == holder;
+              return p.second.roots.contains(holder);
             }))
           it = loans.erase(it);
       }
@@ -187,19 +205,38 @@ public:
       auto &n = nodes[id];
       if (n.kind != "function" && n.kind != "prototype")
         continue;
-      returnSource.reset();
-      if (ref(id)) {
-        for (auto p : n.children)
-          if (ref(p)) {
-            if (returnSource)
-              error(id, "ambiguous reference result lifetime");
-            returnSource = p;
-          }
-        if (!returnSource)
-          error(id, "reference return needs one reference input");
+      std::map<Text, Id> inputs;
+      bool explicitOrigins = false;
+      for (auto p : n.children) {
+        if (ref(p))
+          inputs.emplace(nodes[p].value, p);
+        if (nodes[p].kind != "origin")
+          continue;
+        explicitOrigins = true;
+        auto found = inputs.find(nodes[p].value);
+        if (!ref(id))
+          error(p, "from requires a reference or slice result");
+        else if (found == inputs.end())
+          error(p, "expected reference or slice parameter");
+        else if (!sources[id].insert(found->second).second)
+          error(p, "duplicate lifetime origin");
       }
-      if (n.kind == "prototype")
+      if (ref(id) && !explicitOrigins) {
+        if (inputs.empty())
+          error(id, "reference return needs one reference input");
+        else if (inputs.size() > 1)
+          error(id, "ambiguous reference result lifetime, specify from(...)");
+        else
+          sources[id].insert(inputs.begin()->second);
+      }
+    }
+    if (diag.errors)
+      return;
+    for (Id id = 0; id < nodes.size(); ++id) {
+      auto &n = nodes[id];
+      if (n.kind != "function")
         continue;
+      function = id;
       auto body = n.children.back();
       uses(body);
       block({}, body);
