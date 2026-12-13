@@ -123,6 +123,12 @@ class BorrowChecker {
         visit(loans, c.back());
       return {};
     }
+    if (n.kind == "metadata") {
+      visit(loans, c[1]);
+      if (ref(id))
+        return Loan{{id}, false};
+      return {};
+    }
     if (n.kind == "query")
       return {};
     if (n.kind == "literal" && ref(id))
@@ -155,7 +161,8 @@ class BorrowChecker {
       auto place = placeOf(id);
       auto root = place.root;
       if (nodes[root].kind == "call" || nodes[root].kind == "construct" ||
-          nodes[root].kind == "elements" || nodes[root].kind == "propagate") {
+          nodes[root].kind == "elements" || nodes[root].kind == "propagate" ||
+          nodes[root].kind == "metadata") {
         visit(loans, root);
         if (borrow)
           error(id, "cannot borrow a temporary");
@@ -232,7 +239,7 @@ class BorrowChecker {
         block(loans, c[1]);
         if (c.size() == 3)
           block(loans, c[2]);
-      } else if (n.kind == "unsafe")
+      } else if (n.kind == "unsafe" || n.kind == "scope")
         block(loans, c[0]);
       else if (n.kind == "defer") {
         auto &args = nodes[c.front()].children;

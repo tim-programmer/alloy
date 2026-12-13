@@ -16,6 +16,10 @@ namespace fs = std::filesystem;
 struct Failed {};
 struct Decl {
   Id id;
+  bool typed = false;
+};
+struct TypeInfo {
+  Id type;
 };
 struct Sequence;
 using Bytes = std::shared_ptr<std::string>;
@@ -23,7 +27,8 @@ using List = std::shared_ptr<Sequence>;
 using Syntax = std::shared_ptr<const Tree>;
 // Aliasing shared pointers keep the document alive for child nodes.
 using Element = std::shared_ptr<xmlNode>;
-using Value = std::variant<uint64_t, bool, Bytes, Decl, List, Syntax, Element>;
+using Value =
+    std::variant<uint64_t, bool, Bytes, Decl, TypeInfo, List, Syntax, Element>;
 struct Sequence {
   std::vector<Value> items;
 };
@@ -37,7 +42,16 @@ using Scope = std::map<Text, Binding>;
 // original import graph is visible during reflection. Queue new nodes until
 // every generator has finished so no references into the input are invalidated.
 class Generator {
+  const Tree &input;
   const std::vector<Node> &nodes;
+  std::unique_ptr<Analysis> types;
+  Analysis &inspect() {
+    if (!types)
+      types = std::make_unique<Analysis>(inspectTypes(input, diag, target));
+    if (diag.errors)
+      throw Failed{};
+    return *types;
+  }
   Diagnostics &diag;
   Target target;
   std::vector<Scope> scopes;
@@ -177,6 +191,45 @@ class Generator {
     }
   }
 
+  Value typeMember(Id id, Id type, Text key) {
+    auto &a = inspect();
+    auto &layout = a.layouts[type];
+    auto &s = a.shapes[type];
+    auto t = s.name;
+    if (key == "name")
+      return string(id, layout.name);
+    if (key == "size")
+      return layout.size;
+    if (key == "alignment")
+      return layout.alignment;
+    if (key == "kind") {
+      Text kind = a.records.contains(t)        ? "struct"
+                  : a.enumWidths.contains(t)   ? "enum"
+                  : a.sums.contains(t)         ? "union"
+                  : t == "[]<fixed>"           ? "array"
+                  : t.starts_with("[]")        ? "slice"
+                  : t.starts_with("&")         ? "reference"
+                  : t.starts_with("*")         ? "pointer"
+                  : t == "bool" || t == "void" ? t
+                  : t.starts_with("f")         ? "float"
+                                               : "integer";
+      return string(id, kind);
+    }
+    if (key == "element" && s.element)
+      return TypeInfo{s.element};
+    if (key == "mutable")
+      return t == "&mut" || t == "*mut" || t == "[]mut";
+    if (key == "length" && t == "[]<fixed>")
+      return s.length;
+    if (key == "layout" && t == "[]<fixed>")
+      return string(id, s.soa ? "soa" : "aos");
+    if (key == "fields" && a.records.contains(t))
+      return reflect(id, key, Decl{a.records.at(t), true});
+    if (key == "variants" && (a.enumWidths.contains(t) || a.sums.contains(t)) &&
+        named.contains(t))
+      return reflect(id, key, Decl{named.at(t), true});
+    fail(id, "property unavailable on this type");
+  }
   Value member(Id id, const Value &value) {
     auto key = nodes[id].value;
     if (key == "len") {
@@ -184,7 +237,43 @@ class Generator {
         return uint64_t((*list)->items.size());
       return uint64_t(text(id, value).size());
     }
-    auto &n = nodes[as<Decl>(id, value, "expected reflected declaration").id];
+    if (auto type = std::get_if<TypeInfo>(&value))
+      return typeMember(id, type->type, key);
+    auto d = as<Decl>(id, value, "expected reflected declaration");
+    auto &n = nodes[d.id];
+    if (key == "file")
+      return string(id, filename(d.id));
+    if (key == "line" || key == "column") {
+      auto pos = diag.source.getLineAndColumn(location(d.id));
+      return uint64_t(key == "line" ? pos.first : pos.second);
+    }
+    if (key == "mutable")
+      return n.kind == "mut" || n.kind == "mut-param";
+    if (key == "value" && n.kind == "variant" &&
+        inspect().discriminants.contains(d.id))
+      return inspect().discriminants.at(d.id);
+    if (key == "offset" && n.kind == "field")
+      return inspect().offsets.at(d.id);
+    if (key == "type" && n.kind == "field" && d.typed)
+      return TypeInfo{inspect().typeIds.at(d.id)};
+    if (key == "attributes" && n.kind == "field") {
+      auto list = std::make_shared<Sequence>();
+      for (auto child : n.children)
+        if (nodes[child].kind == "attribute")
+          append(id, list, Decl{child});
+      return list;
+    }
+    if (key == "args" && n.kind == "attribute") {
+      auto list = std::make_shared<Sequence>();
+      for (auto child : n.children) {
+        auto v = nodes[child].value;
+        if (v.starts_with('"'))
+          append(id, list, string(id, decodeString(v)));
+        else
+          append(id, list, string(id, v));
+      }
+      return list;
+    }
     if (key == "name")
       return string(id, n.value);
     if (key == "kind")
@@ -241,7 +330,7 @@ class Generator {
       auto kind = nodes[child].kind;
       if (kind == "field" || kind == "variant" || kind == "param" ||
           kind == "mut-param")
-        append(id, list, Decl{child});
+        append(id, list, Decl{child, decl.typed});
     }
     return list;
   }
@@ -316,15 +405,15 @@ class Generator {
   }
   static const std::map<Text, unsigned> &builtins() {
     static const std::map<Text, unsigned> arities{
-        {"target", 0},     {"pointer_bits", 0}, {"declarations", 0},
-        {"decl", 1},       {"fields", 1},       {"params", 1},
-        {"variants", 1},   {"str", 1},          {"parse_int", 1},
-        {"trim", 1},       {"lower", 1},        {"upper", 1},
-        {"contains", 2},   {"split", 2},        {"replace", 3},
-        {"identifier", 1}, {"quote", 1},        {"alloc", 1},
-        {"read_file", 1},  {"byte_array", 1},   {"syntax", 1},
-        {"xml", 1},        {"xml_children", 2}, {"xml_child", 2},
-        {"xml_text", 2}};
+        {"target", 0},    {"pointer_bits", 0}, {"declarations", 0},
+        {"type_info", 1}, {"decl", 1},         {"fields", 1},
+        {"params", 1},    {"variants", 1},     {"str", 1},
+        {"parse_int", 1}, {"trim", 1},         {"lower", 1},
+        {"upper", 1},     {"contains", 2},     {"split", 2},
+        {"replace", 3},   {"identifier", 1},   {"quote", 1},
+        {"alloc", 1},     {"read_file", 1},    {"byte_array", 1},
+        {"syntax", 1},    {"xml", 1},          {"xml_children", 2},
+        {"xml_child", 2}, {"xml_text", 2}};
     return arities;
   }
   Value call(Id id) {
@@ -339,6 +428,26 @@ class Generator {
                    std::string(op) + "'");
     if (builtin != builtins().end() && builtin->second != c.size() - 1)
       fail(id, "wrong generator argument count");
+    if (op == "type_info") {
+      auto &a = inspect();
+      auto &arg = nodes[c[1]];
+      Text name = arg.value;
+      Value v;
+      if (arg.kind != "name" || lookup(name)) {
+        v = eval(c[1]);
+        if (auto info = std::get_if<TypeInfo>(&v))
+          return *info;
+        if (auto d = std::get_if<Decl>(&v)) {
+          if (nodes[d->id].kind == "field")
+            return TypeInfo{a.typeIds[d->id]};
+          name = nodes[d->id].value;
+        } else
+          name = text(id, v);
+      }
+      if (!a.namedTypes.contains(name))
+        fail(id, "expected a declared type");
+      return TypeInfo{a.namedTypes.at(name)};
+    }
     std::vector<Value> args;
     for (size_t i = 1; i < c.size(); ++i)
       args.push_back(eval(c[i]));
@@ -482,6 +591,8 @@ class Generator {
       bool equal;
       if (auto b = std::get_if<bool>(&lhs))
         equal = *b == boolean(id, rhs);
+      else if (auto t = std::get_if<TypeInfo>(&lhs))
+        equal = t->type == std::get<TypeInfo>(rhs).type;
       else if (auto n = std::get_if<uint64_t>(&lhs))
         equal = *n == integer(id, rhs);
       else {
@@ -663,6 +774,12 @@ class Generator {
     auto &message = text(id, value);
     if (message.size() > 4096 || message.contains('\0'))
       fail(id, "invalid generator message");
+    if (n.value == "#print") {
+      if (++prints > 256)
+        fail(id, "generator print limit exceeded");
+      llvm::errs() << message << "\n";
+      return;
+    }
     if (n.value != "#warning")
       fail(id, message);
     if (++warnings > 32)
@@ -671,7 +788,7 @@ class Generator {
                              llvm::SourceMgr::DK_Warning, message, {}, {},
                              false);
   }
-  unsigned warnings = 0;
+  unsigned warnings = 0, prints = 0;
   void block(Id id, Scope scope = {}) {
     if (depth >= 256)
       fail(id, "generator nesting limit exceeded");
@@ -739,7 +856,7 @@ class Generator {
 
 public:
   Generator(Tree &tree, Diagnostics &diag, Target target)
-      : nodes(tree.nodes), diag(diag), target(target) {}
+      : input(tree), nodes(tree.nodes), diag(diag), target(target) {}
   void run(Tree &tree) {
     auto &source = nodes[tree.root].children;
     if (std::ranges::none_of(source, [&](Id id) {

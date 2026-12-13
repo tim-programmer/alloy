@@ -138,3 +138,64 @@ allocation via `alloc`, XML document or generated source is limited to 1 MiB.
 Up to 1,024 syntax parses, 200,000 generated tokens and 200,000 inserted
 nodes are allowed. A generator can issue up to 32 warnings. Diagnostic
 messages may contain up to 4,096 bytes and cannot contain a zero byte.
+
+## Target type descriptors
+
+`type_info(Packet)` returns a compile-time value. You can pass descriptors to
+`#meta` helpers, store them in bindings and compare them for type identity.
+`type_info(int) == type_info(i32)` holds. The input can also be a type name
+string, a reflected field or an existing descriptor. The type pass resolves
+original module types before generated declarations and generic specialization.
+Use the existing `size_of` queries in inserted code for generated types.
+
+```alloy
+#run {
+    info := type_info(Packet);
+    #print(info.name + " occupies " + str(info.size) + " bytes");
+    for field in info.fields {
+        #print(field.name + " at " + str(field.offset) + " has type " + field.type.name);
+    }
+}
+```
+
+- `.name`, `.kind`, `.size` and `.alignment` describe the canonical type.
+  Sizes, alignments and field offsets use LLVM's selected target layout.
+- `.fields` yields struct fields with typed `.type` descriptors. The earlier
+  `fields(Packet)` API still gives the original source spelling for `.type`.
+  `.variants` yields named enum or union variants. Enum `.value` follows
+  explicit discriminants and implicit numbering.
+- Arrays have `.length` and `.layout` (`"soa"` or `"aos"`). Arrays, slices,
+  pointers and references have `.element`. Mutable pointers, references and
+  slices report `.mutable`.
+- Declarations expose `.file`, `.line`, `.column` and binding `.mutable`.
+  A field can carry user attributes such as `#units("mV") #range(0, 3300)`.
+  Iterate `.attributes` in source order. Each attribute supplies `.name` and
+  `.args` as strings, with string escapes decoded. Attributes have no automatic
+  enforcement or runtime cost.
+- `#print(string);` prints to stderr during generation, up to 256 messages.
+
+## Field iteration and runtime lookup
+
+```alloy
+#reflect
+Pair :: struct { left: u32; right: u32; }
+
+clear :: (p: &mut Pair) {
+    #for field in type_info(Pair).fields {
+        p.[field] = 0;
+    }
+}
+```
+
+In ordinary functions, `#for` expands after generic specialization. Each
+field gets a separate scope. `field.index`, `field.name`, `field.offset`
+and `p.[field]` become ordinary literals, layout queries or named accesses.
+Access requires the specified struct and obeys the usual borrowing and
+mutability rules. See [type_info.alloy](../examples/type_info.alloy).
+
+Only runtime lookup requires `#reflect`. Use `field_name(Pair, i)` and
+`field_type(Pair, i)` for immutable byte strings or `field_offset(Pair, i)`
+for a byte offset. Indices start at zero and are bounds checked. Iterate
+up to `field_count(Pair)`. A lookup emits one shared read-only table per
+queried struct containing two slices and a target-sized offset per field,
+plus string data. Merely marking the struct emits no table.

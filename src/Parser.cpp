@@ -124,7 +124,16 @@ class Parser {
     Text layout = arrayLayout();
     auto t = current();
     Id left;
-    if (layout.empty() && at() == "widen" && at(1) == "(") {
+    if (!generating && layout.empty() && at(1) == "(" &&
+        (at() == "field_name" || at() == "field_type" ||
+         at() == "field_offset")) {
+      pos += 2;
+      auto ty = type();
+      expect(",");
+      auto index = expression();
+      expect(")");
+      left = node(start, "metadata", t.text, {ty, index});
+    } else if (layout.empty() && at() == "widen" && at(1) == "(") {
       pos += 2;
       auto target = type();
       expect(",");
@@ -233,7 +242,12 @@ class Parser {
           left = node(start, "index", {}, {left, index});
         }
       } else if (eat(".")) {
-        left = node(start, "member", name(), {left});
+        if (eat("[")) {
+          auto field = name();
+          expect("]");
+          left = node(start, "project-field", field, {left});
+        } else
+          left = node(start, "member", name(), {left});
       } else {
         Text op = at();
         int prec = precedence(op);
@@ -418,6 +432,9 @@ class Parser {
       expect("}");
       return node(start, "foreign", "C", std::move(items));
     }
+    bool reflected = eat("#reflect");
+    if (reflected && (at(1) != "::" || at(2) != "struct"))
+      fail("#reflect requires a struct");
     bool mut = eat("mut");
     Text label = name();
     if (!mut && eat("::")) {
@@ -462,14 +479,38 @@ class Parser {
         std::vector<Id> fields;
         while (at() != "}" && !at().empty()) {
           size_t p = pos;
+          std::vector<Id> parts{0};
+          while (current().kind == Kind::Directive) {
+            auto begin = pos;
+            auto key = tokens[pos++].text.substr(1);
+            std::vector<Id> args;
+            if (eat("(")) {
+              if (at() != ")")
+                do {
+                  auto arg = pos;
+                  if (current().kind != Kind::String &&
+                      current().kind != Kind::Integer &&
+                      current().kind != Kind::Float && at() != "true" &&
+                      at() != "false")
+                    fail("expected attribute literal");
+                  auto value = tokens[pos++].text;
+                  args.push_back(node(arg, "attribute-arg", value));
+                } while (eat(","));
+              expect(")");
+            }
+            parts.push_back(node(begin, "attribute", key, std::move(args)));
+          }
           Text field = name();
           expect(":");
           Id ty = type();
           expect(";");
-          fields.push_back(node(p, "field", field, {ty}));
+          parts.front() = ty;
+          fields.push_back(node(p, "field", field, std::move(parts)));
         }
         expect("}");
-        return node(start, "struct", label, std::move(fields));
+        auto record = node(start, "struct", label, std::move(fields));
+        tree.nodes[record].reflected = reflected;
+        return record;
       }
       // A parameter list starts with (), (mut ...), or (name: ...).
       if (at() == "(" && (at(1) == ")" || at(1) == "mut" || at(2) == ":"))
@@ -497,6 +538,17 @@ class Parser {
   }
   Id statement() {
     size_t start = pos;
+    if (!generating && eat("#for")) {
+      auto field = name();
+      expect("in");
+      expect("type_info");
+      expect("(");
+      auto ty = type();
+      expect(")");
+      expect(".");
+      expect("fields");
+      return node(start, "field-loop", field, {ty, block()});
+    }
     if (generating && at() == "for" && at(2) == "in") {
       ++pos;
       auto label = name();
@@ -511,7 +563,8 @@ class Parser {
       expect(";");
       return node(start, "emit", {}, {code});
     }
-    if (generating && (eat("#error") || eat("#warning") || eat("#assert"))) {
+    if (generating &&
+        (eat("#print") || eat("#error") || eat("#warning") || eat("#assert"))) {
       auto op = tokens[start].text;
       expect("(");
       std::vector<Id> parts{expression()};

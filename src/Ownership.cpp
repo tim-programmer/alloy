@@ -110,7 +110,7 @@ class Ownership {
           if (s.moved == before.moved)
             break;
         }
-      } else if (n.kind == "unsafe")
+      } else if (n.kind == "unsafe" || n.kind == "scope")
         block(s, c[0]);
       else if (n.kind == "assign") {
         use(s, c[1]);

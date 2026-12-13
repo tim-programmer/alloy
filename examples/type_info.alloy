@@ -1,0 +1,43 @@
+#import "../std/bytes.alloy";
+
+#reflect
+Sample :: struct {
+    #units("mV") #range(0, 3300)
+    voltage: u16;
+    current: u16;
+}
+
+#run {
+    info := type_info(Sample);
+    #assert(info.size == 4 && info.alignment == 2);
+    #assert(info.fields[1].offset == 2);
+    #assert(info.fields[0].attributes[0].args[0] == "mV");
+    for field in info.fields {
+        #assert(field.type == type_info(u16), "expected u16 at " + field.name);
+    }
+}
+
+#generic(T: type)
+sum_fields :: (value: &T) -> u32 {
+    mut sum: u32 = 0;
+    #for field in type_info(T).fields {
+        sum += widen(u32, value.[field]);
+    }
+    return sum;
+}
+#insert sum_fields(Sample) as sum_sample;
+
+verify_name :: (i: usize, name: []u8) -> bool {
+    return bytes_equal(field_name(Sample, i), name);
+}
+
+#test reflection :: () {
+    mut s := Sample.{10, 20};
+    #for f in type_info(Sample).fields {
+        s.[f] += 1;
+        #assert(verify_name(f.index, f.name));
+        #assert(field_offset(Sample, f.index) == f.offset);
+        #assert(bytes_equal(field_type(Sample, f.index), "u16"));
+    }
+    #assert(sum_sample(&s) == 32);
+}

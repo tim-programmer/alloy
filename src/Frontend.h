@@ -47,6 +47,7 @@ struct Node {
   Text value;
   Text span;
   std::vector<Id> children;
+  bool reflected = false;
 };
 struct Tree {
   std::vector<Node> nodes;
@@ -72,7 +73,15 @@ struct Register {
   uint64_t address;
   Text access;
 };
+struct TypeLayout {
+  std::string name;
+  uint64_t size = 0, alignment = 0;
+};
 struct Analysis {
+  std::vector<TypeLayout> layouts;
+  std::map<Id, uint64_t> offsets, discriminants;
+  std::map<Text, Id> namedTypes;
+  std::map<Id, std::string> fieldTypes;
   std::map<Id, Register> registers;
   std::map<Id, unsigned> interrupts;
   std::map<Id, uint32_t> shared;
@@ -104,6 +113,8 @@ void checkBorrows(const Tree &tree, const Analysis &analysis,
                   Diagnostics &diag);
 void checkOwnership(const Tree &tree, const Analysis &analysis,
                     Diagnostics &diag);
+Analysis inspectTypes(const Tree &, Diagnostics &, Target);
+void measureTypes(const Tree &, Analysis &, Diagnostics &);
 void reflect(const Tree &tree, Analysis &analysis, Diagnostics &diag);
 void evaluate(const Tree &tree, Analysis &analysis, Diagnostics &diag);
 void runGenerators(Tree &tree, Diagnostics &diag, Target target);

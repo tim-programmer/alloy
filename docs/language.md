@@ -513,3 +513,11 @@ Field operations, big-endian reads and reload calculations return
 `Option(u32)` to report invalid requests. The built-in `widen(u32, byte)`
 zero-extends unsigned integers. Both types must be unsigned and the
 destination must be at least as wide as the source on the selected target.
+
+## Reflection
+
+See [target type descriptors](generators.md#target-type-descriptors) for
+`type_info`, field attributes and declaration locations. The
+[field iteration guide](generators.md#field-iteration-and-runtime-lookup)
+covers generic `#for` expansion, checked field projections and opt-in
+`#reflect` metadata.

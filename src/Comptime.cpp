@@ -314,6 +314,9 @@ class Evaluator {
                     ? rhs
                     : binary(child, n.value.substr(0, n.value.size() - 1),
                              *slot, rhs);
+      } else if (n.kind == "scope") {
+        if (auto result = block(frame, c.front()))
+          return result;
       } else if (n.kind == "if") {
         auto branch = expr(frame, c[0]).isZero() ? 2u : 1u;
         if (branch < c.size())

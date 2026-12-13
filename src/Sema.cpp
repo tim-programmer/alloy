@@ -90,6 +90,7 @@ class Checker {
         error(item, "enum value out of range");
         return;
       }
+      analysis.discriminants[item] = *next;
       if (!members.emplace(v.value, *next).second)
         error(item, "duplicate enum member");
       if (!used.insert(*next).second)
@@ -556,8 +557,8 @@ class Checker {
   Value access(Id id) {
     auto &n = nodes[id];
     auto &baseNode = nodes[n.children[0]];
-    if (n.kind == "member" && baseNode.kind == "name" &&
-        variants.contains(baseNode.value)) {
+    if (n.kind == "member" && n.children.size() == 1 &&
+        baseNode.kind == "name" && variants.contains(baseNode.value)) {
       auto symbol = lookup(baseNode.value);
       if (symbol && nodes[*symbol].kind == "enum") {
         auto &members = variants.at(baseNode.value);
@@ -576,6 +577,9 @@ class Checker {
       base = {shape.element, true, !shared, false, shared};
       shape = shapes[base.type];
     }
+    if (n.children.size() == 2 && nodes[n.children[1]].kind == "field-owner" &&
+        nodes[n.children[1]].value != shape.name)
+      return error(id, "reflected field belongs to a different struct");
     bool array = shape.name == "[]<fixed>";
     bool slice = shape.name == "[]" || shape.name == "[]mut";
     if (n.kind == "member" && n.value == "len" && (array || slice))
@@ -696,7 +700,7 @@ class Checker {
                          n.children.empty() ? 0 : n.children.back());
     if (n.kind == "call" || n.kind == "member") {
       auto &member = n.kind == "member" ? n : nodes[n.children[0]];
-      if (member.kind == "member") {
+      if (member.kind == "member" && member.children.size() == 1) {
         auto &base = nodes[member.children[0]];
         if (base.kind == "name" && analysis.sums.contains(base.value) &&
             lookup(base.value) && nodes[*lookup(base.value)].kind == "union") {
@@ -749,6 +753,19 @@ class Checker {
       match(n.children[1], addr.element,
             expr(n.children[1], addr.element).type);
       return {intern("void")};
+    }
+    if (n.kind == "metadata") {
+      auto ty = type(n.children.front());
+      auto name = shapes[ty].name;
+      if (!analysis.records.contains(name) ||
+          !nodes[analysis.records.at(name)].reflected)
+        return error(id, "runtime reflection requires a #reflect struct");
+      analysis.typeIds[n.children.front()] = ty;
+      auto idx = expr(n.children[1], intern("usize"));
+      if (!integer(shapes[idx.type].name))
+        return error(id, "expected integer field index");
+      return {n.value == "field_offset" ? intern("usize")
+                                        : intern("[]", intern("u8"))};
     }
     if (n.kind == "query") {
       Id arg = n.children[0];
@@ -904,6 +921,8 @@ class Checker {
       bool thenReturns = block(c[1]);
       return c.size() == 3 && block(c[2]) && thenReturns;
     }
+    if (n.kind == "scope")
+      return block(c[0]);
     if (n.kind == "unsafe") {
       llvm::SaveAndRestore guard(unsafe, true);
       return block(c[0]);
@@ -942,7 +961,7 @@ public:
   Checker(const Tree &tree, Diagnostics &diag, Analysis &analysis)
       : nodes(tree.nodes), diag(diag), values(nodes.size()),
         analysis(analysis) {}
-  void run(Id root) {
+  void run(Id root, bool inspect = false) {
     auto &items = nodes[root].children;
     for (Id id : items) {
       auto &n = nodes[id];
@@ -982,8 +1001,12 @@ public:
         for (Id field : n.children) {
           declare(fields, field);
           values[field].type = type(nodes[field].children[0]);
+          if (n.reflected)
+            analysis.fieldTypes[field] = display(values[field].type);
         }
-      } else if (n.kind == "interrupt")
+      } else if (inspect)
+        continue;
+      else if (n.kind == "interrupt")
         interrupt(id);
       else if (n.kind == "shared")
         sharedWord(id);
@@ -1001,32 +1024,48 @@ public:
         for (Id fn : n.children)
           signature(fn, true);
     }
-    for (Id id : items) {
-      auto k = nodes[id].kind;
-      if (k == "binding" || k == "mut" || k == "constant")
-        binding(id);
-    }
-    for (auto id : items)
-      if (nodes[id].kind == "static-assert") {
-        auto condition = nodes[id].children.front();
-        auto expected = intern("bool");
-        match(condition, expected, expr(condition, expected).type);
+    if (inspect) {
+      for (Text name : {"bool", "u8", "u16", "u32", "u64", "usize", "i8", "i16",
+                        "i32", "i64", "isize", "f32", "f64"})
+        analysis.namedTypes[name] = intern(name);
+      analysis.namedTypes["int"] = intern("i32");
+      analysis.namedTypes["uint"] = intern("u32");
+      for (auto id : items) {
+        auto &n = nodes[id];
+        if (n.kind == "enum" || n.kind == "struct" || n.kind == "union")
+          analysis.namedTypes[n.value] = intern(n.value);
       }
-    for (auto &[id, sig] : functions) {
-      auto &fn = nodes[id];
-      if (fn.kind == "prototype")
-        continue;
-      scopes.emplace_back();
-      for (size_t i = 0; i < sig.params.size(); ++i) {
-        Id param = fn.children[i];
-        scopes.back().emplace(nodes[param].value, param);
+      analysis.layouts.resize(shapes.size());
+      for (Type t = 1; t < shapes.size(); ++t)
+        analysis.layouts[t].name = display(t);
+    } else {
+      for (Id id : items) {
+        auto k = nodes[id].kind;
+        if (k == "binding" || k == "mut" || k == "constant")
+          binding(id);
       }
-      inTest = std::ranges::binary_search(analysis.tests, id);
-      result = sig.result;
-      if (!block(fn.children.back(), false) && result &&
-          shapes[result].name != "void")
-        diag.error(fn.value, "not all paths return a value");
-      scopes.pop_back();
+      for (auto id : items)
+        if (nodes[id].kind == "static-assert") {
+          auto condition = nodes[id].children.front();
+          auto expected = intern("bool");
+          match(condition, expected, expr(condition, expected).type);
+        }
+      for (auto &[id, sig] : functions) {
+        auto &fn = nodes[id];
+        if (fn.kind == "prototype")
+          continue;
+        scopes.emplace_back();
+        for (size_t i = 0; i < sig.params.size(); ++i) {
+          Id param = fn.children[i];
+          scopes.back().emplace(nodes[param].value, param);
+        }
+        inTest = std::ranges::binary_search(analysis.tests, id);
+        result = sig.result;
+        if (!block(fn.children.back(), false) && result &&
+            shapes[result].name != "void")
+          diag.error(fn.value, "not all paths return a value");
+        scopes.pop_back();
+      }
     }
     checkLayouts();
     for (Id id = 0; id < values.size(); ++id)
@@ -1038,6 +1077,16 @@ public:
   }
 };
 } // namespace
+Analysis inspectTypes(const Tree &tree, Diagnostics &diag, Target target) {
+  Analysis analysis;
+  analysis.target = target;
+  analysis.typeIds.resize(tree.nodes.size());
+  analysis.types.resize(tree.nodes.size());
+  Checker(tree, diag, analysis).run(tree.root, true);
+  if (!diag.errors)
+    measureTypes(tree, analysis, diag);
+  return analysis;
+}
 Analysis check(const Tree &tree, Diagnostics &diag, Target target) {
   Analysis analysis;
   analysis.target = target;

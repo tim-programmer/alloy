@@ -538,7 +538,49 @@ class Backend {
       return b.CreateLoad(t, ptr, true);
     return b.CreateStore(expr(c[1]), ptr, true);
   }
+  std::map<Id, GlobalVariable *> metadata;
+  Constant *labelBytes(Text value) {
+    auto data = b.CreateGlobalString(StringRef(value), "", 0, &module);
+    return ConstantStruct::getAnon(
+        {data, ConstantInt::get(b.getIntNTy(a.pointerBits()), value.size())});
+  }
+  Value *readMetadata(Id id) {
+    auto &n = nodes[id];
+    auto decl = a.records.at(a.shapes[a.typeIds[n.children[0]]].name);
+    auto &fields = nodes[decl].children;
+    auto index = wideIndex(n.children[1]);
+    guard(id, b.CreateICmpUGE(index, b.getInt64(fields.size())),
+          "field index out of bounds");
+    if (fields.empty())
+      return Constant::getNullValue(type(id));
+    auto &table = metadata[decl];
+    if (!table) {
+      auto layout = module.getDataLayout().getStructLayout(
+          cast<StructType>(type(n.children[0])));
+      SmallVector<Constant *> rows;
+      for (auto field : fields) {
+        auto offset = ConstantInt::get(b.getIntNTy(a.pointerBits()),
+                                       layout->getElementOffset(rows.size()));
+        rows.push_back(ConstantStruct::getAnon(
+            {labelBytes(nodes[field].value), labelBytes(a.fieldTypes.at(field)),
+             offset}));
+      }
+      auto t = ArrayType::get(rows.front()->getType(), rows.size());
+      table =
+          new GlobalVariable(module, t, true, GlobalValue::InternalLinkage,
+                             ConstantArray::get(t, rows),
+                             "alloy.reflect." + StringRef(nodes[decl].value));
+    }
+    unsigned column = n.value == "field_name"   ? 0
+                      : n.value == "field_type" ? 1
+                                                : 2;
+    auto ptr = b.CreateGEP(table->getValueType(), table,
+                           {b.getInt32(0), index, b.getInt32(column)});
+    return b.CreateLoad(type(id), ptr);
+  }
   Value *expr(Id id) {
+    if (nodes[id].kind == "metadata")
+      return readMetadata(id);
     if (auto it = a.propagatedErrors.find(id); it != a.propagatedErrors.end()) {
       auto value = expr(nodes[id].children.front());
       auto good = label("try.ok"), bad = label("try.return");
@@ -721,7 +763,7 @@ class Backend {
         b.CreateRet(b.getInt32(0));
       else
         b.CreateRetVoid();
-    } else if (n.kind == "unsafe")
+    } else if (n.kind == "unsafe" || n.kind == "scope")
       block(c.front());
     else if (n.kind == "expr")
       expr(c.front());
@@ -895,6 +937,25 @@ public:
       }
     }
   }
+  void measure(Id root, Analysis &result) {
+    auto &layout = module.getDataLayout();
+    for (Id i = 1; i < a.shapes.size(); ++i) {
+      auto name = a.shapes[i].name;
+      if (name == "void")
+        continue;
+      auto t = lowerType(root, i);
+      result.layouts[i].size = layout.getTypeAllocSize(t);
+      result.layouts[i].alignment = layout.getABITypeAlign(t).value();
+      if (a.pointerBits() == 32 && result.layouts[i].size > UINT32_MAX)
+        fail(root, "layout exceeds target usize");
+      if (a.records.contains(name)) {
+        auto record = layout.getStructLayout(cast<StructType>(t));
+        unsigned index = 0;
+        for (auto field : nodes[a.records.at(name)].children)
+          result.offsets[field] = record->getElementOffset(index++);
+      }
+    }
+  }
   void layoutQueries(Analysis &result) {
     auto &layout = module.getDataLayout();
     for (Id id = 0; id < nodes.size(); ++id) {
@@ -971,6 +1032,12 @@ public:
   }
 };
 } // namespace
+void measureTypes(const Tree &tree, Analysis &analysis, Diagnostics &diag) {
+  try {
+    Backend(tree, analysis, diag).measure(tree.root, analysis);
+  } catch (Unsupported &) {
+  }
+}
 void reflect(const Tree &tree, Analysis &analysis, Diagnostics &diag) {
   if (!std::ranges::any_of(tree.nodes,
                            [](auto &n) { return n.kind == "query"; }))
