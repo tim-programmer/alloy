@@ -6,23 +6,29 @@
 
 namespace alloy {
 namespace {
-// A projection covers a field path and optionally an interval in its
-// first array. Unknown indices conservatively cover the entire array.
+// Each path component is a field or a half-open index range. A prefix
+// overlaps all of its descendants, including an entire nested array.
+struct Projection {
+  Text field;
+  uint64_t begin = 0, end = UINT64_MAX;
+  auto operator<=>(const Projection &) const = default;
+};
 struct Place {
   Id root;
-  std::vector<Text> fields;
-  uint64_t begin = 0, end = UINT64_MAX;
+  std::vector<Projection> path;
   Place(Id root) : root(root) {}
   auto operator<=>(const Place &) const = default;
   bool overlaps(const Place &other) const {
     if (root != other.root)
       return false;
-    auto common = std::min(fields.size(), other.fields.size());
-    if (!std::equal(fields.begin(), fields.begin() + common,
-                    other.fields.begin()))
-      return false;
-    return fields.size() != other.fields.size() ||
-           (begin < other.end && other.begin < end);
+    for (size_t i = 0; i < std::min(path.size(), other.path.size()); ++i) {
+      auto &x = path[i], &y = other.path[i];
+      if (x.field.empty() != y.field.empty())
+        return true;
+      if (x.field != y.field || x.end <= y.begin || y.end <= x.begin)
+        return false;
+    }
+    return true;
   }
 };
 struct Loan {
@@ -39,7 +45,7 @@ class BorrowChecker {
   const std::vector<Node> &nodes;
   const Analysis &a;
   Diagnostics &diag;
-  std::map<Id, Id> last;
+
   std::map<Id, std::set<Id>> sources;
   Id function = 0;
 
@@ -48,23 +54,89 @@ class BorrowChecker {
            a.types[id] == "[]mut";
   }
   void error(Id id, Text msg) {
-    diag.error(nodes[id].span, llvm::StringRef(msg));
+    if (!inferring)
+      diag.error(nodes[id].span, llvm::StringRef(msg));
   }
 
-  // Expression nodes are allocated before their containing statement.
-  // Extend uses in loops over the entire loop, including its back edge.
-  void uses(Id id, Id loop = 0) {
+  // Build statement-level control flow backwards. The continuation of a
+  // loop body is its condition, and returns have no successor.
+  using Set = std::set<Id>;
+  std::map<Id, Set> live, predecessors, callers;
+  Set pinned, inferred;
+  bool inferring = false;
+  void uses(Id id, Id statement) {
     auto &n = nodes[id];
-    if (n.kind == "while" && !loop)
-      loop = id;
     if (n.kind == "name") {
-      auto &end = last[a.declarations[id]];
-      end = std::max(end, loop ? loop : id);
+      auto decl = a.declarations[id];
+      if (ref(decl) || a.records.contains(a.types[decl]))
+        live[statement].insert(decl);
     }
+    if (n.kind == "call" && !a.cases.contains(id))
+      callers[a.declarations[n.children.front()]].insert(function);
     for (auto child : n.children)
-      uses(child, loop);
+      uses(child, statement);
+  }
+  Id flow(Id body, Id next = 0) {
+    auto &items = nodes[body].children;
+    for (auto it = items.rbegin(); it != items.rend(); ++it) {
+      auto id = *it;
+      auto &n = nodes[id];
+      auto &c = n.children;
+      auto edge = [&](Id to) {
+        if (to)
+          predecessors[to].insert(id);
+      };
+      if (n.kind == "if" || n.kind == "while") {
+        uses(c[0], id);
+        edge(flow(c[1], n.kind == "while" ? id : next));
+        edge(c.size() == 3 ? flow(c[2], next) : next);
+      } else if (n.kind == "match") {
+        uses(c[0], id);
+        for (size_t i = 1; i < c.size(); ++i)
+          edge(flow(nodes[c[i]].children.back(), next));
+      } else if (n.kind == "unsafe" || n.kind == "scope")
+        edge(flow(c[0], next));
+      else {
+        uses(id, id);
+        if (n.kind != "return")
+          edge(next);
+      }
+      next = id;
+    }
+    return next;
+  }
+  void liveness() {
+    std::vector<std::pair<Id, Id>> work;
+    for (auto &[stmt, holders] : live)
+      for (auto holder : holders)
+        work.emplace_back(stmt, holder);
+    while (!work.empty()) {
+      auto [stmt, holder] = work.back();
+      work.pop_back();
+      for (auto prev : predecessors[stmt])
+        if (prev != holder && live[prev].insert(holder).second)
+          work.emplace_back(prev, holder);
+    }
+    predecessors.clear();
+  }
+  void prune(Loans &loans, Id stmt) {
+    // Reborrows refer to earlier bindings. Retain their parents even
+    // when the original name has no further syntactic uses.
+    Set needed;
+    for (auto it = loans.end(); it != loans.begin();) {
+      --it;
+      auto holder = it->first;
+      if (pinned.contains(holder) || live[stmt].contains(holder) ||
+          needed.contains(holder)) {
+        for (auto &place : it->second.roots)
+          needed.insert(place.root);
+      } else
+        it = loans.erase(it);
+    }
   }
   void conflict(const Loans &loans, Id id, const Place &place, bool write) {
+    if (inferring)
+      return;
     for (auto &[holder, loan] : loans)
       if ((write || loan.exclusive) &&
           std::ranges::any_of(loan.roots,
@@ -100,17 +172,19 @@ class BorrowChecker {
     for (auto it = path.rbegin(); it != path.rend(); ++it) {
       auto &n = nodes[*it];
       if (n.kind == "member")
-        p.fields.push_back(n.value);
-      if (n.kind == "index" || n.kind == "slice") {
-        p.begin = bound(n.children[1], 0);
-        if (n.kind == "slice")
-          p.end = bound(n.children[2], UINT64_MAX);
-        else {
-          auto index = bound(n.children[1], UINT64_MAX);
-          if (index != UINT64_MAX)
-            p.end = index + 1;
-        }
+        p.path.push_back({n.value});
+      if (n.kind == "slice") {
+        p.path.push_back(
+            {{}, bound(n.children[1], 0), bound(n.children[2], UINT64_MAX)});
+        // Subsequent indices are relative to this slice.
         break;
+      }
+      if (n.kind == "index") {
+        auto index = bound(n.children[1], UINT64_MAX);
+        if (index == UINT64_MAX)
+          p.path.push_back({{}});
+        else
+          p.path.push_back({{}, index, index + 1});
       }
     }
     return p;
@@ -228,6 +302,8 @@ class BorrowChecker {
   }
   void block(Loans loans, Id id) {
     for (Id child : nodes[id].children) {
+      if (!loans.empty())
+        prune(loans, child);
       auto &n = nodes[child];
       auto &c = n.children;
       if (n.kind == "match") {
@@ -247,7 +323,7 @@ class BorrowChecker {
           auto arg = args[i];
           if (auto loan = visit(loans, arg)) {
             loans[arg] = *loan;
-            last[arg] = id;
+            pinned.insert(arg);
           }
         }
       } else if (n.kind == "assign") {
@@ -272,6 +348,10 @@ class BorrowChecker {
             if (ref(root) && loans.contains(root)) {
               const auto &parents = loans.at(root).roots;
               pending.insert(parents.begin(), parents.end());
+            } else if (inferring) {
+              if (ref(root) && (nodes[root].kind == "param" ||
+                                nodes[root].kind == "mut-param"))
+                sources[function].insert(root);
             } else if (!sources[function].contains(root)) {
               error(child,
                     "reference escapes function outside its declared origins");
@@ -283,16 +363,24 @@ class BorrowChecker {
           loans[child] = *origin;
         }
       }
-      // Drop dead holders only once outstanding reborrows are also dead.
-      for (auto it = loans.end(); it != loans.begin();) {
-        --it;
-        auto holder = it->first;
-        if (last[holder] <= child && !std::ranges::any_of(loans, [&](auto &p) {
-              return p.second.keeps(holder);
-            }))
-          it = loans.erase(it);
-      }
     }
+  }
+  // The possible input origins grow monotonically. Recheck callers when
+  // a callee gains an origin, including across recursive call cycles.
+  void infer() {
+    inferring = true;
+    Set work = inferred;
+    while (!work.empty()) {
+      function = *work.begin();
+      work.erase(work.begin());
+      auto before = sources[function].size();
+      block({}, nodes[function].children.back());
+      if (sources[function].size() != before)
+        for (auto caller : callers[function])
+          if (inferred.contains(caller))
+            work.insert(caller);
+    }
+    inferring = false;
   }
 
 public:
@@ -308,6 +396,10 @@ public:
       if (n.kind != "function" && n.kind != "prototype" &&
           n.kind != "trait-check")
         continue;
+      if (n.kind == "function") {
+        function = id;
+        flow(n.children.back());
+      }
       std::map<Text, Id> inputs;
       bool explicitOrigins = false;
       for (auto p : n.children) {
@@ -332,6 +424,8 @@ public:
       if (ref(id) && !explicitOrigins) {
         if (inputs.empty())
           error(id, "reference return needs one reference input");
+        else if (inputs.size() > 1 && n.kind == "function")
+          inferred.insert(id);
         else if (inputs.size() > 1)
           error(id, "ambiguous reference result lifetime, specify from(...)");
         else
@@ -340,6 +434,8 @@ public:
     }
     if (diag.errors)
       return;
+    liveness();
+    infer();
     for (Id id = 0; id < nodes.size(); ++id) {
       auto &n = nodes[id];
       if (n.kind == "trait-check") {
@@ -359,8 +455,9 @@ public:
         continue;
       function = id;
       auto body = n.children.back();
-      uses(body);
       block({}, body);
+      if (inferred.contains(id) && sources[id].empty() && !diag.errors)
+        error(id, "cannot infer reference origins, specify from(...)");
     }
   }
 };

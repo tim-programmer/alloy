@@ -292,14 +292,15 @@ Values can be dropped without notice. See the
 
 The borrow pass tracks local references by source declaration. Shared
 borrows exclude writes and moves. Exclusive borrows also exclude reads.
-Liveness extends to the last syntactic use, through reborrows, and across
-loop back edges. An input reference can be returned when there is exactly
-one reference parameter, and a returned borrow keeps its source live in
-the caller. Returning an address of a local is rejected.
+Loans stay live through their last reachable statement on each control-flow
+path. The checker follows branches, match arms, early returns and loop back
+edges. Reborrows keep their parents alive. A deferred argument remains live
+until its scope exits. Returning an address of a local is rejected.
 
 Separate fields and disjoint literal index ranges can be borrowed independently.
 Whole-value moves and overlapping accesses still conflict. Unknown bounds
-are conservative, and nested indexing tracks the first array dimension.
+are conservative. The checker compares each field and nested fixed-array
+index in order. A slice covers its whole selected interval.
 Local structs may hold shared references and shared slices. Moving the struct
 or copying out a reference preserves its loans. These structs cannot be
 passed or returned by value. See [borrows.alloy](../examples/borrows.alloy).
@@ -344,11 +345,17 @@ Slices borrow their backing storage. Exclusive slices require writable
 storage. SoA rows cannot form contiguous slices. See
 [slices.alloy](../examples/slices.alloy).
 
-When multiple reference or slice parameters are available, declare the
-possible sources after the result type, as in `-> &int from(a, b)`.
-Each return must be derived from those parameters. Callers keep every
-listed source borrowed through the last use of the result. Parameters
-omitted from the list do not extend the result lifetime. See
+When a function returns a reference or slice, Alloy infers possible input
+origins from its returns, including forwarded calls and reborrows. It
+combines origins across branches and recursive calls. A recursive cycle
+with no identifiable source needs an explicit contract. Signatures without
+bodies (traits and foreign declarations) require `from(...)` when multiple
+reference or slice inputs are available.
+
+Use `-> &int from(a, b)` to declare an explicit contract. Every return
+must derive from the listed inputs. Callers keep all listed sources live
+even if the body currently returns only one of them. With an inferred
+contract, changing the body can change which callers pass borrow checking. See
 [lifetimes.alloy](../examples/lifetimes.alloy).
 
 ## Reflection and static assertions

@@ -11,3 +11,28 @@ choose :: (a: &int, b: &int, flag: bool) -> &int from(a, b) {
     x += 1;
     y += 1;
 }
+
+// Only the first argument can be returned, even through a local reborrow.
+first_value :: (a: &int, b: &int) -> &int {
+    selected := a;
+    return &*selected;
+}
+
+#test inferred_origin :: () {
+    a := 12;
+    mut b := 3;
+    value := first_value(&a, &b);
+    b += 1;
+    #assert(*value == 12 && b == 4);
+}
+
+#test independent_branches :: () {
+    mut x := 3;
+    p := &x;
+    if (x == 3) {
+        x = 4;
+    } else {
+        #assert(*p != 3);
+    }
+    #assert(x == 4);
+}

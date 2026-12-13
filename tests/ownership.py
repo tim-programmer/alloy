@@ -46,8 +46,52 @@ class Ownership(unittest.TestCase):
         self.check("mut x := 1; r := id(&x); x += 1; *r;", "active borrow", identity)
         self.check("mut x := 1; r := id(&x); *r; x += 1;", extra=identity)
         self.check("", "escapes", "bad :: (x: &int) -> &int { y := 2; return &y; }")
-        self.check("", "ambiguous", "bad :: (x: &int,y: &int) -> &int { return y; }")
+        self.check("", extra="second :: (x: &int,y: &int) -> &int { return y; }")
+        self.check("", "ambiguous", '#foreign "C" { pick :: (x:&int,y:&int) -> &int; }')
         self.check("", "reference input", "bad :: () -> &int { x := 1; return &x; }")
+
+    def test_inferred_origins(self):
+        forward = """
+        pick :: (x:&int,y:&int) -> &int { v:=second(y,x); return &*v; }
+        second :: (x:&int,y:&int) -> &int { return y; }
+        """
+        start = "mut a:=1; mut b:=2; r:=pick(&a,&b);"
+        self.check(start + "b+=1; *r;", extra=forward)
+        self.check(start + "a+=1; *r;", "active borrow", forward)
+        for source in [
+            "pick :: (x:&int,y:&int) -> &int { if (*x==0) { return y; } return x; }",
+            "pick :: (x:&int,y:&int) -> &int { if (*x==0) { return x; } return flip(x,y); }"
+            "flip :: (x:&int,y:&int) -> &int { return pick(y,x); }"
+        ]:
+            for name in ("a","b"):
+                self.check(start + name + "+=1; *r;", "active borrow", source)
+        self.check("", "escapes", forward +
+                   "bad :: (p:&int,q:&int) -> &int { n:=0; return pick(&n,q); }")
+        self.check("", "cannot infer", "rec :: (p:&int,q:&int) -> &int { return rec(q,p); }")
+        self.check("mut a:=[1]; mut b:=[2]; r:=part(a[..],b[..]); b[0]=1; r[0];",
+                   extra="part :: (x:[]int,y:[]int) -> []int { return x[..]; }")
+
+    def test_branch_liveness(self):
+        start = "mut x:=0; p:=&x;"
+        self.check(start + "if(flag) { x=1; } else { *p; }")
+        self.check(start + "if(flag) { x=1; return; } *p;")
+        self.check(start + "if(flag) { x=1; } *p;", "active borrow")
+        self.check(start + "while(flag) { if(flag) { x=1; return; } *p; }")
+        self.check(start + "while(flag) { if(flag) { x=1; } else { *p; } }", "active borrow")
+        self.check(start + "defer read(p); if(flag) { x=1; return; }", "active borrow",
+                   "read :: (x:&int) {}")
+        self.check(start + "q:=&*p; if(flag) { *q; } else { x=1; }")
+        self.check(start + "q:=&*p; if(flag) { x=1; *q; }", "active borrow")
+        self.check(start + "match (State.A) { .A => { x=1; }, .B => { *p; } }",
+                   extra="State :: enum { A, B }")
+
+    def test_nested_projections(self):
+        start = "mut a:=[[1,2],[3,4]]; p:=&mut a[0][0];"
+        self.check(start + "a[0][1]=9; *p;")
+        self.check(start + "a[0]=[1,2]; *p;", "active borrow")
+        self.check(start + "i:=0; a[i][0]=9; *p;", "active borrow")
+        pair = "Pair :: struct { x:int; y:int; }"
+        self.check("mut a:=[Pair.{1,2}]; p:=&mut a[0].x; a[0].y=3; *p;", extra=pair)
 
     def test_return_projection(self):
         pair = "Pair :: struct { x: int; y: int; }"
