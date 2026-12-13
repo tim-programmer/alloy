@@ -658,6 +658,22 @@ class Checker {
       return error(id, "expression nesting limit exceeded");
     llvm::SaveAndRestore guard(depth, depth + 1);
     auto &n = nodes[id];
+    if (n.kind == "widen") {
+      auto dst = type(n.children[0]);
+      auto src = expr(n.children[1]);
+      auto bits = [&](Type t) {
+        auto name = shapes[t].name;
+        return name == "u8"      ? 8u
+               : name == "u16"   ? 16u
+               : name == "u32"   ? 32u
+               : name == "u64"   ? 64u
+               : name == "usize" ? analysis.pointerBits()
+                                 : 0u;
+      };
+      if (!bits(src.type) || bits(dst) < bits(src.type))
+        return error(id, "widen requires unsigned integers without narrowing");
+      return {dst, false, false, src.constant};
+    }
     if (n.kind == "propagate") {
       auto operand = shapes[expr(n.children.front()).type].name;
       auto output = shapes[result].name;

@@ -1,0 +1,52 @@
+#import "../std/bytes.alloy";
+#import "../std/bits.alloy";
+#import "../std/crc.alloy";
+#import "../std/time.alloy";
+
+MAX_BYTE: u8 : 255;
+#assert(widen(u32, MAX_BYTE) == 255);
+#assert(ticks_since(1, 0xFFFFFFFE) == 3);
+
+matches :: (actual: Option(u32), expected: u32) -> bool {
+    match (actual) {
+        .None => { return false; },
+        .Some(x) => { return x == expected; },
+    }
+}
+
+absent :: (actual: Option(u32)) -> bool {
+    match (actual) {
+        .None => { return true; },
+        .Some(x) => { return false; },
+    }
+}
+
+#test packets :: () {
+    mut buffer: [8]u8 = [0; 8];
+    bytes_fill(buffer[mut ..], 255);
+    #assert(!bytes_copy(buffer[mut ..2], "abc"));
+    #assert(buffer[0] == 255);
+    #assert(bytes_copy(buffer[mut ..], "abcd"));
+    #assert(bytes_copy(buffer[mut 4..], buffer[..4]));
+    #assert(bytes_equal(buffer[..], "abcdabcd"));
+    #assert(matches(read_be32(buffer[..]), 0x61626364));
+    #assert(absent(read_be32(buffer[..3])));
+    #assert(crc32("123456789") == 0xCBF43926);
+    #assert(crc32("") == 0);
+}
+
+#test fields :: () {
+    #assert(matches(field_write(0xFF, 4, 4, 2), 0x2F));
+    #assert(matches(field_read(0xF0, 4, 4), 15));
+    #assert(matches(field_mask(0, 32), 0xFFFFFFFF));
+    #assert(absent(field_write(0, 31, 1, 2)));
+    #assert(absent(field_mask(0, 0)));
+    #assert(absent(field_mask(1, 32)));
+}
+
+#test timers :: () {
+    #assert(matches(systick_reload(12000000, 1000), 11999));
+    #assert(absent(systick_reload(12000000, 0)));
+    #assert(absent(systick_reload(150000000, 1)));
+    #assert(absent(systick_reload(100, 3)));
+}

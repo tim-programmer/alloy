@@ -1,0 +1,17 @@
+// Reject invalid fields and values that would lose high bits.
+field_mask :: (offset: u32, width: u32) -> Option(u32) {
+    if (width == 0 || width > 32 || offset > 32 - width) { return .None; }
+    all: u32 = 0xFFFFFFFF;
+    return .Some((all >> (32 - width)) << offset);
+}
+
+field_read :: (word: u32, offset: u32, width: u32) -> Option(u32) {
+    mask := field_mask(offset, width)?;
+    return .Some((word & mask) >> offset);
+}
+
+field_write :: (word: u32, offset: u32, width: u32, value: u32) -> Option(u32) {
+    mask := field_mask(offset, width)?;
+    if (value > (mask >> offset)) { return .None; }
+    return .Some((word & ~mask) | (value << offset));
+}

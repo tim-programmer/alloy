@@ -1,0 +1,19 @@
+// CRC-32/ISO-HDLC, reflected polynomial. No lookup table in flash.
+crc32 :: (data: []u8) -> u32 {
+    mut crc: u32 = 0xFFFFFFFF;
+    mut i: usize = 0;
+    while (i < data.len) {
+        crc ^= widen(u32, data[i]);
+        mut bit := 0;
+        while (bit < 8) {
+            if ((crc & 1) == 1) {
+                crc = (crc >> 1) ^ 0xEDB88320;
+            } else {
+                crc >>= 1;
+            }
+            bit += 1;
+        }
+        i += 1;
+    }
+    return ~crc;
+}

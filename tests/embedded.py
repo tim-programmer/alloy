@@ -27,6 +27,17 @@ class Embedded(unittest.TestCase):
         subprocess.run([compiler, "test", path], check=True, timeout=15)
         return path.read_text()
 
+    def test_standard_library(self):
+        self.example("standard.alloy")
+        with tempfile.TemporaryDirectory() as tmp:
+            for target in [m33, "thumbv7em-none-eabi", "riscv32-unknown-elf"]:
+                obj = Path(tmp) / "standard.o"
+                subprocess.run([compiler, "object", "--target=" + target,
+                                root / "examples/standard.alloy", obj], check=True, timeout=15)
+                self.assertEqual(subprocess.check_output(["llvm-nm", "-u", obj]), b"")
+        for t in ["int", "u64", "bool"]:
+            self.compile("f :: (v:" + t + ") { widen(u32,v); }", error="without narrowing")
+
     def test_interrupt(self):
         source = self.example("interrupts.alloy")
         ir = self.compile(source, "ir")

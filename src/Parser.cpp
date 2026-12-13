@@ -122,9 +122,16 @@ class Parser {
     Text layout = arrayLayout();
     auto t = current();
     Id left;
-    if (layout.empty() && at(1) == "(" &&
-        (at() == "size_of" || at() == "align_of" || at() == "offset_of" ||
-         at() == "field_count")) {
+    if (layout.empty() && at() == "widen" && at(1) == "(") {
+      pos += 2;
+      auto target = type();
+      expect(",");
+      auto arg = expression();
+      expect(")");
+      left = node(start, "widen", {}, {target, arg});
+    } else if (layout.empty() && at(1) == "(" &&
+               (at() == "size_of" || at() == "align_of" ||
+                at() == "offset_of" || at() == "field_count")) {
       pos += 2;
       std::vector<Id> args{type()};
       if (t.text == "offset_of") {

@@ -485,3 +485,21 @@ access this storage. All are sequentially consistent. Add wraps modulo
 atomic extension. Separate operations do not form a transaction. These
 checks do not cover unsafe globals, peripheral races, DMA or interrupt
 latency. Exclusive-store retries may occur under contention.
+
+## Embedded standard library
+
+Import individual source modules relative to the importing file, as in
+[standard.alloy](../examples/standard.alloy). These routines use caller
+storage and require no allocation.
+
+| Module | Functions |
+|---|---|
+| [bytes](../std/bytes.alloy) | `bytes_fill`, `bytes_equal`, `bytes_copy` (false without writing if short), `read_be32` |
+| [bits](../std/bits.alloy) | `field_mask`, `field_read`, `field_write` on u32 words, with bit zero at the low end |
+| [crc](../std/crc.alloy) | `crc32` over a byte slice |
+| [time](../std/time.alloy) | `ticks_since` for a wrapping u32 counter and `systick_reload` for an exact tick rate |
+
+Field operations, big-endian reads and reload calculations return
+`Option(u32)` to report invalid requests. The built-in `widen(u32, byte)`
+zero-extends unsigned integers. Both types must be unsigned and the
+destination must be at least as wide as the source on the selected target.

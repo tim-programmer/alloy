@@ -184,6 +184,8 @@ class Evaluator {
         values.emplace_back(bits, item);
       return values;
     }
+    if (n.kind == "widen")
+      return expr(frame, c[1]).zextOrTrunc(bits);
     if (n.kind == "repeat") {
       auto count = a.shapes[a.typeIds[id]].length;
       chargeArray(id, count);

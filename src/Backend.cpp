@@ -144,6 +144,9 @@ class Backend {
     auto f =
         Function::Create(signature, Function::ExternalLinkage, name, module);
     functions[id] = f;
+    // Prevent loop idiom recognition from introducing a hosted memset.
+    if (!foreign && a.target != Target::Host)
+      f->addFnAttr("no-builtins");
     // All currently supported ABIs extend smaller-than-int arguments.
     auto extension = [](Text t) {
       return (t == "i8" || t == "i16") ? Attribute::SExt : Attribute::ZExt;
@@ -658,6 +661,8 @@ class Backend {
       }
       return b.CreateLoad(type(id), locals.at(decl));
     }
+    if (n.kind == "widen")
+      return b.CreateZExtOrTrunc(expr(c[1]), type(id));
     if (n.kind == "atomic")
       return atomicAccess(id);
     if (n.kind == "hardware")
