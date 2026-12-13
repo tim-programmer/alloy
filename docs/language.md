@@ -112,7 +112,7 @@ Floating-point operations use LLVM floating-point instructions.
 
 ## Limits of checking
 
-The checker does not track moves, outstanding borrows, escaping references,
+The checker does not track outstanding borrows, escaping references,
 thread safety or interrupt safety. It does not validate C ABI layouts or
 generate runtime bounds checks. Target-dependent layouts remain open. Passing `check` is insufficient to establish memory
 safety or compatibility with a particular C library.
@@ -193,3 +193,12 @@ returns, local storage, field and index access, and reference parameters.
 Dynamic fixed-array indices are checked before access. See
 [packet.alloy](../examples/packet.alloy). Passing aggregates through the C
 ABI and lowering dynamically sized slices remain unsupported.
+
+## Move rules
+
+Structs, fixed arrays, exclusive references and mutable slices are move-only
+in this draft. Binding, passing or returning one by value consumes it.
+Numbers, booleans, raw pointers and shared references copy. A whole-variable
+assignment can reinitialize a moved mutable local. The checker joins moves
+from reachable branches and iterates loop back edges. Partial moves from
+fields, indices and dereferences are rejected. There is no destructor pass.

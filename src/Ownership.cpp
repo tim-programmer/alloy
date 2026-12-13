@@ -1,0 +1,118 @@
+#include "Frontend.h"
+#include <set>
+
+namespace alloy {
+namespace {
+using Set = std::set<Id>;
+struct State {
+  Set moved;
+  bool returns = false;
+};
+
+class Ownership {
+  const std::vector<Node> &nodes;
+  const Analysis &a;
+  Diagnostics &diag;
+  Set reported;
+
+  void error(Id id, Text message) {
+    if (reported.insert(id).second)
+      diag.error(nodes[id].span, llvm::StringRef(message));
+  }
+  bool affine(Id id) const {
+    Text t = a.types[id];
+    return a.records.contains(t) || t == "[]<fixed>" || t == "&mut" ||
+           t == "[]mut";
+  }
+  enum Use { Read, Consume, Replace };
+  void use(State &s, Id id, Use mode = Consume) {
+    auto &n = nodes[id];
+    auto &c = n.children;
+    if (n.kind == "name") {
+      Id decl = a.declarations[id];
+      if (mode == Replace)
+        s.moved.erase(decl);
+      else if (s.moved.contains(decl))
+        error(id, "use of moved value");
+      else if (mode == Consume && affine(id))
+        s.moved.insert(decl);
+      return;
+    }
+    if (n.kind == "member" || n.kind == "index" ||
+        (n.kind == "unary" && n.value == "*")) {
+      if (mode == Consume && affine(id))
+        error(id, "cannot move out of a field, index or dereference");
+      use(s, c[0], Read);
+      if (n.kind == "index")
+        use(s, c[1]);
+      return;
+    }
+    if (n.kind == "unary") {
+      use(s, c[0], n.value == "#unsafe" ? mode : Read);
+      return;
+    }
+    for (size_t i = n.kind == "call" ? 1 : 0; i < c.size(); ++i)
+      use(s, c[i]);
+  }
+  static State join(State left, const State &right) {
+    if (left.returns)
+      return right;
+    if (!right.returns)
+      left.moved.insert(right.moved.begin(), right.moved.end());
+    return left;
+  }
+  void block(State &s, Id id) {
+    for (Id child : nodes[id].children) {
+      if (s.returns)
+        break;
+      auto &n = nodes[child];
+      auto &c = n.children;
+      if (n.kind == "if") {
+        use(s, c[0]);
+        auto other = s;
+        block(s, c[1]);
+        if (c.size() == 3)
+          block(other, c[2]);
+        s = join(s, other);
+      } else if (n.kind == "while") {
+        // Join the zero-trip path with the back edge until stable.
+        for (;;) {
+          auto before = s;
+          use(s, c[0]);
+          auto body = s;
+          block(body, c[1]);
+          s = join(s, body);
+          if (s.moved == before.moved)
+            break;
+        }
+      } else if (n.kind == "unsafe")
+        block(s, c[0]);
+      else if (n.kind == "assign") {
+        use(s, c[1]);
+        use(s, c[0], n.value == "=" ? Replace : Read);
+      } else {
+        if (!c.empty())
+          use(s, c.back());
+        s.moved.erase(child);
+        s.returns = n.kind == "return";
+      }
+    }
+  }
+
+public:
+  Ownership(const Tree &tree, const Analysis &a, Diagnostics &diag)
+      : nodes(tree.nodes), a(a), diag(diag) {}
+  void run() {
+    for (auto &n : nodes)
+      if (n.kind == "function") {
+        State state;
+        block(state, n.children.back());
+      }
+  }
+};
+} // namespace
+void checkOwnership(const Tree &tree, const Analysis &analysis,
+                    Diagnostics &diag) {
+  Ownership(tree, analysis, diag).run();
+}
+} // namespace alloy

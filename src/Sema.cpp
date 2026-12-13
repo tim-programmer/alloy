@@ -587,6 +587,8 @@ Analysis check(const Tree &tree, Diagnostics &diag) {
   analysis.types.resize(tree.nodes.size());
   analysis.declarations.resize(tree.nodes.size());
   Checker(tree, diag, analysis).run(tree.root);
+  if (!diag.errors)
+    checkOwnership(tree, analysis, diag);
   return analysis;
 }
 } // namespace alloy
