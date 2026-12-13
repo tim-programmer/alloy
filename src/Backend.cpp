@@ -22,6 +22,7 @@ class Backend {
   Diagnostics &diag;
   std::map<Id, Function *> functions;
   std::map<Id, AllocaInst *> locals;
+  std::map<Id, GlobalVariable *> arrays;
   std::vector<Id> pending;
   Function *fn = nullptr;
   bool testing = false;
@@ -38,6 +39,13 @@ class Backend {
     Text n = shape.name;
     if (n == "&" || n == "&mut" || n == "*" || n == "*mut")
       return b.getPtrTy();
+    if (shape.soa) {
+      auto row = cast<StructType>(lowerType(id, shape.element));
+      SmallVector<Type *> columns;
+      for (auto field : row->elements())
+        columns.push_back(ArrayType::get(field, shape.length));
+      return StructType::get(context, columns);
+    }
     if (n == "[]<fixed>")
       return ArrayType::get(lowerType(id, shape.element), shape.length);
     if (a.records.contains(n)) {
@@ -203,37 +211,104 @@ class Backend {
       return sign ? b.CreateICmpSLE(x, y) : b.CreateICmpULE(x, y);
     return sign ? b.CreateICmpSGE(x, y) : b.CreateICmpUGE(x, y);
   }
+  // Static aggregate storage needs a constant initializer, including the
+  // transposition of rows into a struct of homogeneous columns.
+  Constant *initializer(Id id) {
+    auto &n = nodes[id];
+    if (n.kind == "literal" || a.computed.contains(id) ||
+        (n.kind == "unary" && n.value == "-" &&
+         nodes[n.children[0]].kind == "literal"))
+      return cast<Constant>(expr(id));
+    if (n.kind != "elements" && n.kind != "construct")
+      fail(id, "module arrays require literal or #run initializers");
+    SmallVector<Constant *> items;
+    for (auto child : n.children)
+      items.push_back(initializer(child));
+    auto layout = type(id);
+    if (layout->isArrayTy())
+      return ConstantArray::get(cast<ArrayType>(layout), items);
+    auto record = cast<StructType>(layout);
+    if (!a.shapes[a.typeIds[id]].soa)
+      return ConstantStruct::get(record, items);
+    SmallVector<Constant *> columns;
+    for (unsigned f = 0; f < record->getNumElements(); ++f) {
+      SmallVector<Constant *> column;
+      for (auto row : items)
+        column.push_back(row->getAggregateElement(f));
+      columns.push_back(ConstantArray::get(
+          cast<ArrayType>(record->getElementType(f)), column));
+    }
+    return ConstantStruct::get(record, columns);
+  }
+  GlobalVariable *globalArray(Id decl) {
+    if (!arrays.contains(decl)) {
+      auto &n = nodes[decl];
+      auto init = initializer(n.children.back());
+      arrays[decl] = new GlobalVariable(module, type(decl), n.kind != "mut",
+                                        GlobalValue::InternalLinkage, init,
+                                        "alloy.data." + StringRef(n.value));
+    }
+    return arrays.at(decl);
+  }
+  struct Projection {
+    Value *base;
+    Id type;
+    Value *index;
+  };
+  // Evaluate the receiver and subscript exactly once for a multi-field store.
+  Projection project(Id id) {
+    auto &c = nodes[id].children;
+    Id baseType = a.typeIds[c[0]];
+    Value *base;
+    if (a.types[c[0]] == "&" || a.types[c[0]] == "&mut") {
+      baseType = a.shapes[baseType].element;
+      base = expr(c[0]);
+    } else
+      base = address(c[0]);
+    Value *index = nullptr;
+    if (nodes[id].kind == "index") {
+      index = b.CreateIntCast(expr(c[1]), b.getInt64Ty(),
+                              a.types[c[1]].starts_with('i'));
+      guard(id, b.CreateICmpUGE(index, b.getInt64(a.shapes[baseType].length)),
+            "array index out of bounds");
+    }
+    return {base, baseType, index};
+  }
+  unsigned fieldIndex(Text name, Text field) {
+    auto &fields = nodes[a.records.at(name)].children;
+    for (unsigned i = 0; i < fields.size(); ++i)
+      if (nodes[fields[i]].value == field)
+        return i;
+    llvm_unreachable("field validated by checker");
+  }
+  Value *columnAddress(Id id, const Projection &row, unsigned field) {
+    return b.CreateGEP(lowerType(id, row.type), row.base,
+                       {b.getInt32(0), b.getInt32(field), row.index});
+  }
   Value *address(Id id) {
     auto &n = nodes[id];
     auto &c = n.children;
     if (n.kind == "name" && locals.contains(a.declarations[id]))
       return locals.at(a.declarations[id]);
+    if (n.kind == "name" && a.types[id] == "[]<fixed>")
+      return globalArray(a.declarations[id]);
     if (n.kind == "unary" && n.value == "*")
       return expr(c[0]);
     if (n.kind == "unary" && n.value == "#unsafe")
       return address(c[0]);
     if (n.kind == "index" || n.kind == "member") {
-      Id baseType = a.typeIds[c[0]];
-      Value *base;
-      if (a.types[c[0]] == "&" || a.types[c[0]] == "&mut") {
-        baseType = a.shapes[baseType].element;
-        base = expr(c[0]);
-      } else
-        base = address(c[0]);
-      auto shape = a.shapes[baseType];
-      auto layout = lowerType(id, baseType);
-      if (n.kind == "member") {
-        auto &fields = nodes[a.records.at(shape.name)].children;
-        size_t i = 0;
-        while (nodes[fields[i]].value != n.value)
-          ++i;
-        return b.CreateStructGEP(layout, base, i);
+      if (n.kind == "member" && a.soaRows.contains(c[0])) {
+        auto row = project(a.soaRows.at(c[0]));
+        return columnAddress(id, row, fieldIndex(a.types[c[0]], n.value));
       }
-      auto index = b.CreateIntCast(expr(c[1]), b.getInt64Ty(),
-                                   a.types[c[1]].starts_with('i'));
-      guard(id, b.CreateICmpUGE(index, b.getInt64(shape.length)),
-            "array index out of bounds");
-      return b.CreateGEP(layout, base, {b.getInt32(0), index});
+      auto p = project(id);
+      auto layout = lowerType(id, p.type);
+      if (n.kind == "member")
+        return b.CreateStructGEP(layout, p.base,
+                                 fieldIndex(a.shapes[p.type].name, n.value));
+      if (a.shapes[p.type].soa)
+        fail(id, "a #soa row has no contiguous address");
+      return b.CreateGEP(layout, p.base, {b.getInt32(0), p.index});
     }
     // Materialize aggregate temporaries for indexing or field reads.
     if (n.kind == "name")
@@ -257,8 +332,17 @@ class Backend {
       return address(c[0]);
     if (n.kind == "elements" || n.kind == "construct") {
       Value *aggregate = Constant::getNullValue(type(id));
-      for (unsigned i = 0; i < c.size(); ++i)
-        aggregate = b.CreateInsertValue(aggregate, expr(c[i]), i);
+      bool soa = a.shapes[a.typeIds[id]].soa;
+      for (unsigned i = 0; i < c.size(); ++i) {
+        auto value = expr(c[i]);
+        if (!soa)
+          aggregate = b.CreateInsertValue(aggregate, value, i);
+        else
+          for (unsigned field = 0;
+               field < value->getType()->getStructNumElements(); ++field)
+            aggregate = b.CreateInsertValue(
+                aggregate, b.CreateExtractValue(value, field), {field, i});
+      }
       return aggregate;
     }
     if (n.kind == "literal") {
@@ -281,6 +365,8 @@ class Backend {
     if (n.kind == "name") {
       Id decl = a.declarations[id];
       if (!locals.contains(decl)) {
+        if (a.types[id] == "[]<fixed>")
+          return b.CreateLoad(type(id), globalArray(decl));
         auto &global = nodes[decl];
         if (global.kind != "constant" && global.kind != "binding")
           fail(id, "mutable globals are not supported by the LLVM backend");
@@ -385,6 +471,15 @@ class Backend {
       }
       b.SetInsertPoint(end);
     } else if (n.kind == "assign") {
+      if (a.soaRows.contains(c[0])) {
+        auto row = project(a.soaRows.at(c[0]));
+        auto value = expr(c[1]);
+        for (unsigned field = 0;
+             field < value->getType()->getStructNumElements(); ++field)
+          b.CreateStore(b.CreateExtractValue(value, field),
+                        columnAddress(id, row, field));
+        return;
+      }
       auto dest = address(c[0]);
       auto rhs = expr(c[1]);
       if (n.value != "=")
@@ -484,6 +579,11 @@ public:
       else {
         for (Id id : nodes[tree.root].children) {
           auto &n = nodes[id];
+          if ((n.kind == "binding" || n.kind == "mut") &&
+              a.types[id] == "[]<fixed>") {
+            globalArray(id);
+            continue;
+          }
           if (n.kind == "mut" || (n.kind == "binding" &&
                                   nodes[n.children.back()].kind != "literal" &&
                                   !a.computed.contains(n.children.back())))

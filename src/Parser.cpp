@@ -67,6 +67,14 @@ class Parser {
         {kind, value, Text(first, last - first), std::move(children)});
     return tree.nodes.size() - 1;
   }
+  Text arrayLayout() {
+    if (at() != "#soa" && at() != "#aos")
+      return {};
+    Text layout = tokens[pos++].text;
+    if (at() != "[")
+      fail("expected '[' after array layout");
+    return layout;
+  }
   Id type() {
     Guard guard(*this);
     size_t start = pos;
@@ -76,20 +84,24 @@ class Parser {
         op = op == "&" ? "&mut" : "*mut";
       return node(start, "type", op, {type()});
     }
+    Text layout = arrayLayout();
     if (eat("[")) {
       if (eat("]")) {
+        if (!layout.empty())
+          fail("array layout requires a fixed length");
         Text op = eat("mut") ? "[]mut" : "[]";
         return node(start, "type", op, {type()});
       }
       Id count = expression();
       expect("]");
-      return node(start, "array", {}, {count, type()});
+      return node(start, "array", layout, {count, type()});
     }
     return node(start, "type", name());
   }
   Id expression(int min = 1) {
     Guard guard(*this);
     size_t start = pos;
+    Text layout = arrayLayout();
     auto t = current();
     Id left;
     if (at() == "[" || (t.kind == Kind::Name && at(1) == "." && at(2) == "{")) {
@@ -105,7 +117,7 @@ class Parser {
       }
       expect(end);
       left = node(start, array ? "elements" : "construct",
-                  array ? Text{} : t.text, std::move(parts));
+                  array ? layout : t.text, std::move(parts));
     } else if (eat("(")) {
       left = expression();
       expect(")");

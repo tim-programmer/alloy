@@ -1,0 +1,22 @@
+Sample :: struct {
+    channel: u8;
+    reading: i32;
+}
+
+bump :: (samples: &mut #soa [2]Sample, i: usize) {
+    samples[i].reading += 1;
+}
+
+#test layouts :: () {
+    mut columns: #soa [2]Sample = [Sample.{1, 100}, Sample.{2, 200}];
+    rows: #aos [2]Sample = [Sample.{1, 100}, Sample.{2, 200}];
+
+    bump(&mut columns, 1);
+    #assert(columns[1].reading == rows[1].reading + 1);
+    columns[0] = Sample.{3, 300};
+    reading := &mut columns[0].reading;
+    *reading += 10;
+    #assert(columns[0].channel == 3);
+    #assert(columns[0].reading == 310);
+    #assert(columns[1].reading == 201);
+}

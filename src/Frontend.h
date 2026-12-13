@@ -58,6 +58,7 @@ struct Shape {
   Text name;
   Id element = 0;
   uint64_t length = 0;
+  bool soa = false;
   auto operator<=>(const Shape &) const = default;
 };
 enum class Target { Host, CortexM33, CortexM4, RV32IM };
@@ -69,6 +70,8 @@ struct Analysis {
   std::vector<Shape> shapes;
   std::vector<Id> typeIds;
   std::map<Text, Id> records;
+  // Non-contiguous row expressions map to the index that selects the row.
+  std::map<Id, Id> soaRows;
   std::vector<Text> types;
   std::vector<Id> declarations;
   std::vector<Id> tests;

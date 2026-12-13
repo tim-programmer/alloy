@@ -149,7 +149,8 @@ param       = ["mut"] name ":" type ;
 foreign     = "#foreign" '"C"' "{" {signature ";"} "}" ;
 structure   = name "::" "struct" "{" {name ":" type ";"} "}" ;
 type        = name | ("&" | "*") ["mut"] type
-            | "[" "]" ["mut"] type | "[" expr "]" type ;
+            | "[" "]" ["mut"] type | [layout] "[" expr "]" type ;
+layout      = "#aos" | "#soa" ;
 block       = "{" {statement} "}" ;
 statement   = declaration | "return" [expr] ";" | "#unsafe" block
             | "#assert" "(" expr ")" ";"
@@ -161,7 +162,7 @@ unary       = ("#run" | "-" | "!" | "*" | "&" ["mut"] | "#unsafe") unary
             | primary {postfix} ;
 primary     = name | integer | float | string | "true" | "false" | "null"
             | name "." "{" [expr {"," expr} [","]] "}"
-            | "[" [expr {"," expr} [","]] "]"
+            | [layout] "[" [expr {"," expr} [","]] "]"
             | "(" expr ")" ;
 postfix     = "(" [expr {"," expr}] ")" | "[" expr "]" | "." name ;
 ```
@@ -194,6 +195,41 @@ returns, local storage, field and index access, and reference parameters.
 Dynamic fixed-array indices are checked before access. See
 [packet.alloy](../examples/packet.alloy). Passing aggregates through the C
 ABI and lowering dynamically sized slices remain unsupported.
+
+## Array layout
+
+Layout directives apply to fixed arrays of structs. Place the directive
+before the brackets of the type or of an inferred array literal.
+
+```c
+Point :: struct { x: i32; y: i32; }
+rows: #aos [2]Point = [Point.{1, 2}, Point.{3, 4}];
+columns := #soa [Point.{1, 2}, Point.{3, 4}];
+```
+
+| Type | Physical storage in this example |
+|---|---|
+| `[2]Point` or `#aos [2]Point` | `x0, y0, x1, y1` |
+| `#soa [2]Point` | `x0, x1, y0, y1` |
+
+AoS is the default array of structs. SoA is a struct of arrays, one per
+direct field in declaration order. Target alignment and padding apply.
+A nested field retains its own type and layout. The two representations
+are distinct types. An unannotated literal adopts the expected layout,
+including in parameters and return expressions. Passing a stored AoS array
+to an SoA parameter is a type error.
+
+Both layouts support checked indexing, individual field references and
+assignment of a new row through a mutable array. For an SoA row, the
+compiler evaluates the index once and writes each field to its column.
+A whole SoA row cannot be borrowed because its fields have separate
+addresses. Use `&points[i].x` or borrow the array as `&#soa [2]Point`.
+The existing restriction against moving elements out of arrays applies
+to both layouts.
+
+Module-level arrays accept literal initializers with scalar literals and
+`#run` results. Access to a mutable module array requires `#unsafe`.
+Layout directives do not apply to slices or arrays of scalars.
 
 ## Move rules
 

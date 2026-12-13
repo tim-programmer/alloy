@@ -27,4 +27,6 @@ if(BUILD_TESTING)
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/ownership.py $<TARGET_FILE:alloyc>)
   add_test(NAME targets COMMAND Python3::Interpreter
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/targets.py $<TARGET_FILE:alloyc>)
+  add_test(NAME layout COMMAND Python3::Interpreter
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/layout.py $<TARGET_FILE:alloyc>)
 endif()

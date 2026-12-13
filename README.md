@@ -59,6 +59,25 @@ suite exits with status 1. A file without tests reports zero tests and
 succeeds. Tests execute native code on your host, including any foreign
 calls. Run tests only from sources you trust.
 
+## Choose the layout of a fixed array
+
+```c
+Sample :: struct { channel: u8; reading: i32; }
+
+rows: #aos [2]Sample = [Sample.{1, 100}, Sample.{2, 200}];
+columns: #soa [2]Sample = [Sample.{1, 100}, Sample.{2, 200}];
+```
+
+Both use `samples[i].reading`. The default `#aos` stores complete records
+together. With `#soa`, all readings occupy consecutive memory locations.
+The [layout example](examples/layout.alloy) covers field references, updates
+and whole-row assignment. Run it on the host and compile it for Cortex-M33.
+
+```sh
+build/alloyc test examples/layout.alloy
+build/alloyc object --target=thumbv8m.main-none-eabi examples/layout.alloy build/layout.o
+```
+
 ## Cross-compile a module
 
 Use Clang built with ARM and RISC-V targets. The `object` command emits a
@@ -133,7 +152,7 @@ Declare `mut x := 1;` to allow the assignment. See
 ## Current backend limits
 
 Host builds support bool, integer and floating-point functions, scalar locals,
-immutable literal globals, branching, loops, recursion and direct calls.
+literal scalar constants, module arrays, branching, loops, recursion and direct calls.
 A host `main` takes no arguments and returns `i32` or `void`. The latter exits
 with status zero. The driver uses Clang for linking. Scalar C calls can use
 symbols available on the host, such as `abs`. The earlier `examples/demo.alloy`

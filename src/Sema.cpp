@@ -68,8 +68,9 @@ class Checker {
   bool unsafe = false;
   unsigned depth = 0;
 
-  Type intern(Text name, Type element = 0, uint64_t length = 0) {
-    Shape shape{name, element, length};
+  Type intern(Text name, Type element = 0, uint64_t length = 0,
+              bool soa = false) {
+    Shape shape{name, element, length, soa};
     auto [it, added] = ids.emplace(shape, shapes.size());
     if (added)
       shapes.push_back(shape);
@@ -79,6 +80,8 @@ class Checker {
     std::string out;
     while (shapes[t].element) {
       auto s = shapes[t];
+      if (s.soa)
+        out += "#soa ";
       if (s.name == "[]<fixed>")
         out += "[" + std::to_string(s.length) + "]";
       else {
@@ -150,7 +153,9 @@ class Checker {
             .type;
       if (analysis.pointerBits() == 32 && *count > UINT32_MAX)
         return error(id, "array length exceeds target usize").type;
-      return intern("[]<fixed>", element, *count);
+      if (!name.empty() && !records.contains(shapes[element].name))
+        return error(id, "array layout requires struct elements").type;
+      return intern("[]<fixed>", element, *count, name == "#soa");
     }
     return intern(name, element);
   }
@@ -284,7 +289,10 @@ class Checker {
       return {expr(arg, hint).type, false, false, true};
     if (op == "#unsafe") {
       llvm::SaveAndRestore guard(unsafe, true);
-      return expr(arg, hint);
+      auto value = expr(arg, hint);
+      if (analysis.soaRows.contains(arg))
+        analysis.soaRows[id] = analysis.soaRows.at(arg);
+      return value;
     }
     Value v = op == "-" && nodes[arg].kind == "literal"
                   ? literal(arg, hint, true)
@@ -295,6 +303,9 @@ class Checker {
       return {};
     auto s = shapes[v.type];
     if (op == "&" || op == "&mut") {
+      if (analysis.soaRows.contains(arg))
+        return error(
+            arg, "cannot borrow a whole #soa row; borrow an individual field");
       if (op == "&mut")
         writable(arg, v);
       else if (!v.place)
@@ -364,6 +375,8 @@ class Checker {
           length(indexNode.children.front()).value_or(0) > 0)
         error(n.children[1], "negative index");
       if (shape.name == "[]<fixed>") {
+        if (shape.soa)
+          analysis.soaRows[id] = id;
         auto offset = length(n.children[1]);
         if (offset && *offset >= shape.length)
           error(n.children[1], "array index out of bounds");
@@ -429,7 +442,10 @@ class Checker {
       }
       if (!element || shapes[element].name == "void")
         return error(id, "array needs a non-void element type");
-      return {intern("[]<fixed>", element, n.children.size())};
+      if (!n.value.empty() && !records.contains(shapes[element].name))
+        return error(id, "array layout requires struct elements");
+      bool soa = n.value.empty() ? shapes[hint].soa : n.value == "#soa";
+      return {intern("[]<fixed>", element, n.children.size(), soa)};
     }
     if (n.kind == "call")
       return call(id);
