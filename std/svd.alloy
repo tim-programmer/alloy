@@ -1,0 +1,385 @@
+// Typed registers and field constants from a CMSIS-SVD description.
+// Everything here runs on the build host. See docs/svd.md for the supported
+// subset. Anything outside it stops the build instead of being guessed.
+
+#meta svd_has :: (node, name) { return xml_children(node, name).len != 0; }
+
+// Decimal, 0x hexadecimal and # or 0b binary numbers.
+#meta svd_number :: (value) {
+    mut digits := lower(value);
+    if (digits.len > 1 && digits[0] == 43) { digits = digits[1..]; }
+    mut skip := 0;
+    if (digits.len > 1 && digits[0] == 35) { skip = 1; }
+    if (digits.len > 2 && digits[..2] == "0b") { skip = 2; }
+    if (skip == 0) { return parse_int(digits); }
+    mut number := 0;
+    for digit in digits[skip..] {
+        #assert(digit == 48 || digit == 49, "unsupported number " + value);
+        number = number * 2 + digit - 48;
+    }
+    return number;
+}
+
+// The first node that has the property wins. Returns an empty list if none
+// does, so callers decide whether it is required.
+#meta svd_find :: (nodes, name) {
+    for node in nodes {
+        if (svd_has(node, name)) { return [xml_text(node, name)]; }
+    }
+    return [];
+}
+
+#meta svd_get :: (nodes, name) {
+    found := svd_find(nodes, name);
+    #assert(found.len == 1, "missing " + name + " for " + xml_text(nodes[0], "name"));
+    return found[0];
+}
+
+#meta svd_named :: (parent, kind, name) {
+    mut found := [];
+    for node in xml_children(parent, kind) {
+        if (xml_text(node, "name") == name) { found += [node]; }
+    }
+    #assert(found.len != 0, "unknown " + kind + " " + name);
+    #assert(found.len == 1, "ambiguous " + kind + " " + name);
+    return found[0];
+}
+
+// The node of a derivation chain that holds the registers or fields. Merging
+// two lists is ambiguous, so only one node may have its own.
+#meta svd_holder :: (chain, kinds) {
+    mut found := [];
+    for node in chain {
+        mut holds := false;
+        for kind in kinds { holds = holds || svd_has(node, kind); }
+        if (holds) { found += [node]; }
+    }
+    #assert(found.len <= 1, "unsupported override of inherited " + kinds[0] + " in " + xml_text(chain[0], "name"));
+    return found;
+}
+
+// Find a derivedFrom target and the element that contains it. A plain name
+// is a sibling, a dotted path starts at a peripheral.
+#meta svd_resolve :: (device, kind, path, siblings) {
+    parts := split(path, ".");
+    last := parts.len - 1;
+    if (last == 0) { return [svd_named(siblings, kind, path), siblings]; }
+    peripherals := xml_child(device, "peripherals");
+    root := svd_named(peripherals, "peripheral", parts[0]);
+    mut chain := svd_derive(device, "peripheral", root, peripherals);
+    mut inside := svd_contents(chain, "registers", path);
+    for i in 1..last {
+        mut step := "cluster";
+        if (kind == "field" && i + 1 == last) { step = "register"; }
+        chain = svd_derive(device, step, svd_named(inside, step, parts[i]), inside);
+        if (step == "register") { inside = svd_contents(chain, "fields", path); }
+        else { inside = svd_holder(chain, ["register", "cluster"])[0]; }
+    }
+    return [svd_named(inside, kind, parts[last]), inside];
+}
+
+#meta svd_contents :: (chain, kind, path) {
+    found := svd_holder(chain, [kind]);
+    #assert(found.len == 1, "no " + kind + " for " + path);
+    return xml_child(found[0], kind);
+}
+
+// The node followed by everything it derives from, nearest first.
+#meta svd_derive :: (device, kind, node, parent) {
+    mut chain := [node];
+    mut at := node;
+    mut siblings := parent;
+    while (true) {
+        path := xml_attribute(at, "derivedFrom");
+        if (path == "") { return chain; }
+        found := svd_resolve(device, kind, path, siblings);
+        at = found[0];
+        siblings = found[1];
+        for seen in chain { #assert(seen != at, "derivedFrom cycle through " + path); }
+        chain += [at];
+    }
+}
+
+#meta svd_labels :: (node, count) {
+    name := xml_text(node, "name");
+    mut labels := [];
+    if (!svd_has(node, "dimIndex")) {
+        for i in 0..count { labels += [str(i)]; }
+        return labels;
+    }
+    index := xml_text(node, "dimIndex");
+    ends := split(index, "-");
+    if (ends.len == 1) {
+        for label in split(index, ",") { labels += [trim(label)]; }
+    } else {
+        #assert(ends.len == 2 && !contains(index, ","), "unsupported dimIndex " + index);
+        if (ends[0].len == 1 && ends[1].len == 1 && ends[0][0] >= 65) {
+            for letter in ends[0][0]..ends[1][0] + 1 {
+                mut label := alloc(1);
+                label[0] = letter;
+                labels += [label];
+            }
+        } else {
+            first := svd_number(ends[0]);
+            end := svd_number(ends[1]) + 1;
+            #assert(first < end && end - first == count, "dimIndex does not match dim for " + name);
+            for i in first..end { labels += [str(i)]; }
+        }
+    }
+    #assert(labels.len == count, "dimIndex does not match dim for " + name);
+    return labels;
+}
+
+// Names and offsets of each array element, or of the node itself.
+#meta svd_instances :: (chain) {
+    node := chain[0];
+    name := xml_text(node, "name");
+    if (!svd_has(node, "dim")) {
+        #assert(!contains(name, "%s"), "array name without dim " + name);
+        for base in chain { #assert(!svd_has(base, "dim"), "unsupported derivation from an array by " + name); }
+        return [[name, 0]];
+    }
+    #assert(contains(name, "%s"), "array name needs %s " + name);
+    count := svd_number(xml_text(node, "dim"));
+    #assert(count != 0 && count <= 4096, "unsupported dim for " + name);
+    increment := svd_number(xml_text(node, "dimIncrement"));
+    labels := svd_labels(node, count);
+    mut out := [];
+    for i in 0..count {
+        out += [[replace(replace(name, "[%s]", labels[i]), "%s", labels[i]), i * increment]];
+    }
+    return out;
+}
+
+// Every register as [name, address, own chain, enclosing nodes].
+#meta svd_collect :: (device, inside, around, address, prefix) {
+    mut out := [];
+    for node in xml_children(inside, "register") {
+        own := svd_derive(device, "register", node, inside);
+        at := address + svd_number(svd_get(own, "addressOffset"));
+        for item in svd_instances(own) {
+            out += [[prefix + item[0], at + item[1], own, around]];
+        }
+    }
+    for node in xml_children(inside, "cluster") {
+        own := svd_derive(device, "cluster", node, inside);
+        at := address + svd_number(svd_get(own, "addressOffset"));
+        body := svd_holder(own, ["register", "cluster"]);
+        #assert(body.len == 1, "empty cluster " + xml_text(node, "name"));
+        for item in svd_instances(own) {
+            out += svd_collect(device, body[0], own + around, at + item[1], prefix + item[0] + "_");
+        }
+    }
+    return out;
+}
+
+// Bit 0 permits reads, bit 1 writes, and bit 2 marks a single write.
+#meta svd_access :: (value) {
+    if (value == "read-only") { return 1; }
+    if (value == "write-only") { return 2; }
+    if (value == "read-write") { return 3; }
+    if (value == "writeOnce") { return 6; }
+    if (value == "read-writeOnce") { return 7; }
+    #error("unsupported access " + value);
+}
+
+// Offset and width from any of the three SVD spellings.
+#meta svd_position :: (own) {
+    name := xml_text(own[0], "name");
+    offset := svd_find(own, "bitOffset");
+    lsb := svd_find(own, "lsb");
+    range := svd_find(own, "bitRange");
+    #assert(offset.len + lsb.len + range.len == 1, "expected one bit position for field " + name);
+    if (offset.len == 1) { return [svd_number(offset[0]), svd_number(svd_get(own, "bitWidth"))]; }
+    mut low := 0;
+    mut high := 0;
+    if (lsb.len == 1) {
+        low = svd_number(lsb[0]);
+        high = svd_number(svd_get(own, "msb"));
+    } else {
+        ends := split(replace(replace(range[0], "[", ""), "]", ""), ":");
+        #assert(ends.len == 2, "invalid bitRange for field " + name);
+        high = svd_number(ends[0]);
+        low = svd_number(ends[1]);
+    }
+    #assert(high >= low, "reversed bit range for field " + name);
+    return [low, high - low + 1];
+}
+
+// Fields as [name, offset, mask, access, write effect].
+#meta svd_fields :: (device, own, access, effect, size) {
+    mut out := [];
+    holder := svd_holder(own, ["fields"]);
+    if (holder.len == 0) { return out; }
+    inside := xml_child(holder[0], "fields");
+    mut readable := 0;
+    mut writable := 0;
+    for node in xml_children(inside, "field") {
+        chain := svd_derive(device, "field", node, inside);
+        place := svd_position(chain);
+        own_access := svd_find(chain, "access");
+        own_effect := svd_find(chain, "modifiedWriteValues");
+        mut allowed := access;
+        mut writes := effect;
+        if (own_access.len == 1) { allowed = svd_access(own_access[0]); }
+        if (own_effect.len == 1) { writes = own_effect[0]; }
+        for item in svd_instances(chain) {
+            name := item[0];
+            offset := place[0] + item[1];
+            #assert(allowed != 0, "missing access for field " + name);
+            #assert(access == 0 || (allowed & 3 & ~access) == 0, "field access exceeds its register for " + name);
+            #assert(svd_find(chain, "readAction").len == 0, "unsupported readAction on field " + name);
+            #assert(place[1] != 0 && offset < size && place[1] <= size - offset, "field outside its register " + name);
+            mask := ((1 << place[1]) - 1) << offset;
+            // Separate read and write meanings may share bits.
+            mut clash := 0;
+            if ((allowed & 1) != 0) { clash = readable; readable |= mask; }
+            if ((allowed & 2) != 0) { clash |= writable; writable |= mask; }
+            if ((clash & mask) != 0) {
+                for other in out {
+                    #assert((other[2] & mask) == 0 || (other[3] & allowed & 3) == 0,
+                            "overlapping fields " + name + " and " + other[0]);
+                }
+            }
+            out += [[name, offset, mask, allowed, writes]];
+        }
+    }
+    return out;
+}
+
+// What a register may be declared as, given how writes to it behave.
+// Returns [declaration suffix, access] pairs.
+#meta svd_views :: (name, access, fields, effect, view) {
+    mut all := fields;
+    if (fields.len == 0) { all = [["", 0, 0, access, effect]]; }
+    mut plain := false;
+    mut ordinary := true;
+    mut special := "";
+    mut unsafe_reason := "";
+    for field in all {
+        allowed := field[3];
+        if ((allowed & 4) != 0) {
+            unsafe_reason = "write-once access";
+            ordinary = false;
+        }
+        if ((allowed & 2) != 0) {
+            if (field[4] == "modify") {
+                plain = true;
+                if (allowed == 2 && access == 3) { unsafe_reason = "write-only fields in a readable register"; }
+            } else {
+                ordinary = false;
+                mut suffix := "";
+                if (field[4] == "oneToClear") { suffix = "_CLEAR"; }
+                if (field[4] == "oneToSet") { suffix = "_SET"; }
+                if (field[4] == "oneToToggle") { suffix = "_TOGGLE"; }
+                if (suffix == "") { unsafe_reason = field[4] + " writes"; }
+                if (special != "" && special != suffix) { unsafe_reason = "different write effects"; }
+                special = suffix;
+            }
+        }
+    }
+    if (plain && special != "") { unsafe_reason = "ordinary and " + lower(special[1..]) + " writes together"; }
+    if (view == "read-only") {
+        #assert((access & 1) != 0, "cannot read write-only register " + name);
+        return [["", "ro"]];
+    }
+    if (view == "write-only") {
+        #assert((access & 2) != 0, "cannot write read-only register " + name);
+        #assert(ordinary, "write-only view needs ordinary writes for " + name);
+        return [["", "wo"]];
+    }
+    #assert(view == "", "unknown register view " + view);
+    #assert(unsafe_reason == "", "unsupported " + unsafe_reason + " in " + name + ", select a read-only view or omit it");
+    // A register without any writable field has nothing to write.
+    if (access == 1 || (access == 3 && !plain && special == "")) { return [["", "ro"]]; }
+    if (access == 2) { return [["", "wo"]]; }
+    // Two names keep a read-modify-write from touching the other flags.
+    if (special != "") { return [["", "ro"], [special, "wo"]]; }
+    return [["", "rw"]];
+}
+
+#meta svd_register :: (device, prefix, item, view) {
+    name := upper(prefix + "_" + item[0]);
+    address := item[1];
+    own := item[2];
+    nodes := own + item[3];
+    size := svd_number(svd_get(nodes, "size"));
+    #assert(size == 8 || size == 16 || size == 32, "unsupported register width for " + name);
+    bytes := size / 8;
+    #assert(address <= 0x100000000 - bytes, "register address exceeds 32 bits for " + name);
+    #assert(address % bytes == 0, "misaligned register " + name);
+    if (svd_has(own[0], "dim")) {
+        #assert(svd_number(xml_text(own[0], "dimIncrement")) >= bytes, "overlapping array elements in " + name);
+    }
+    #assert(svd_find(own, "readAction").len == 0, "unsupported readAction on register " + name);
+
+    mut effect := "modify";
+    for found in svd_find(own, "modifiedWriteValues") { effect = found; }
+    mut access := 0;
+    for found in svd_find(nodes, "access") { access = svd_access(found); }
+    fields := svd_fields(device, own, access, effect, size);
+    if (access == 0) {
+        for field in fields { access |= field[3]; }
+        #assert(access != 0, "missing access for register " + name);
+    }
+
+    type := "u" + str(size);
+    mut out := [];
+    for choice in svd_views(name, access, fields, effect, view) {
+        out += [register_decl(name + choice[0], choice[1], address, type)];
+    }
+    full := (1 << size) - 1;
+    for found in svd_find(nodes, "resetValue") {
+        value := svd_number(found);
+        #assert(value <= full, "reset value too wide for " + name);
+        out += [constant_decl(name + "_RESET_VALUE", type, value)];
+        for known in svd_find(nodes, "resetMask") {
+            if ((svd_number(known) & full) != full) {
+                out += [constant_decl(name + "_RESET_KNOWN", type, svd_number(known) & full)];
+            }
+        }
+    }
+    for field in fields {
+        key := name + "_" + upper(field[0]);
+        out += [constant_decl(key + "_MASK", type, field[2]), constant_decl(key + "_SHIFT", type, field[1])];
+    }
+    return out;
+}
+
+// Declarations for a peripheral. Select registers by their generated name
+// without the peripheral prefix, optionally followed by ":read-only" or
+// ":write-only" to narrow the access. An empty list selects all of them.
+// The alias offset is added to the base address, for example to move from
+// the non-secure to the secure view of a peripheral.
+#meta svd_registers :: (device, peripheral, select, alias) {
+    #assert(xml_text(device, "addressUnitBits") == "8", "expected byte addressing");
+    peripherals := xml_child(device, "peripherals");
+    node := svd_named(peripherals, "peripheral", peripheral);
+    chain := svd_derive(device, "peripheral", node, peripherals);
+    for base in chain { #assert(!svd_has(base, "dim"), "unsupported peripheral array " + peripheral); }
+    address := svd_number(xml_text(node, "baseAddress")) + alias;
+    inside := svd_contents(chain, "registers", peripheral);
+    items := svd_collect(device, inside, chain + [device], address, "");
+    prefix := xml_text(node, "name");
+    mut out := [];
+    if (select.len == 0) {
+        for item in items { out += svd_register(device, prefix, item, ""); }
+        return out;
+    }
+    for entry in select {
+        parts := split(entry, ":");
+        mut view := "";
+        if (parts.len == 2) { view = parts[1]; }
+        #assert(parts.len == 1 || (parts.len == 2 && view != ""), "invalid register selection " + entry);
+        mut found := 0;
+        for item in items {
+            if (upper(item[0]) == upper(parts[0])) {
+                out += svd_register(device, prefix, item, view);
+                found += 1;
+            }
+        }
+        #assert(found != 0, "unknown register " + parts[0] + " in " + prefix);
+        #assert(found == 1, "ambiguous register " + parts[0] + " in " + prefix);
+    }
+    return out;
+}

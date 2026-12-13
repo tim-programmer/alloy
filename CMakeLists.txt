@@ -57,6 +57,8 @@ if(BUILD_TESTING)
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/reflection.py $<TARGET_FILE:alloyc>)
   add_test(NAME generators COMMAND Python3::Interpreter
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/generators.py $<TARGET_FILE:alloyc>)
+  add_test(NAME svd COMMAND Python3::Interpreter
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/svd.py $<TARGET_FILE:alloyc>)
   add_test(NAME traits COMMAND Python3::Interpreter
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/traits.py $<TARGET_FILE:alloyc>)
   add_test(NAME generics COMMAND Python3::Interpreter

@@ -1,43 +1,51 @@
-// Small SVD subset. Each register has an explicit size, offset and access mode.
-#meta access_mode :: (access) {
-    if (access == "read-only") { return "ro"; }
-    if (access == "write-only") { return "wo"; }
-    if (access == "read-write") { return "rw"; }
-    #error("unsupported register access " + access);
-}
-
-#meta generate_register :: (peripheral, reg) {
-    prefix := xml_text(peripheral, "name");
-    name := upper(prefix + "_" + xml_text(reg, "name"));
-    base := parse_int(xml_text(peripheral, "baseAddress"));
-    address := base + parse_int(xml_text(reg, "addressOffset"));
-    width := parse_int(xml_text(reg, "size"));
-    mode := access_mode(xml_text(reg, "access"));
-    #assert(width == 8 || width == 16 || width == 32, "unsupported width for " + name);
-    // The helper checks each part, so the description cannot inject code.
-    return register_decl(name, mode, address, "u" + str(width));
-}
+// Registers of a fictional timer, generated from demo.svd.
+// See docs/svd.md to use the description of a real device.
+#import "../../std/svd.alloy";
 
 #run {
     device := read_xml("demo.svd");
-    #assert(xml_text(device, "addressUnitBits") == "8", "expected byte addressing");
-    for peripheral in xml_children(xml_child(device, "peripherals"), "peripheral") {
-        for reg in xml_children(xml_child(peripheral, "registers"), "register") {
-            #insert generate_register(peripheral, reg);
-        }
-    }
+    #insert svd_registers(device, "TIMER0", [], 0);
+    // TIMER1 inherits its layout. Select only what the program needs.
+    #insert svd_registers(device, "TIMER1", ["CTRL", "COMPARE2", "STATUS:read-only"], 0);
 }
 
 start_timer :: () {
-    #unsafe reg_store(TIMER0_CTRL, 1);
+    #unsafe reg_store(TIMER0_CTRL, TIMER0_CTRL_ENABLE_MASK | (3 << TIMER0_CTRL_PRESCALE_SHIFT));
 }
 
 counter :: () -> u16 {
     return #unsafe reg_load(TIMER0_COUNT);
 }
 
+// STATUS is read-only and STATUS_CLEAR write-only, so clearing one flag
+// cannot turn into a read-modify-write that clears the others.
+take_overflow :: () -> bool {
+    #unsafe {
+        seen := (reg_load(TIMER0_STATUS) & TIMER0_STATUS_OVERFLOW_MASK) != 0;
+        if (seen) { reg_store(TIMER0_STATUS_CLEAR, TIMER0_STATUS_OVERFLOW_MASK); }
+        return seen;
+    }
+}
+
+#assert(TIMER0_CTRL_PRESCALE_MASK == 0xFF00);
+#assert(TIMER0_CTRL_RESET_VALUE == 0x100);
+
 #test generated_registers :: () {
     start_timer();
-    #assert(#unsafe reg_load(TIMER0_CTRL) == 1);
+    #assert(#unsafe reg_load(TIMER0_CTRL) == 0x301);
     #assert(counter() == 0);
+    #unsafe {
+        reg_store(TIMER1_COMPARE2, 7);
+        #assert(reg_load(TIMER0_COMPARE2) == 0 && reg_load(TIMER1_COMPARE2) == 7);
+        reg_store(TIMER0_CAPTURE_B_FILTER, 9);
+        #assert(reg_load(TIMER0_CAPTURE_B_FILTER) == 9);
+    }
+}
+
+// The host model stores the written word, so it shows which flags were named.
+#test clears_one_flag :: () {
+    #assert(!take_overflow());
+    #unsafe reg_store(TIMER0_STATUS_CLEAR, 3);
+    #assert(take_overflow());
+    #assert(#unsafe reg_load(TIMER0_STATUS) == TIMER0_STATUS_OVERFLOW_MASK);
 }

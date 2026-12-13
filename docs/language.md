@@ -661,6 +661,8 @@ is not atomic. Check the device manual for side effects and reserved bits.
 Host tests use a fresh zeroed word per exact address. They model neither
 overlapping addresses nor peripheral side effects. Host program builds
 reject register operations. See [registers.alloy](../examples/registers.alloy).
+[Generate declarations](svd.md) from a CMSIS-SVD device description instead
+of writing them by hand.
 
 ## Cortex-M interrupts and shared words
 
@@ -696,6 +698,7 @@ storage and require no allocation.
 | [bytes](../std/bytes.alloy) | `bytes_fill`, `bytes_equal`, `bytes_copy` (false without writing if short), `read_be32` |
 | [bits](../std/bits.alloy) | `field_mask`, `field_read`, `field_write` on u32 words, with bit zero at the low end |
 | [crc](../std/crc.alloy) | `crc32` over a byte slice |
+| [svd](../std/svd.alloy) | `svd_registers` [generates registers](svd.md) from a CMSIS-SVD file at compile time |
 | [time](../std/time.alloy) | `ticks_since` for a wrapping u32 counter and `systick_reload` for an exact tick rate |
 
 Field operations, big-endian reads and reload calculations return

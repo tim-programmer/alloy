@@ -161,11 +161,10 @@ shows the inputs of the declaration's name.
 ## Example device description
 
 [device.alloy](../examples/metaprogramming/device.alloy) reads
-[demo.svd](../examples/metaprogramming/demo.svd) for a fictional timer.
-The example handles direct registers with explicit sizes, byte offsets
-and access modes. It does not resolve inherited properties, clusters,
-arrays or vendor extensions. Review the generated register declarations
-against a device manual before using real hardware.
+[demo.svd](../examples/metaprogramming/demo.svd) for a fictional timer. The
+reusable part is [std/svd.alloy](../std/svd.alloy), which resolves inherited
+properties, arrays and clusters and separates write-one-to-clear registers.
+See [register generation](svd.md) for vendor files and the supported subset.
 
 ```sh
 build/alloyc expand --target=thumbv8m.main-none-eabi examples/metaprogramming/device.alloy

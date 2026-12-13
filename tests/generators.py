@@ -34,7 +34,7 @@ class Generators(unittest.TestCase):
         self.assertNotIn("generate_register", tree)
         ir = self.invoke(device, "ir", target=m33).stdout
         self.assertIn("load volatile i16, ptr inttoptr (i32 1073745924", ir)
-        self.assertIn("store volatile i32 1, ptr inttoptr (i32 1073745920", ir)
+        self.assertIn("store volatile i32 769, ptr inttoptr (i32 1073745920", ir)
         self.assertNotIn("xml", ir)
         with tempfile.TemporaryDirectory() as tmp:
             for src in [layout, device]:

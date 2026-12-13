@@ -86,8 +86,9 @@ build/alloyc test examples/results.alloy
 [Reflection](docs/generators.md#target-type-descriptors) supports LLVM target layouts,
 field attributes and generic field iteration. Try `build/alloyc test examples/type_info.alloy`.
 
-[The register generator](examples/metaprogramming/device.alloy) reads a small
-CMSIS-SVD file and emits typed register declarations. [The layout example](examples/metaprogramming/layout.alloy)
+[The register generator](examples/metaprogramming/device.alloy) reads a CMSIS-SVD
+file and emits typed register declarations and field masks. [Use it](docs/svd.md)
+with a vendor's device description. [The layout example](examples/metaprogramming/layout.alloy)
 uses reflection and a temporary byte buffer to generate offsets and a table.
 
 ```sh
