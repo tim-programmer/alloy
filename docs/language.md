@@ -112,7 +112,7 @@ Floating-point operations use LLVM floating-point instructions.
 
 ## Limits of checking
 
-The checker does not track outstanding borrows, escaping references,
+The checker does not establish full reference safety,
 thread safety or interrupt safety. It does not validate C ABI layouts or
 generate runtime bounds checks. Target-dependent layouts remain open. Passing `check` is insufficient to establish memory
 safety or compatibility with a particular C library.
@@ -202,3 +202,17 @@ Numbers, booleans, raw pointers and shared references copy. A whole-variable
 assignment can reinitialize a moved mutable local. The checker joins moves
 from reachable branches and iterates loop back edges. Partial moves from
 fields, indices and dereferences are rejected. There is no destructor pass.
+
+## Borrow checking subset
+
+The borrow pass tracks local references by source declaration. Shared
+borrows exclude writes and moves. Exclusive borrows also exclude reads.
+Liveness extends to the last syntactic use, through reborrows, and across
+loop back edges. An input reference can be returned when there is exactly
+one reference parameter, and a returned borrow keeps its source live in
+the caller. Returning an address of a local is rejected.
+
+This conservative analysis treats fields as one location. It does not
+implement general lifetime constraints, alias analysis of unsafe pointers,
+or path-sensitive liveness. Reference reassignment and constructing
+aggregates containing references are restricted.

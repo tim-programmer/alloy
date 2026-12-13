@@ -68,6 +68,8 @@ struct Analysis {
   std::vector<Id> declarations;
   std::vector<Id> tests;
 };
+void checkBorrows(const Tree &tree, const Analysis &analysis,
+                  Diagnostics &diag);
 void checkOwnership(const Tree &tree, const Analysis &analysis,
                     Diagnostics &diag);
 Analysis check(const Tree &tree, Diagnostics &diag);

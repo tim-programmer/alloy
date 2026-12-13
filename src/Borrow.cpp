@@ -1,0 +1,201 @@
+#include "Frontend.h"
+#include <algorithm>
+#include <optional>
+
+namespace alloy {
+namespace {
+// Loans are attached to the local that carries the reference. The source
+// declaration is the unit of exclusion, including all its fields and indices.
+struct Loan {
+  Id root;
+  bool exclusive;
+};
+using Loans = std::map<Id, Loan>;
+
+class BorrowChecker {
+  const std::vector<Node> &nodes;
+  const Analysis &a;
+  Diagnostics &diag;
+  std::map<Id, Id> last;
+  std::optional<Id> returnSource;
+
+  bool ref(Id id) const { return a.types[id] == "&" || a.types[id] == "&mut"; }
+  void error(Id id, Text msg) {
+    diag.error(nodes[id].span, llvm::StringRef(msg));
+  }
+
+  // Expression nodes are allocated before their containing statement.
+  // Extend uses in loops over the entire loop, including its back edge.
+  void uses(Id id, Id loop = 0) {
+    auto &n = nodes[id];
+    if (n.kind == "while" && !loop)
+      loop = id;
+    if (n.kind == "name") {
+      auto &end = last[a.declarations[id]];
+      end = std::max(end, loop ? loop : id);
+    }
+    for (auto child : n.children)
+      uses(child, loop);
+  }
+  void conflict(const Loans &loans, Id id, Id root, bool write) {
+    for (auto &[holder, loan] : loans)
+      if (loan.root == root && (write || loan.exclusive)) {
+        error(id, "access conflicts with an active borrow");
+        return;
+      }
+  }
+  // Borrowing through a local reference freezes that reference until the
+  // reborrow ends. Preserve the chain for return-origin checks.
+  Id rootOf(Id id) {
+    for (;;) {
+      auto &n = nodes[id];
+      if (n.kind == "name")
+        return a.declarations[id];
+      if (n.kind != "member" && n.kind != "index" && n.kind != "unary")
+        return id;
+      id = n.children[0];
+    }
+  }
+  std::optional<Loan> visit(Loans &loans, Id id, bool write = false) {
+    auto &n = nodes[id];
+    auto &c = n.children;
+    if (n.kind == "name") {
+      auto decl = a.declarations[id];
+      auto t = a.types[id];
+      bool moving = a.records.contains(t) || t == "[]<fixed>" || t == "&mut";
+      conflict(loans, id, decl, write || moving);
+      if (ref(id)) {
+        if (loans.contains(decl))
+          return loans.at(decl);
+        return Loan{decl, t == "&mut"};
+      }
+      return {};
+    }
+    if (n.kind == "unary" && n.value == "#unsafe")
+      return visit(loans, c.front(), write);
+    if (n.kind == "member" || n.kind == "index" || n.kind == "unary") {
+      if (n.kind == "unary" && (n.value == "!" || n.value == "-")) {
+        visit(loans, c[0]);
+        return {};
+      }
+      bool borrow = n.kind == "unary" && (n.value == "&" || n.value == "&mut");
+      auto root = rootOf(id);
+      if (nodes[root].kind == "call" || nodes[root].kind == "construct" ||
+          nodes[root].kind == "elements") {
+        visit(loans, root);
+        if (borrow)
+          error(id, "cannot borrow a temporary");
+      }
+      bool exclusive = n.value == "&mut";
+      conflict(loans, id, root, write || exclusive);
+      for (Id part = id;
+           nodes[part].kind == "index" || nodes[part].kind == "member" ||
+           nodes[part].kind == "unary";
+           part = nodes[part].children[0])
+        if (nodes[part].kind == "index")
+          visit(loans, nodes[part].children[1]);
+      if (borrow && ref(c[0]))
+        error(id, "nested reference borrowing is unsupported");
+      if (borrow)
+        return Loan{root, exclusive};
+      if (ref(id))
+        error(id, "extracting stored references is unsupported");
+      return {};
+    }
+    std::optional<Loan> result;
+    Loans live = loans;
+    for (size_t i = n.kind == "call" ? 1 : 0; i < c.size(); ++i) {
+      Id arg = c[i];
+      auto loan = visit(live, arg);
+      if (!loan)
+        continue;
+      if (n.kind == "construct" || n.kind == "elements")
+        error(arg, "storing references in aggregates is unsupported");
+      if (n.kind == "call") {
+        live[arg] = *loan;
+        result = loan;
+      }
+    }
+    if (ref(id)) {
+      if (!result)
+        error(id, "cannot infer reference origin");
+      return result;
+    }
+    return {};
+  }
+  void block(Loans loans, Id id) {
+    for (Id child : nodes[id].children) {
+      auto &n = nodes[child];
+      auto &c = n.children;
+      if (n.kind == "if" || n.kind == "while") {
+        visit(loans, c[0]);
+        block(loans, c[1]);
+        if (c.size() == 3)
+          block(loans, c[2]);
+      } else if (n.kind == "unsafe")
+        block(loans, c[0]);
+      else if (n.kind == "assign") {
+        if (ref(c[0]))
+          error(child, "reference reassignment is unsupported");
+        visit(loans, c[1]);
+        visit(loans, c[0], true);
+      } else if (!c.empty()) {
+        auto origin = visit(loans, c.back());
+        if (n.kind == "return" && origin) {
+          auto root = origin->root;
+          while (loans.contains(root))
+            root = loans.at(root).root;
+          if (!returnSource || root != *returnSource)
+            error(child, "reference to local storage escapes function");
+        } else if (ref(child) && origin) {
+          loans[child] = *origin;
+        }
+      }
+      // Drop dead holders only once outstanding reborrows are also dead.
+      for (auto it = loans.end(); it != loans.begin();) {
+        --it;
+        auto holder = it->first;
+        if (last[holder] <= child && !std::ranges::any_of(loans, [&](auto &p) {
+              return p.second.root == holder;
+            }))
+          it = loans.erase(it);
+      }
+    }
+  }
+
+public:
+  BorrowChecker(const Tree &tree, const Analysis &a, Diagnostics &diag)
+      : nodes(tree.nodes), a(a), diag(diag) {}
+  void run(Id root) {
+    for (auto id : nodes[root].children)
+      if (ref(id) && (nodes[id].kind == "binding" || nodes[id].kind == "mut"))
+        error(id, "global references are unsupported");
+    for (Id id = 0; id < nodes.size(); ++id) {
+      auto &n = nodes[id];
+      if (n.kind != "function" && n.kind != "prototype")
+        continue;
+      returnSource.reset();
+      if (ref(id)) {
+        for (auto p : n.children)
+          if (ref(p)) {
+            if (returnSource)
+              error(id, "ambiguous reference result lifetime");
+            returnSource = p;
+          }
+        if (!returnSource)
+          error(id, "reference return needs one reference input");
+      }
+      if (n.kind == "prototype")
+        continue;
+      auto body = n.children.back();
+      uses(body);
+      block({}, body);
+    }
+  }
+};
+} // namespace
+void checkBorrows(const Tree &tree, const Analysis &analysis,
+                  Diagnostics &diag) {
+  BorrowChecker(tree, analysis, diag).run(tree.root);
+}
+} // namespace alloy

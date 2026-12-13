@@ -113,6 +113,6 @@ that example.
 
 The checker accepts more types than the backend. The remaining unsupported types include
 strings and slices. Local structs, fixed arrays and references are supported.
-A successful check does not establish memory safety. Lifetime
-analysis, borrow checking, full C ABI validation and cross-compilation remain
+A successful check does not establish memory safety. Full lifetime
+analysis, full C ABI validation and cross-compilation remain
 open.

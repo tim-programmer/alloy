@@ -19,6 +19,35 @@ class Ownership(unittest.TestCase):
         if error:
             self.assertIn(error, result.stderr)
 
+    def test_borrows(self):
+        start = "mut x := 0;"
+        for body in [
+            "p := &x; x += 1; *p;",
+            "p := &mut x; q := &mut x; *p = 1;",
+            "p := &mut x; x; *p;",
+            "p := &x; q := p; x = 0; *q;",
+            "p := &mut x; q := &*p; *p = 1; *q;",
+            "p := &x; while (flag) { *p; x = 1; }",
+            "p := &x; #unsafe { x += 1; } *p;",
+        ]:
+            with self.subTest(body=body):
+                self.check(start + body, "active borrow")
+        self.check(start + "p := &x; *p; x += 1; q := &mut x; *q = 2; x;")
+        self.check(start + "p := &x; q := &x; *p; *q;")
+        self.check(start + "pair(&mut x, &x);", "active borrow",
+                   "pair :: (a: &mut int, b: &int) {}")
+        self.check("mut t := Token.{1}; p := &t; take(t); inspect(p);", "active borrow")
+        self.check(start + "p := &mut x; put(p); x;",
+                   extra="put :: (v: &mut int) { *v = 1; }")
+
+    def test_return_origin(self):
+        identity = "id :: (x: &int) -> &int { return x; }"
+        self.check("mut x := 1; r := id(&x); x += 1; *r;", "active borrow", identity)
+        self.check("mut x := 1; r := id(&x); *r; x += 1;", extra=identity)
+        self.check("", "escapes", "bad :: (x: &int) -> &int { y := 2; return &y; }")
+        self.check("", "ambiguous", "bad :: (x: &int,y: &int) -> &int { return y; }")
+        self.check("", "reference input", "bad :: () -> &int { x := 1; return &x; }")
+
     def test_moves(self):
         start = "mut t := Token.{1};"
         for body in ["take(t); take(t);", "other := t; t.number;",
