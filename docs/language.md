@@ -121,7 +121,7 @@ safety or compatibility with a particular C library.
 - Case-sensitive ASCII identifiers start with a letter or underscore and
   continue with letters, underscores or decimal digits. A directive starts
   with an adjacent `#` and identifier.
-- Keywords are `mut return if else while true false null struct enum`. Type names
+- Keywords are `mut return if else while true false null struct enum defer`. Type names
   are ordinary identifiers.
 - Space, tab, CR, LF, line comments (`//`) and non-nesting block comments
   (`/* ... */`) separate tokens. Two-character operators take priority, so
@@ -160,7 +160,7 @@ type        = name | ("&" | "*") ["mut"] type
             | "[" "]" ["mut"] type | [layout] "[" expr "]" type ;
 layout      = "#aos" | "#soa" ;
 block       = "{" {statement} "}" ;
-statement   = declaration | "return" [expr] ";" | "#unsafe" block
+statement   = declaration | "defer" expr ";" | "return" [expr] ";" | "#unsafe" block
             | "#assert" "(" expr ")" ";"
             | "if" "(" expr ")" block ["else" block]
             | "while" "(" expr ")" block
@@ -371,3 +371,14 @@ shift sign-extends signed values. Left shift discards shifted-out bits.
 Negative counts and counts at least as large as the width fail at compile
 time during constant evaluation or dynamically at runtime.
 See [flags.alloy](../examples/flags.alloy).
+
+## Scope cleanup
+
+`defer release(resource);` captures a direct void call's arguments at
+the statement, including any moves. Borrowed arguments stay borrowed
+until the enclosing block exits. Deferred calls run in reverse order on
+normal fallthrough and on return, after the result is evaluated. Each
+loop iteration has its own cleanup. A trap or failed assertion terminates
+execution without unwinding. Cleanup is explicit. Automatic destructors
+and compile-time deferred calls are not implemented.
+See [cleanup.alloy](../examples/cleanup.alloy).

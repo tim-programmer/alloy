@@ -42,9 +42,9 @@ std::vector<Token> lex(Text input, Diagnostics &diag) {
       }
       while (word(peek()))
         ++i;
-      static constexpr Text keywords[] = {"enum", "mut",   "return", "if",
-                                          "else", "while", "true",   "false",
-                                          "null", "struct"};
+      static constexpr Text keywords[] = {"defer", "enum", "mut",   "return",
+                                          "if",    "else", "while", "true",
+                                          "false", "null", "struct"};
       emit(c == '#' ? Kind::Directive
            : std::ranges::find(keywords, span()) != std::end(keywords)
                ? Kind::Keyword

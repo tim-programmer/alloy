@@ -152,6 +152,33 @@ class Backend(unittest.TestCase):
             with self.subTest(source=source):
                 self.assertIn(message, self.invoke(source, status=1).stderr)
 
+    def test_defer(self):
+        self.invoke(example.with_name("cleanup.alloy").read_text())
+        self.invoke("""
+        mut history := [0];
+        append :: (v:int) { #unsafe { history[0] = history[0] * 10 + v; } }
+        demo :: () -> int {
+            mut i := 1;
+            defer append(i);
+            while (i < 3) {
+                defer append(i);
+                i += 1;
+            }
+            defer append(4);
+            #unsafe { return history[0]; }
+        }
+        #test order :: () {
+            #assert(demo() == 12);
+            #unsafe { #assert(history[0] == 1241); }
+        }
+        """)
+        for src, msg in [
+            ("f :: () { defer 1; }", "direct call"),
+            ("g :: (x:&int) {} f :: () { mut x:=0; defer g(&x); x=1; }", "active borrow"),
+            ("g :: (x:[1]int) {} f :: () { x:=[0]; defer g(x); g(x); }", "moved"),
+        ]:
+            self.assertIn(msg, self.invoke(src, "check", status=1).stderr)
+
     def test_ir(self):
         result = self.invoke(example.read_text(), "ir")
         self.assertIn("define i32 @square", result.stdout)

@@ -385,6 +385,11 @@ class Parser {
       expect(";");
       return node(start, "assert", {}, {condition});
     }
+    if (eat("defer")) {
+      Id call = expression();
+      expect(";");
+      return node(start, "defer", {}, {call});
+    }
     if (eat("return")) {
       std::vector<Id> values;
       if (at() != ";")

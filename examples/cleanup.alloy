@@ -1,0 +1,18 @@
+release :: (active: &mut bool) {
+    *active = false;
+}
+
+read_sample :: (active: &mut bool, ready: bool) -> int {
+    *active = true;
+    defer release(active);
+    if (!ready) { return -1; }
+    return 42;
+}
+
+#test cleanup_on_return :: () {
+    mut busy := false;
+    #assert(read_sample(&mut busy, false) == -1);
+    #assert(!busy);
+    #assert(read_sample(&mut busy, true) == 42);
+    #assert(!busy);
+}

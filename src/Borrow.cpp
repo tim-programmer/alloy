@@ -159,7 +159,16 @@ class BorrowChecker {
           block(loans, c[2]);
       } else if (n.kind == "unsafe")
         block(loans, c[0]);
-      else if (n.kind == "assign") {
+      else if (n.kind == "defer") {
+        auto &args = nodes[c.front()].children;
+        for (size_t i = 1; i < args.size(); ++i) {
+          auto arg = args[i];
+          if (auto loan = visit(loans, arg)) {
+            loans[arg] = *loan;
+            last[arg] = id;
+          }
+        }
+      } else if (n.kind == "assign") {
         if (ref(c[0]))
           error(child, "reference reassignment is unsupported");
         visit(loans, c[1]);

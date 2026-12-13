@@ -610,6 +610,12 @@ class Checker {
       match(c[0], boolean, expr(c[0], boolean).type);
       return false;
     }
+    if (n.kind == "defer") {
+      auto v = expr(c[0]);
+      if (nodes[c[0]].kind != "call" || shapes[v.type].name != "void")
+        error(id, "defer requires a direct call returning void");
+      return false;
+    }
     if (n.kind == "return") {
       if (c.empty()) {
         if (result && shapes[result].name != "void")

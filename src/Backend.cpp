@@ -422,6 +422,27 @@ class Backend {
     b.CreateStore(temp, slot);
     return slot;
   }
+  struct CapturedCall {
+    Function *callee;
+    std::vector<Value *> arguments;
+  };
+  std::vector<CapturedCall> deferred;
+  CapturedCall capture(Id id) {
+    auto &c = nodes[id].children;
+    CapturedCall call{declare(a.declarations[c.front()]), {}};
+    for (size_t i = 1; i < c.size(); ++i)
+      call.arguments.push_back(expr(c[i]));
+    return call;
+  }
+  Value *invoke(const CapturedCall &saved) {
+    auto call = b.CreateCall(saved.callee, saved.arguments);
+    call->setAttributes(saved.callee->getAttributes());
+    return call;
+  }
+  void cleanup(size_t first) {
+    for (size_t i = deferred.size(); i > first; --i)
+      invoke(deferred[i - 1]);
+  }
   Value *expr(Id id) {
     if (a.computed.contains(id)) {
       auto t = type(id);
@@ -511,15 +532,8 @@ class Backend {
         return b.CreateLoad(type(id), addr, true);
       return b.CreateStore(expr(c[1]), addr, true);
     }
-    if (n.kind == "call") {
-      auto callee = declare(a.declarations[c.front()]);
-      std::vector<Value *> args;
-      for (size_t i = 1; i < c.size(); ++i)
-        args.push_back(expr(c[i]));
-      auto call = b.CreateCall(callee, args);
-      call->setAttributes(callee->getAttributes());
-      return call;
-    }
+    if (n.kind == "call")
+      return invoke(capture(id));
     if (n.kind == "unary") {
       auto x = expr(c.front());
       if (op == "#unsafe")
@@ -561,18 +575,26 @@ class Backend {
     b.CreateStore(value, slot);
   }
   void block(Id id) {
+    auto first = deferred.size();
     for (auto child : nodes[id].children) {
       if (b.GetInsertBlock()->hasTerminator())
         break;
       statement(child);
     }
+    if (!b.GetInsertBlock()->hasTerminator())
+      cleanup(first);
+    deferred.resize(first);
   }
   void statement(Id id) {
     auto &n = nodes[id];
     auto &c = n.children;
-    if (n.kind == "return") {
-      if (!c.empty())
-        b.CreateRet(expr(c.front()));
+    if (n.kind == "defer") {
+      deferred.push_back(capture(c.front()));
+    } else if (n.kind == "return") {
+      auto result = c.empty() ? nullptr : expr(c.front());
+      cleanup(0);
+      if (result)
+        b.CreateRet(result);
       else if (entry)
         b.CreateRet(b.getInt32(0));
       else
