@@ -1,5 +1,6 @@
 #include "Frontend.h"
 #include <llvm/Support/SaveAndRestore.h>
+#include <utility>
 
 namespace alloy {
 namespace {
@@ -366,7 +367,7 @@ class Parser {
             key));
       } while (eat(","));
       expect(")");
-      if (current().kind != Kind::Name || at(1) != "::")
+      if (at() != "#opaque" && (current().kind != Kind::Name || at(1) != "::"))
         fail("expected generic function or struct");
       auto body = declaration();
       auto &def = tree.nodes[body];
@@ -432,9 +433,17 @@ class Parser {
       expect("}");
       return node(start, "foreign", "C", std::move(items));
     }
-    bool reflected = eat("#reflect");
-    if (reflected && (at(1) != "::" || at(2) != "struct"))
-      fail("#reflect requires a struct");
+    bool reflected = false, opaque = false;
+    while (at() == "#reflect" || at() == "#opaque") {
+      auto mark = at();
+      auto &seen = mark == "#reflect" ? reflected : opaque;
+      if (std::exchange(seen, true))
+        fail("duplicate " + std::string(mark));
+      ++pos;
+      if (at() != "#reflect" && at() != "#opaque" &&
+          (at(1) != "::" || at(2) != "struct"))
+        fail(std::string(mark) + " requires a struct");
+    }
     bool mut = eat("mut");
     Text label = name();
     if (!mut && eat("::")) {
@@ -510,6 +519,7 @@ class Parser {
         expect("}");
         auto record = node(start, "struct", label, std::move(fields));
         tree.nodes[record].reflected = reflected;
+        tree.nodes[record].opaque = opaque;
         return record;
       }
       // A parameter list starts with (), (mut ...), or (name: ...).

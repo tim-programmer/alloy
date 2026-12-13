@@ -189,6 +189,8 @@ class Generator {
     for (auto n : tree->nodes) {
       for (auto &child : n.children)
         child += base;
+      // Inserted code has the access rights of the #run block inserting it.
+      n.module = nodes[id].module;
       generated.push_back(std::move(n));
     }
   }

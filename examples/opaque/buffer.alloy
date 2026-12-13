@@ -1,0 +1,23 @@
+// One receive buffer, owned by the program or by a running transfer.
+// Each state has its own move-only type, so stale uses fail to compile.
+#opaque Idle :: struct { id: u32; }
+#opaque Receiving :: struct { id: u32; }
+
+#shared claimed: u32 = 0;
+mut STORAGE: [8]u8 = [0; 8];
+
+// Succeeds once, so there is never a second value for the same storage.
+claim :: () -> Option(Idle) {
+    if (atomic_exchange(claimed, 1) != 0) { return .None; }
+    return .Some(Idle.{0});
+}
+
+start :: (buffer: Idle) -> Receiving { return Receiving.{buffer.id}; }
+
+// Stands in for waiting on hardware that fills the storage.
+finish :: (transfer: Receiving) -> Idle {
+    #unsafe { STORAGE[0] = 65; }
+    return Idle.{transfer.id};
+}
+
+byte_at :: (buffer: &Idle, i: usize) -> u8 { return #unsafe STORAGE[i]; }

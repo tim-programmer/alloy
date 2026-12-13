@@ -48,6 +48,9 @@ struct Node {
   Text span;
   std::vector<Id> children;
   bool reflected = false;
+  bool opaque = false;
+  // Source file the code was written in, numbered while merging imports.
+  unsigned module = 0;
 };
 struct Tree {
   std::vector<Node> nodes;

@@ -160,7 +160,7 @@ function    = signature block ;
 signature   = name "::" "(" [param {"," param}] ")" ["->" type ["from" "(" name {"," name} ")"]] ;
 param       = ["mut"] name ":" type ;
 foreign     = "#foreign" '"C"' "{" {signature ";"} "}" ;
-structure   = name "::" "struct" "{" {name ":" type ";"} "}" ;
+structure   = {"#opaque" | "#reflect"} name "::" "struct" "{" {name ":" type ";"} "}" ;
 union       = name "::" "union" "{" variant {"," variant} [","] "}" ;
 variant     = name ["(" type ")"] ;
 arm         = "." name ["(" name ")"] "=>" (block | expr) ;
@@ -267,6 +267,24 @@ Numbers, booleans, raw pointers and shared references copy. A whole-variable
 assignment can reinitialize a moved mutable local. The checker joins moves
 from reachable branches and iterates loop back edges. Partial moves from
 fields, indices and dereferences are rejected. There is no destructor pass.
+
+## Opaque structs
+
+`#opaque Token :: struct { id: u32; }` limits construction and field access
+to the source file that declares the struct. Other files can still name the
+type, move, borrow and store its values. Since structs cannot be copied, a
+module can hand out an opaque value as proof of ownership or of a state.
+
+A generic struct takes the marker after its parameters, as in
+`#generic(T: type) #opaque Cell :: struct { item: T; }`.
+
+The rule applies inside `#unsafe` too. Generic code has the access rights of
+the file containing the template, and generated code those of the file
+containing the `#run` block that inserts it. Functions and globals have no
+such protection, so a module should not offer a safe function that makes a
+token without checks. Size, offsets and reflection data remain available.
+Values can be dropped without notice. See the
+[opaque example](../examples/opaque/main.alloy).
 
 ## Borrow checking subset
 

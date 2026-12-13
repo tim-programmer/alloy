@@ -562,6 +562,18 @@ class Checker {
     return {compare || logic ? intern("bool") : left.type, false, false,
             left.constant && right.constant};
   }
+  // Only code written in the defining file may build an opaque struct or
+  // name its fields. Generic copies keep the module of their template.
+  bool hidden(Id id, Text record) {
+    auto it = analysis.records.find(record);
+    if (it == analysis.records.end())
+      return false;
+    auto &def = nodes[it->second];
+    if (!def.opaque || def.module == nodes[id].module)
+      return false;
+    error(id, "'" + std::string(record) + "' is opaque outside its module");
+    return true;
+  }
   Value access(Id id) {
     auto &n = nodes[id];
     auto &baseNode = nodes[n.children[0]];
@@ -634,6 +646,8 @@ class Checker {
       }
       return error(id, "expected array or slice");
     }
+    if (hidden(id, shape.name))
+      return {};
     auto record = records.find(shape.name);
     if (record == records.end() || !record->second.contains(n.value))
       return error(id, "unknown field '" + std::string(n.value) + "'");
@@ -792,6 +806,8 @@ class Checker {
     if (n.kind == "construct") {
       if (!analysis.records.contains(n.value))
         return error(id, "unknown struct type");
+      if (hidden(id, n.value))
+        return {};
       auto &fields = nodes[analysis.records.at(n.value)].children;
       if (fields.size() != n.children.size())
         return error(id, "wrong number of struct fields");

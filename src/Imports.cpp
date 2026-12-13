@@ -138,6 +138,7 @@ class Loader {
   std::set<fs::path> active, loaded;
   Tree merged;
   std::vector<Id> items;
+  unsigned modules = 0;
   void visit(Tree tree, fs::path path) {
     active.insert(path);
     for (Id id : tree.nodes[tree.root].children) {
@@ -196,6 +197,7 @@ class Loader {
     // Preserve postorder node IDs within each module. Every span stays in
     // its own SourceMgr buffer, so diagnostics point at the imported file.
     Id base = merged.nodes.size();
+    ++modules;
     for (Id child : tree.nodes[tree.root].children)
       if (tree.nodes[child].kind != "import" &&
           tree.nodes[child].kind != "c-import")
@@ -203,6 +205,7 @@ class Loader {
     for (auto &n : tree.nodes) {
       for (auto &child : n.children)
         child += base;
+      n.module = modules;
       merged.nodes.push_back(std::move(n));
     }
   }

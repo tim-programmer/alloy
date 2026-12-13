@@ -48,6 +48,95 @@ class Imports(unittest.TestCase):
             main.write_text('#c_import "api.h"; f :: () { x:=1; #unsafe bump(&x); }')
             self.assertIn("expected *mut", self.invoke("check", main, status=1))
 
+    def test_opaque(self):
+        library = """
+#opaque Token :: struct { id: u32; }
+#opaque #reflect Both :: struct { id: u32; }
+Plain :: struct { id: u32; }
+make :: () -> Token { return Token.{7}; }
+both :: () -> Both { return Both.{8}; }
+read :: (t: &Token) -> u32 { return t.id; }
+set :: (t: &mut Token, v: u32) { t.id = v; }
+take :: (t: Token) -> u32 { return t.id; }
+#generic(T: type) peek :: (t: &T) -> u32 { return t.id; }
+#generic(T: type) zero :: () -> T { return T.{0}; }
+#generic(T: type) #opaque Cell :: struct { item: T; }
+#insert Cell(u32) as Word;
+word :: () -> Word { return Word.{3}; }
+#run { #insert "extra :: () -> Token { return Token.{9}; }"; }
+#meta build :: () { return syntax("g :: () -> Token { return Token.{1}; }"); }
+#test inside :: () { t := Token.{4}; #assert(t.id == 4); }
+"""
+        error = "is opaque outside its module"
+        with tempfile.TemporaryDirectory() as tmp:
+            main = Path(tmp) / "main.alloy"
+            (Path(tmp) / "lib.alloy").write_text(library)
+            def run(source, mode="check", status=0):
+                main.write_text('#import "lib.alloy";\n' + source)
+                return self.invoke(mode, main, status=status)
+            out = run("""
+#insert peek(Token) as peek_token;
+#insert zero(Token) as zero_token;
+Holder :: struct { token: Token; n: u32; }
+#reflect Open :: struct { id: u32; }
+#assert(size_of(Token) == 4);
+#test outside :: () {
+    mut t := make();
+    set(&mut t, 5);
+    #assert(read(&t) == 5 && peek_token(&t) == 5);
+    h := Holder.{t, 2};
+    #assert(h.n == 2 && read(&h.token) == 5);
+    t = extra();
+    #assert(take(t) == 9 && take(zero_token()) == 0);
+    p := Plain.{1};
+    #assert(p.id == 1);
+    many := [make(), make()];
+    #assert(read(&many[1]) == 7);
+}""", "test")
+            self.assertIn("2 passed, 0 failed", out)
+            for source in [
+                "f :: () { t := Token.{1}; }",
+                "f :: () { #unsafe { t := Token.{1}; } }",
+                "f :: (t: Token) -> u32 { return t.id; }",
+                "f :: (t: &Token) -> u32 { return t.id; }",
+                "f :: (t: *Token) -> u32 { return #unsafe (*t).id; }",
+                "f :: (t: &mut Token) { t.id = 1; }",
+                "f :: (t: Token) { p := &t.id; }",
+                "f :: (t: []Token) -> u32 { return t[0].id; }",
+                "f :: (t: #soa [2]Token) -> u32 { return t[0].id; }",
+                "H :: struct { t: Token; } f :: (h: H) -> u32 { return h.t.id; }",
+                "H :: struct { t: Token; } f :: () { h := H.{Token.{1}}; }",
+                "f :: () -> Option(Token) { return .Some(Token.{1}); }",
+                "f :: (t: Token) -> u32 { return t.missing; }",
+                "f :: (b: Both) -> u32 { return b.id; }",
+                "f :: (b: &Both) { mut n: u32 = 0; #for x in type_info(Both).fields { n += b.[x]; } }",
+                "#generic(T: type) mine :: () -> T { return T.{0}; } #insert mine(Token) as forge;",
+                "#insert Cell(u16) as Half; f :: () { h := Half.{1}; }",
+                "f :: (w: Word) -> u32 { return w.item; }",
+                '#run { #insert "f :: () { t := Token.{1}; }"; }',
+                "#run { #insert build(); }",
+                "#test f :: () { t := Token.{1}; }",
+            ]:
+                with self.subTest(source=source):
+                    self.assertIn(error, run(source, status=1))
+            # Importing in the other direction gives the library no access.
+            (Path(tmp) / "low.alloy").write_text("#opaque Low :: struct { id: u32; } low :: () -> Low { return Low.{1}; }")
+            (Path(tmp) / "lib.alloy").write_text('#import "low.alloy"; bad :: () { x := Low.{1}; }')
+            self.assertIn(error, run("", status=1))
+            (Path(tmp) / "lib.alloy").write_text("")
+            for source, message in [
+                ("#opaque f :: () {}", "#opaque requires a struct"),
+                ("#opaque E :: enum { a }", "#opaque requires a struct"),
+                ("#opaque #opaque S :: struct { a: u32; }", "duplicate #opaque"),
+                ("#reflect x := 1;", "#reflect requires a struct"),
+            ]:
+                with self.subTest(source=source):
+                    self.assertIn(message, run(source, status=1))
+
+    def test_opaque_example(self):
+        main = example.parent / "opaque/main.alloy"
+        self.assertIn("PASS receive", self.invoke("test", main))
+
 
 if __name__ == "__main__":
     unittest.main()

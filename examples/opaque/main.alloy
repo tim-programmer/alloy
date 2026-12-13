@@ -1,0 +1,19 @@
+#import "buffer.alloy";
+
+#test receive :: () {
+    match (claim()) {
+        .Some(buffer) => {
+            #assert(byte_at(&buffer, 0) == 0);
+            transfer := start(buffer);
+            // byte_at(&buffer, 0) is now a use of a moved value.
+            // Idle.{0} and transfer.id are rejected in this file.
+            full := finish(transfer);
+            #assert(byte_at(&full, 0) == 65);
+        },
+        .None => { #assert(false); },
+    }
+    match (claim()) {
+        .Some(buffer) => { #assert(false); },
+        .None => {},
+    }
+}
