@@ -78,6 +78,7 @@ struct Analysis {
   std::vector<Id> tests;
   std::vector<std::string> linkInputs;
   std::map<Id, uint64_t> computed;
+  std::map<Id, std::vector<uint64_t>> tables;
 };
 void checkBorrows(const Tree &tree, const Analysis &analysis,
                   Diagnostics &diag);

@@ -127,17 +127,26 @@ class Parser {
     } else if (at() == "[" ||
                (t.kind == Kind::Name && at(1) == "." && at(2) == "{")) {
       bool array = eat("[");
+      bool repeat = false;
       if (!array)
         pos += 3;
       Text end = array ? "]" : "}";
       std::vector<Id> parts;
       while (at() != end) {
         parts.push_back(expression());
+        if (array && parts.size() == 1 && eat(";")) {
+          repeat = true;
+          parts.push_back(expression());
+          break;
+        }
         if (!eat(","))
           break;
       }
       expect(end);
-      left = node(start, array ? "elements" : "construct",
+      left = node(start,
+                  repeat  ? "repeat"
+                  : array ? "elements"
+                          : "construct",
                   array ? layout : t.text, std::move(parts));
     } else if (eat("(")) {
       left = expression();

@@ -1,0 +1,15 @@
+make_squares :: () -> [16]u32 {
+    mut result: [16]u32 = [0; 16];
+    mut i: u32 = 0;
+    while (i < 16) {
+        result[i] = i * i;
+        i += 1;
+    }
+    return result;
+}
+
+SQUARES :: #run make_squares();
+#assert(SQUARES[7] == 49);
+
+lookup :: (i: usize) -> u32 { return SQUARES[i]; }
+#test table :: () { #assert(lookup(15) == 225); }

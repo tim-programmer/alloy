@@ -4,12 +4,15 @@
 #include <llvm/Support/SaveAndRestore.h>
 #include <optional>
 #include <set>
+#include <variant>
 
 namespace alloy {
 namespace {
 using Float = llvm::APFloat;
 using Int = llvm::APInt;
-using Frame = std::map<Id, Int>;
+using Array = std::vector<Int>;
+using Value = std::variant<Int, Array>;
+using Frame = std::map<Id, Value>;
 struct Failed {};
 class Evaluator {
   const std::vector<Node> &nodes;
@@ -22,8 +25,7 @@ class Evaluator {
     diag.error(nodes[id].span, llvm::StringRef(why));
     throw Failed{};
   }
-  unsigned width(Id id) {
-    Text t = a.types[id];
+  unsigned width(Id id, Text t) {
     if (a.enumWidths.contains(t))
       return a.enumWidths.at(t);
     if (t == "bool")
@@ -126,27 +128,96 @@ class Evaluator {
       fail(id, "compile-time integer overflow");
     return x;
   }
-  Int compute(Id id) {
-    if (a.computed.contains(id))
-      return Int(width(id), a.computed.at(id));
+  void remember(Id id, const Value &value) {
+    if (auto number = std::get_if<Int>(&value))
+      a.computed[id] = number->getZExtValue();
+    else {
+      auto &bits = a.tables[id];
+      bits.clear();
+      for (auto &element : std::get<Array>(value))
+        bits.push_back(element.getZExtValue());
+    }
+  }
+  Value compute(Id id) {
     if (!active.insert(id).second)
       fail(id, "cyclic compile-time dependency");
     Frame frame;
-    auto value = expr(frame, nodes[id].children.front());
+    auto value = eval(frame, nodes[id].children[0]);
     active.erase(id);
-    a.computed[id] = value.getZExtValue();
+    remember(id, value);
     return value;
   }
   Int expr(Frame &frame, Id id) {
+    auto value = eval(frame, id);
+    if (!std::holds_alternative<Int>(value))
+      fail(id, "expected scalar compile-time expression");
+    return std::get<Int>(std::move(value));
+  }
+  size_t index(Frame &frame, Id id, size_t count) {
+    auto offset = expr(frame, id).getZExtValue();
+    if (offset >= count)
+      fail(id, "compile-time array index out of bounds");
+    return offset;
+  }
+  void chargeArray(Id id, size_t count) {
+    if (count > 100000 - steps)
+      fail(id, "#run evaluation limit exceeded");
+    steps += count;
+  }
+  Value eval(Frame &frame, Id id) {
     if (++steps > 100000 || depth >= 256)
       fail(id, "#run evaluation limit exceeded");
     llvm::SaveAndRestore guard(depth, depth + 1);
     auto &n = nodes[id];
     auto &c = n.children;
     auto op = n.value;
-    auto bits = width(id);
+    bool array = a.types[id] == "[]<fixed>";
+    auto bits = array
+                    ? width(id, a.shapes[a.shapes[a.typeIds[id]].element].name)
+                    : width(id, a.types[id]);
     if (a.computed.contains(id))
       return Int(bits, a.computed.at(id));
+    if (a.tables.contains(id)) {
+      chargeArray(id, a.tables.at(id).size());
+      Array values;
+      for (auto item : a.tables.at(id))
+        values.emplace_back(bits, item);
+      return values;
+    }
+    if (n.kind == "repeat") {
+      auto count = a.shapes[a.typeIds[id]].length;
+      chargeArray(id, count);
+      return Array(count, expr(frame, c[0]));
+    }
+    if (n.kind == "elements") {
+      Array values;
+      for (auto child : c)
+        values.push_back(expr(frame, child));
+      return values;
+    }
+    if (n.kind == "index" || (n.kind == "member" && op == "len")) {
+      if (a.types[c[0]] != "[]<fixed>")
+        fail(id, "expected fixed compile-time array");
+      auto get = [&](const Value &base) {
+        auto &items = std::get<Array>(base);
+        if (n.kind == "member")
+          return Int(bits, items.size());
+        return items[index(frame, c[1], items.size())];
+      };
+      if (nodes[c[0]].kind == "name" && frame.contains(a.declarations[c[0]]))
+        return get(frame.at(a.declarations[c[0]]));
+      Id init = c[0];
+      if (nodes[init].kind == "name" &&
+          nodes[a.declarations[init]].kind == "constant")
+        init = nodes[a.declarations[init]].children.back();
+      if (auto table = a.tables.find(init); table != a.tables.end()) {
+        const auto &items = table->second;
+        if (n.kind == "member")
+          return Int(bits, items.size());
+        return Int(bits, items[index(frame, c[1], items.size())]);
+      }
+      return get(eval(frame, c[0]));
+    }
     if (n.kind == "literal") {
       if (floating(id)) {
         if (op.ends_with('f'))
@@ -162,10 +233,13 @@ class Evaluator {
     }
     if (n.kind == "name") {
       Id decl = a.declarations[id];
-      if (frame.contains(decl))
+      if (frame.contains(decl)) {
+        if (auto items = std::get_if<Array>(&frame.at(decl)))
+          chargeArray(id, items->size());
         return frame.at(decl);
+      }
       if (nodes[decl].kind == "constant")
-        return expr(frame, nodes[decl].children.back());
+        return eval(frame, nodes[decl].children.back());
       fail(id, "#run cannot capture runtime values");
     }
     if (n.kind == "call") {
@@ -176,9 +250,9 @@ class Evaluator {
         fail(id, "foreign call during #run");
       Frame args;
       for (size_t i = 1; i < c.size(); ++i)
-        args.emplace(fn.children[i - 1], expr(frame, c[i]));
+        args.emplace(fn.children[i - 1], eval(frame, c[i]));
       if (auto result = block(args, fn.children.back()))
-        return *result;
+        return std::move(*result);
       fail(id, "missing compile-time result");
     }
     if (n.kind == "binary") {
@@ -205,24 +279,39 @@ class Evaluator {
     }
     fail(id, "unsupported or unsafe #run expression");
   }
-  std::optional<Int> block(Frame &frame, Id id) {
+  std::optional<Value> block(Frame &frame, Id id) {
     for (Id child : nodes[id].children) {
       auto &n = nodes[child];
       auto &c = n.children;
       if (n.kind == "return" && !c.empty())
-        return expr(frame, c[0]);
+        return eval(frame, c[0]);
       if (n.kind == "binding" || n.kind == "mut" || n.kind == "constant")
-        frame.insert_or_assign(child, expr(frame, c.back()));
+        frame.insert_or_assign(child, eval(frame, c.back()));
       else if (n.kind == "assign") {
-        auto dest = a.declarations[c[0]];
-        if (nodes[c[0]].kind != "name" || !frame.contains(dest))
+        auto &lhs = nodes[c[0]];
+        bool indexed = lhs.kind == "index";
+        Id base = indexed ? lhs.children[0] : c[0];
+        auto dest = a.declarations[base];
+        if (nodes[base].kind != "name" || !frame.contains(dest))
           fail(child, "#run assignment requires a local");
+        auto &storage = frame.at(dest);
+        if (!indexed && n.value == "=") {
+          storage = eval(frame, c[1]);
+          continue;
+        }
+        Int *slot;
+        if (indexed) {
+          if (!std::holds_alternative<Array>(storage))
+            fail(child, "expected fixed compile-time array");
+          auto &items = std::get<Array>(storage);
+          slot = &items[index(frame, lhs.children[1], items.size())];
+        } else
+          slot = &std::get<Int>(storage);
         auto rhs = expr(frame, c[1]);
-        auto &slot = frame.at(dest);
-        slot = n.value == "="
-                   ? rhs
-                   : binary(child, n.value.substr(0, n.value.size() - 1), slot,
-                            rhs);
+        *slot = n.value == "="
+                    ? rhs
+                    : binary(child, n.value.substr(0, n.value.size() - 1),
+                             *slot, rhs);
       } else if (n.kind == "if") {
         auto branch = expr(frame, c[0]).isZero() ? 2u : 1u;
         if (branch < c.size())
@@ -257,9 +346,16 @@ public:
         Frame frame;
         steps = 0;
         Id init = nodes[id].children.back();
-        a.computed[init] = expr(frame, init).getZExtValue();
+        if (!a.tables.contains(init) && !a.computed.contains(init))
+          remember(init, eval(frame, init));
       }
-      if (nodes[id].kind == "unary" && nodes[id].value == "#run") {
+      if (nodes[id].kind == "repeat" && a.types[id] == "[]<fixed>") {
+        Frame frame;
+        steps = 0;
+        remember(id, eval(frame, id));
+      }
+      if (nodes[id].kind == "unary" && nodes[id].value == "#run" &&
+          !a.computed.contains(id) && !a.tables.contains(id)) {
         steps = 0;
         (void)compute(id);
       }

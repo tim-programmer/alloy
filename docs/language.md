@@ -171,7 +171,7 @@ unary       = ("#run" | "~" | "-" | "!" | "*" | "&" ["mut"] | "#unsafe") unary
 primary     = name | integer | float | string | "true" | "false" | "null"
             | name "." "{" [expr {"," expr} [","]] "}"
             | [layout] "[" [expr {"," expr} [","]] "]"
-            | "(" expr ")" ;
+            | "[" expr ";" expr "]" | "(" expr ")" ;
 postfix     = "[" ["mut"] [expr] ".." [expr] "]"
             | "(" [expr {"," expr}] ")" | "[" expr "]" | "." name ;
 ```
@@ -274,10 +274,19 @@ Parenthesize a whole expression to include binary operations. The evaluator
 supports numeric and boolean expressions, local bindings, assignments,
 branches, loops and calls to ordinary value-returning functions. It rejects
 unsafe operations, foreign calls and reads of runtime bindings. Evaluation
-is limited to 100,000 expression visits and 256 nested expressions per
+is limited to 100,000 steps and 256 nested expressions per
 directive. Results are substituted in LLVM IR. See
 [comptime.alloy](../examples/comptime.alloy). Array lengths still require
 literal sizes or literal constants during type resolution.
+
+Use `[value; count]` to repeat a scalar constant up to 65,536 times.
+For example, `mut data: [16]u32 = [0; 16];` creates a writable local array.
+Compile-time functions can build, index, update and return one-dimensional
+fixed arrays of numbers, booleans or enum values. Out-of-bounds accesses
+fail compilation. Evaluating an expression costs one step and copying or
+repeating an array costs an additional step per element. Reading an indexed
+element of a stored table avoids copying the array. See
+[tables.alloy](../examples/tables.alloy) for a generated lookup table.
 
 ## Strings and slices
 

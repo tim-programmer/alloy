@@ -248,6 +248,7 @@ class Backend {
   Constant *initializer(Id id) {
     auto &n = nodes[id];
     if (n.kind == "literal" || a.computed.contains(id) ||
+        a.tables.contains(id) ||
         (n.kind == "unary" && n.value == "-" &&
          nodes[n.children[0]].kind == "literal"))
       return cast<Constant>(expr(id));
@@ -443,15 +444,22 @@ class Backend {
     for (size_t i = deferred.size(); i > first; --i)
       invoke(deferred[i - 1]);
   }
+  Constant *scalar(Type *t, uint64_t bits) {
+    if (t->isFloatingPointTy())
+      return ConstantFP::get(
+          context,
+          APFloat(t->getFltSemantics(), APInt(t->getScalarSizeInBits(), bits)));
+    return ConstantInt::get(t, bits);
+  }
   Value *expr(Id id) {
-    if (a.computed.contains(id)) {
-      auto t = type(id);
-      auto bits = a.computed.at(id);
-      if (t->isFloatingPointTy())
-        return ConstantFP::get(context,
-                               APFloat(t->getFltSemantics(),
-                                       APInt(t->getScalarSizeInBits(), bits)));
-      return ConstantInt::get(t, bits);
+    if (a.computed.contains(id))
+      return scalar(type(id), a.computed.at(id));
+    if (a.tables.contains(id)) {
+      auto t = cast<ArrayType>(type(id));
+      SmallVector<Constant *> elements;
+      for (auto value : a.tables.at(id))
+        elements.push_back(scalar(t->getElementType(), value));
+      return ConstantArray::get(t, elements);
     }
     auto &n = nodes[id];
     auto &c = n.children;
@@ -782,7 +790,8 @@ public:
       else {
         for (Id id : nodes[tree.root].children) {
           auto &n = nodes[id];
-          if ((n.kind == "binding" || n.kind == "mut") &&
+          if ((n.kind == "binding" || n.kind == "mut" ||
+               n.kind == "constant") &&
               a.types[id] == "[]<fixed>") {
             globalArray(id);
             continue;

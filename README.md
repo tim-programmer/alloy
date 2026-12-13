@@ -1,7 +1,7 @@
 # Alloy
 
 Alloy is an experimental C-like language for embedded systems. The C++23 front end
-checks a single source file. The LLVM backend runs embedded tests and builds
+checks an entry file and its imports. The LLVM backend runs embedded tests and builds
 host executables and freestanding objects. See the [language draft](docs/language.md)
 and [sample program](examples/demo.alloy).
 
@@ -58,6 +58,19 @@ checked arithmetic, a source diagnostic. Later tests still run. A failed
 suite exits with status 1. A file without tests reports zero tests and
 succeeds. Tests execute native code on your host, including any foreign
 calls. Run tests only from sources you trust.
+
+## Generate a lookup table
+
+[The squares example](examples/tables.alloy) fills a fixed array in a loop
+at compile time with `SQUARES :: #run make_squares();`. The compiler emits
+the result as read-only data. The example checks one entry during compilation
+and tests a dynamic lookup on the host.
+
+```sh
+build/alloyc test examples/tables.alloy
+build/alloyc object --target=thumbv8m.main-none-eabi examples/tables.alloy build/tables.o
+llvm-objdump -s -j .rodata build/tables.o
+```
 
 ## Choose the layout of a fixed array
 

@@ -16,6 +16,37 @@ class Backend(unittest.TestCase):
         self.assertEqual(result.returncode, status, result)
         return result
 
+    def test_tables(self):
+        source = example.with_name("tables.alloy").read_text()
+        self.assertIn("PASS table", self.invoke(source).stdout)
+        self.assertIn("PASS constants", self.invoke("""
+F :: #run [1.5f, 2.5f];
+B :: [true; 3];
+#assert(B.len == 3);
+#assert(F[1] == 2.5f);
+adjust :: () -> [3]int {
+    mut a := [1; 3];
+    a[2] += a[0];
+    return a;
+}
+A :: #run adjust();
+#test constants :: () { #assert(B[0] && F[0] == 1.5f && A[2] == 2); }
+""").stdout)
+        for source, reason in [
+            ("f :: () { x := 1; a := [x; 2]; }", "scalar constant"),
+            ("a :: [0; 65537];", "array count"),
+            ("f :: () -> int { a := [0; 3]; i := 3; return a[i]; }",
+             "array index out of bounds"),
+            ("f :: () -> int { mut a := [0; 3]; i := -1; a[i] = 2; return a[0]; }",
+             "array index out of bounds"),
+            ("f :: () -> int { a := [0; 60000]; b := [0; 60000]; return 0; }",
+             "evaluation limit")
+        ]:
+            if "-> int" in source:
+                source += " X :: #run f();"
+            with self.subTest(source=source):
+                self.assertIn(reason, self.invoke(source, "check", status=1).stderr)
+
     def test_inline(self):
         result = self.invoke(example.read_text())
         self.assertEqual(result.stdout, "PASS square_negative\nPASS sum_squares\n2 passed, 0 failed\n")

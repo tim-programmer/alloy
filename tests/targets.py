@@ -35,6 +35,18 @@ class Targets(unittest.TestCase):
                 self.assertIn("overflow", self.compile(
                     "check", target, "x: usize : #run (4294967295 + 1);", status=1).stderr)
 
+    def test_table_object(self):
+        source = (Path(__file__).resolve().parents[1] / "examples/tables.alloy").read_text()
+        target = "thumbv8m.main-none-eabi"
+        ir = self.compile("ir", target, source).stdout
+        self.assertIn("@alloy.data.SQUARES = internal constant [16 x i32]", ir)
+        self.assertNotRegex(ir, r"call .*@make_squares")
+        with tempfile.TemporaryDirectory() as tmp:
+            obj = Path(tmp) / "tables.o"
+            self.compile("object", target, source, obj)
+            self.assertIn(b"".join((i*i).to_bytes(4, "little") for i in range(16)),
+                          obj.read_bytes())
+
     def test_ram_image(self):
         board = Path(__file__).resolve().parents[1] / "examples/frdm-mcxn947"
         with tempfile.TemporaryDirectory() as tmp:

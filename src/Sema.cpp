@@ -558,6 +558,19 @@ class Checker {
       }
       return {intern(n.value)};
     }
+    if (n.kind == "repeat") {
+      auto elem =
+          expr(n.children[0],
+               shapes[hint].name == "[]<fixed>" ? shapes[hint].element : 0);
+      auto t = shapes[elem.type].name;
+      if (!n.value.empty() || !elem.constant ||
+          !(numeric(t) || t == "bool" || variants.contains(t)))
+        return error(id, "array repetition needs a scalar constant");
+      auto count = length(n.children[1]);
+      if (!count || *count > 65536)
+        return error(id, "expected a literal array count up to 65536");
+      return {intern("[]<fixed>", elem.type, *count), false, false, true};
+    }
     if (n.kind == "elements") {
       Type element =
           shapes[hint].name == "[]<fixed>" ? shapes[hint].element : 0;
