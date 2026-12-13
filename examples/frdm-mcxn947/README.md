@@ -130,6 +130,21 @@ the SDK clock and reset drivers, and the FRDM-MCXN947 board definitions
 and hello_world pin mux. On the FRDM-MCXN947 the RAM demo reached SysTick, toggled GPIO0 bit 10
 and sent the startup and heartbeat messages over UART.
 
+### Add interrupt handlers
+
+The blink RAM and flash images have a slot for SysTick and every external
+interrupt of the MCXN947, vectors 15 to 171. Declare a handler with the table
+index, which is 16 plus the IRQ number from the device header.
+
+```c
+#interrupt(17) EDMA_0_CH0_IRQHandler :: () { atomic_store(done, 1); }
+```
+
+Other slots go to `Default_Handler`, which loops forever. Linking fails for
+a vector beyond the table or defined twice. Enable the line in the NVIC and
+clear its peripheral flag in the handler yourself. Images using `startup.S`
+and `ram.ld` reject interrupt handlers.
+
 ### Load into RAM with LinkServer
 
 Use a board available for exclusive debugging. These commands reset the

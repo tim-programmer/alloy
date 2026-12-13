@@ -43,7 +43,7 @@ class Embedded(unittest.TestCase):
             self.assertEqual(vectors[0], 0x30008000)
             self.assertEqual(vectors[1], symbols["Reset_Handler"] | 1)
             self.assertEqual(vectors[15], symbols["SysTick_Handler"] | 1)
-            self.assertEqual(symbols["alloy.vector.15"], 0x3000003C)
+            self.assertEqual(symbols["alloy.handler.15"], symbols["SysTick_Handler"])
             for slot in [*range(2, 15), *range(16, 172)]:
                 self.assertEqual(vectors[slot], symbols["Default_Handler"] | 1)
             self.assertLessEqual(len(image), symbols["__bss_start"] - 0x30000000)
@@ -51,6 +51,42 @@ class Embedded(unittest.TestCase):
             self.assertLess(symbols["alloy_status"], symbols["__bss_end"])
             self.assertLessEqual(symbols["__bss_end"], 0x30007000)
             self.assertIn(b"Alloy ready", image)
+
+    def test_interrupt_slots(self):
+        board = root / "examples/frdm-mcxn947"
+        flags = ["--target=" + m33]
+        arm = ["clang", *flags, "-mcpu=cortex-m33", "-mfloat-abi=soft", "-c"]
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            def link(source, start, script, error=None):
+                (tmp / "app.alloy").write_text("firmware :: (status: &mut u32) {}\n" + source)
+                subprocess.run([compiler, "object", *flags, tmp / "app.alloy", tmp / "app.o"],
+                               check=True, timeout=15)
+                subprocess.run([*arm, board / start, "-o", tmp / "start.o"], check=True, timeout=15)
+                result = subprocess.run(["ld.lld", "-T", board / script, "--gc-sections",
+                                         "--no-undefined", tmp / "start.o", tmp / "app.o",
+                                         "-o", tmp / "app.elf"], capture_output=True, text=True, timeout=15)
+                self.assertEqual(result.returncode != 0, error is not None, result.stderr)
+                if error:
+                    self.assertIn(error, result.stderr)
+                    return
+                subprocess.run(["llvm-objcopy", "-O", "binary", tmp / "app.elf", tmp / "app.bin"], check=True)
+                names = {n: int(v, 16) for v, _, n in map(str.split, subprocess.check_output(
+                    ["llvm-nm", tmp / "app.elf"], text=True).splitlines())}
+                image = (tmp / "app.bin").read_bytes()
+                return names, [int.from_bytes(image[n:n+4], "little") for n in range(0, 172*4, 4)]
+            slots = [15, 16, 17, 99, 100, 171]
+            source = "#shared hits: u32 = 0;\n" + "\n".join(
+                f"#interrupt({n}) irq_{n} :: () {{ atomic_add(hits, {n}); }}" for n in slots)
+            for start, script in [("blink_start.S", "blink.ld"), ("flash_start.S", "flash.ld")]:
+                with self.subTest(script=script):
+                    names, vectors = link(source, start, script)
+                    for n in range(15, 172):
+                        want = f"irq_{n}" if n in slots else "Default_Handler"
+                        self.assertEqual(vectors[n], names[want] | 1, n)
+                    for n in (172, 180, 200, 255):
+                        link(f"#interrupt({n}) high :: () {{}}", start, script, "beyond MCXN947 table")
+            link("#interrupt(16) low :: () {}", "startup.S", "ram.ld", "does not support interrupts")
 
     def test_standard_library(self):
         self.example("standard.alloy")

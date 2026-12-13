@@ -17,11 +17,20 @@
 .word Default_Handler
 .endr
 #endif
-// The linker inserts the compiler-generated SysTick vector here.
-.section .external_vectors,"a",%progbits
-.rept 156
-.word Default_Handler
+// SysTick and the 156 external lines. Each #interrupt(n) defines a strong
+// alloy.handler.n, and the remaining slots use Default_Handler.
+.altmacro
+.macro handler_slot n
+.weak alloy.handler.\n
+.thumb_set alloy.handler.\n, Default_Handler
+.word alloy.handler.\n
+.endm
+.set slot, 15
+.rept 157
+handler_slot %slot
+.set slot, slot + 1
 .endr
+.noaltmacro
 
 .section .text.Reset_Handler,"ax",%progbits
 .global Reset_Handler

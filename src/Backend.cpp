@@ -769,6 +769,8 @@ class Backend {
                                     GlobalValue::ExternalLinkage, handler,
                                     "alloy.vector." + slot);
     entry->setSection(".alloy.vector." + slot);
+    // Startup code can refer to this name weakly to fill in a default handler.
+    GlobalAlias::create("alloy.handler." + slot, handler);
     entry->setAlignment(Align(4));
   }
   std::map<uint64_t, GlobalVariable *> mocks;

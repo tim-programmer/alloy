@@ -5,14 +5,13 @@ SECTIONS {
     .vectors : {
         __vectors = .;
         KEEP(*(.vectors))
-        __systick = .;
-        KEEP(*(.alloy.vector.15))
-        KEEP(*(.external_vectors))
     } > SRAM
-    ASSERT(__systick == __vectors + 60, "incorrect SysTick slot")
-    ASSERT(SIZEOF(.vectors) == 172 * 4, "missing or duplicate vector")
-    .unexpected : { KEEP(*(.alloy.vector.*)) } > SRAM
-    ASSERT(SIZEOF(.unexpected) == 0, "unmapped interrupt vector")
+    ASSERT(SIZEOF(.vectors) == 172 * 4, "incorrect vector table size")
+    /* The chip ends at vector 171. The table covers everything below that. */
+    .unexpected : {
+        KEEP(*(.alloy.vector.17[2-9] .alloy.vector.1[89]? .alloy.vector.2??))
+    } > SRAM
+    ASSERT(SIZEOF(.unexpected) == 0, "interrupt vector beyond MCXN947 table")
     .text : { *(.text*) *(.rodata*) } > SRAM
     .ARM.exidx : { *(.ARM.exidx*) } > SRAM
     .data : { *(.data*) } > SRAM

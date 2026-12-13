@@ -488,7 +488,9 @@ reject register operations. See [registers.alloy](../examples/registers.alloy).
 `#interrupt(15) SysTick_Handler :: () { record_tick(); }` exports a handler
 and a pointer in `.alloy.vector.15`. Use the vector table index (15 for
 SysTick, 16 + external IRQ number for external lines, up to 255).
-The board linker must retain and place the section in that slot. Select
+The board linker must retain and place the section in that slot. Startup
+code can instead put the handler's other name, `alloy.handler.15`, in its
+own table, with a weak default for slots without a handler. Select
 only vectors implemented by the chip. Handlers use the standard Cortex-M
 exception stack frame and require an eight-byte aligned stack. They must
 take no arguments, return void, and cannot be called from Alloy. Extract

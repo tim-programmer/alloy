@@ -4,6 +4,9 @@ MEMORY { SRAM (rwx) : ORIGIN = 0x30000000, LENGTH = 32K }
 __stack_top = ORIGIN(SRAM) + LENGTH(SRAM);
 SECTIONS {
     .vectors : { KEEP(*(.vectors)) } > SRAM
+    /* This startup file has no interrupt slots. Use blink_start.S for those. */
+    .unexpected : { KEEP(*(.alloy.vector.*)) } > SRAM
+    ASSERT(SIZEOF(.unexpected) == 0, "startup.S does not support interrupts")
     .text : { *(.text*) *(.rodata*) } > SRAM
     .ARM.exidx : { *(.ARM.exidx*) } > SRAM
     .data : { *(.data*) } > SRAM
