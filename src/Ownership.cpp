@@ -21,13 +21,18 @@ class Ownership {
   }
   bool affine(Id id) const {
     Text t = a.types[id];
-    return a.records.contains(t) || t == "[]<fixed>" || t == "&mut" ||
-           t == "[]mut";
+    return a.records.contains(t) || a.sums.contains(t) || t == "[]<fixed>" ||
+           t == "&mut" || t == "[]mut";
   }
   enum Use { Read, Consume, Replace };
   void use(State &s, Id id, Use mode = Consume) {
     auto &n = nodes[id];
     auto &c = n.children;
+    if (a.cases.contains(id)) {
+      if (a.cases.at(id).payload)
+        use(s, c.back());
+      return;
+    }
     if (n.kind == "query")
       return;
     if (n.kind == "name") {
@@ -75,7 +80,19 @@ class Ownership {
         break;
       auto &n = nodes[child];
       auto &c = n.children;
-      if (n.kind == "if") {
+      if (n.kind == "match") {
+        use(s, c[0]);
+        State merged{{}, true};
+        for (size_t i = 1; i < c.size(); ++i) {
+          auto branch = s;
+          auto &arm = nodes[c[i]].children;
+          if (arm.size() == 2)
+            branch.moved.erase(arm.front());
+          block(branch, arm.back());
+          merged = join(merged, branch);
+        }
+        s = std::move(merged);
+      } else if (n.kind == "if") {
         use(s, c[0]);
         auto other = s;
         block(s, c[1]);

@@ -57,6 +57,29 @@ class Backend {
     }
     if (n == "[]<fixed>")
       return ArrayType::get(lowerType(id, shape.element), shape.length);
+    if (a.sums.contains(n)) {
+      if (records.contains(n))
+        return records.at(n);
+      // The zero-length field aligns the shared byte storage for every case.
+      auto &layout = module.getDataLayout();
+      Type *aligned = b.getInt8Ty();
+      uint64_t size = 0;
+      for (auto &[name, v] : a.sums.at(n)) {
+        if (!v.payload)
+          continue;
+        auto t = lowerType(id, v.payload);
+        size = std::max<uint64_t>(size, layout.getTypeAllocSize(t));
+        if (layout.getABITypeAlign(t) > layout.getABITypeAlign(aligned))
+          aligned = t;
+      }
+      auto record =
+          StructType::create(context,
+                             {b.getInt8Ty(), ArrayType::get(aligned, 0),
+                              ArrayType::get(b.getInt8Ty(), size)},
+                             StringRef(n));
+      records[n] = record;
+      return record;
+    }
     if (a.records.contains(n)) {
       if (records.contains(n))
         return records.at(n);
@@ -451,7 +474,29 @@ class Backend {
           APFloat(t->getFltSemantics(), APInt(t->getScalarSizeInBits(), bits)));
     return ConstantInt::get(t, bits);
   }
+  AllocaInst *scratch(Type *t) {
+    IRBuilder<> alloc(&fn->getEntryBlock(), fn->getEntryBlock().begin());
+    return alloc.CreateAlloca(t);
+  }
+  Value *pack(Type *t, uint64_t tag, Value *payload) {
+    auto slot = scratch(t);
+    b.CreateStore(Constant::getNullValue(t), slot);
+    b.CreateStore(b.getInt8(tag), b.CreateStructGEP(t, slot, 0));
+    if (payload)
+      b.CreateStore(payload, b.CreateStructGEP(t, slot, 2));
+    return b.CreateLoad(t, slot);
+  }
+  Value *unpack(Value *sum, Type *payload) {
+    auto slot = scratch(sum->getType());
+    b.CreateStore(sum, slot);
+    return b.CreateLoad(payload, b.CreateStructGEP(sum->getType(), slot, 2));
+  }
   Value *expr(Id id) {
+    if (auto it = a.cases.find(id); it != a.cases.end()) {
+      auto v = it->second;
+      return pack(type(id), v.tag,
+                  v.payload ? expr(nodes[id].children.back()) : nullptr);
+    }
     if (a.computed.contains(id))
       return scalar(type(id), a.computed.at(id));
     if (a.tables.contains(id)) {
@@ -617,6 +662,31 @@ class Backend {
       b.SetInsertPoint(bad);
       testFailure(id, "assertion failed");
       b.SetInsertPoint(good);
+    } else if (n.kind == "match") {
+      auto value = expr(c[0]);
+      auto tag = a.sums.contains(a.types[c[0]]) ? b.CreateExtractValue(value, 0)
+                                                : value;
+      auto end = label("match.end"), invalid = label("match.invalid");
+      auto dispatch = b.CreateSwitch(tag, invalid, c.size() - 1);
+      b.SetInsertPoint(invalid);
+      b.CreateIntrinsic(Intrinsic::trap, {});
+      b.CreateUnreachable();
+      for (size_t i = 1; i < c.size(); ++i) {
+        auto v = a.cases.at(c[i]);
+        auto &arm = nodes[c[i]];
+        auto target = label(StringRef(arm.value));
+        dispatch->addCase(
+            ConstantInt::get(cast<IntegerType>(tag->getType()), v.tag), target);
+        b.SetInsertPoint(target);
+        if (v.payload) {
+          auto p = arm.children.front();
+          bind(p, unpack(value, type(p)));
+        }
+        block(arm.children.back());
+        if (!b.GetInsertBlock()->hasTerminator())
+          b.CreateBr(end);
+      }
+      b.SetInsertPoint(end);
     } else if (n.kind == "if" || n.kind == "while") {
       bool loop = n.kind == "while";
       auto cond = label("cond"), yes = label("then"), end = label("end");

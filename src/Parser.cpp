@@ -148,6 +148,14 @@ class Parser {
                   : array ? "elements"
                           : "construct",
                   array ? layout : t.text, std::move(parts));
+    } else if (eat(".")) {
+      auto tag = name();
+      std::vector<Id> args;
+      if (eat("(")) {
+        args.push_back(expression());
+        expect(")");
+      }
+      left = node(start, "case", tag, std::move(args));
     } else if (eat("(")) {
       left = expression();
       expect(")");
@@ -324,6 +332,22 @@ class Parser {
     bool mut = eat("mut");
     Text label = name();
     if (!mut && eat("::")) {
+      if (eat("union")) {
+        expect("{");
+        std::vector<Id> variants;
+        do {
+          auto p = pos;
+          auto tag = name();
+          std::vector<Id> args;
+          if (eat("(")) {
+            args.push_back(type());
+            expect(")");
+          }
+          variants.push_back(node(p, "variant", tag, std::move(args)));
+        } while (eat(",") && at() != "}");
+        expect("}");
+        return node(start, "union", label, std::move(variants));
+      }
       if (eat("enum")) {
         size_t p = pos;
         Text storage = at() == "{" ? Text{"u32"} : name();
@@ -409,6 +433,38 @@ class Parser {
     if (at() == "#unsafe" && at(1) == "{") {
       ++pos;
       return node(start, "unsafe", {}, {block()});
+    }
+    if (eat("match")) {
+      expect("(");
+      std::vector<Id> arms{expression()};
+      expect(")");
+      expect("{");
+      while (at() != "}") {
+        auto p = pos;
+        expect(".");
+        auto tag = name();
+        std::vector<Id> parts;
+        if (eat("(")) {
+          auto v = pos;
+          auto binding = name();
+          parts.push_back(node(v, "pattern", binding));
+          expect(")");
+        }
+        expect("=>");
+        if (at() == "{")
+          parts.push_back(block());
+        else {
+          auto v = pos;
+          auto value = expression();
+          auto stmt = node(v, "expr", {}, {value});
+          parts.push_back(node(v, "block", {}, {stmt}));
+        }
+        arms.push_back(node(p, "arm", tag, std::move(parts)));
+        if (!eat(",") && at() != "}")
+          fail("expected ',' between match arms");
+      }
+      expect("}");
+      return node(start, "match", {}, std::move(arms));
     }
     if (eat("if") || eat("while")) {
       Text keyword = tokens[start].text;

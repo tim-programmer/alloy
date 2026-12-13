@@ -175,7 +175,8 @@ class Checker {
         name = "u32";
       if (name == "void" && !allowVoid)
         return error(id, "void is not a value type").type;
-      if (!builtin(name) && !records.contains(name) && !variants.contains(name))
+      if (!builtin(name) && !records.contains(name) &&
+          !variants.contains(name) && !analysis.sums.contains(name))
         return error(id, "unknown type '" + std::string(name) + "'").type;
       return intern(name);
     }
@@ -206,13 +207,29 @@ class Checker {
     std::map<Text, size_t> pending;
     std::map<Text, std::vector<Text>> dependents;
     std::vector<Text> ready;
+    std::map<Text, std::vector<Type>> layouts;
     for (auto &[name, fields] : records) {
+      auto &items = layouts[name];
+      for (auto &[key, field] : fields)
+        items.push_back(values[field].type);
+    }
+    for (auto &[name, cases] : analysis.sums) {
+      auto &items = layouts[name];
+      for (auto &[key, v] : cases)
+        if (v.payload)
+          items.push_back(v.payload);
+    }
+    std::set<Text> borrowed;
+    for (auto &[name, fields] : layouts) {
       auto &count = pending[name];
-      for (auto &[key, field] : fields) {
-        auto shape = shapes[values[field].type];
+      for (auto field : fields) {
+        auto shape = shapes[field];
         while (shape.name == "[]<fixed>")
           shape = shapes[shape.element];
-        if (records.contains(shape.name)) {
+        if (reference(shape.name) || shape.name == "[]" ||
+            shape.name == "[]mut")
+          borrowed.insert(name);
+        if (layouts.contains(shape.name)) {
           ++count;
           dependents[shape.name].push_back(name);
         }
@@ -223,9 +240,14 @@ class Checker {
     while (!ready.empty()) {
       auto name = ready.back();
       ready.pop_back();
-      for (Text dependent : dependents[name])
+      if (borrowed.contains(name) && analysis.sums.contains(name))
+        diag.error(name, "union payload cannot contain a borrow");
+      for (Text dependent : dependents[name]) {
+        if (borrowed.contains(name))
+          borrowed.insert(dependent);
         if (!--pending[dependent])
           ready.push_back(dependent);
+      }
     }
     for (auto &[name, count] : pending)
       if (count)
@@ -492,11 +514,46 @@ class Checker {
     analysis.types[id] = shapes[v.type].name;
     return v;
   }
+  Value constructor(Id id, Type hint, Text tag, Id arg) {
+    auto t = shapes[hint].name;
+    if (variants.contains(t) && variants.at(t).contains(tag) && !arg) {
+      analysis.computed[id] = variants.at(t).at(tag);
+      return {hint, false, false, true};
+    }
+    if (!analysis.sums.contains(t))
+      return error(id, "variant requires a union or enum context");
+    auto &cases = analysis.sums.at(t);
+    if (!cases.contains(tag))
+      return error(id, "unknown union variant");
+    auto variant = cases.at(tag);
+    if (bool(arg) != bool(variant.payload))
+      return error(id, "wrong union payload count");
+    if (arg)
+      match(arg, variant.payload, expr(arg, variant.payload).type);
+    analysis.cases[id] = variant;
+    return {hint};
+  }
   Value expression(Id id, Type hint) {
     if (depth >= 256)
       return error(id, "expression nesting limit exceeded");
     llvm::SaveAndRestore guard(depth, depth + 1);
     auto &n = nodes[id];
+    if (n.kind == "case")
+      return constructor(id, hint, n.value,
+                         n.children.empty() ? 0 : n.children.back());
+    if (n.kind == "call" || n.kind == "member") {
+      auto &member = n.kind == "member" ? n : nodes[n.children[0]];
+      if (member.kind == "member") {
+        auto &base = nodes[member.children[0]];
+        if (base.kind == "name" && analysis.sums.contains(base.value) &&
+            lookup(base.value) && nodes[*lookup(base.value)].kind == "union") {
+          if (n.kind == "call" && n.children.size() != 2)
+            return error(id, "wrong union payload count");
+          return constructor(id, intern(base.value), member.value,
+                             n.kind == "call" ? n.children.back() : 0);
+        }
+      }
+    }
     if (n.kind == "literal")
       return literal(id, hint);
     if (n.kind == "name") {
@@ -504,7 +561,7 @@ class Checker {
       if (!decl)
         return error(id, "unknown name '" + std::string(n.value) + "'");
       if (functions.contains(*decl) || nodes[*decl].kind == "struct" ||
-          nodes[*decl].kind == "enum")
+          nodes[*decl].kind == "enum" || nodes[*decl].kind == "union")
         return error(id, "expected a value");
       if (nodes[*decl].kind == "mut" && scopes.front().contains(n.value) &&
           scopes.front().at(n.value) == *decl && !unsafe)
@@ -616,6 +673,44 @@ class Checker {
   bool statement(Id id) {
     auto &n = nodes[id];
     auto &c = n.children;
+    if (n.kind == "match") {
+      auto t = shapes[expr(c[0]).type].name;
+      std::map<Text, Variant> remaining;
+      if (analysis.sums.contains(t))
+        remaining = analysis.sums.at(t);
+      else if (variants.contains(t)) {
+        for (auto &[name, tag] : variants.at(t))
+          remaining[name] = {tag};
+      } else {
+        error(id, "match requires an enum or tagged union");
+        return false;
+      }
+      bool returns = true;
+      for (size_t i = 1; i < c.size(); ++i) {
+        auto &arm = nodes[c[i]];
+        auto variant = remaining.extract(arm.value);
+        if (variant.empty()) {
+          error(c[i], "duplicate or unknown match arm");
+          continue;
+        }
+        auto v = variant.mapped();
+        analysis.cases[c[i]] = v;
+        scopes.emplace_back();
+        if (bool(v.payload) != (arm.children.size() == 2))
+          error(c[i], "wrong match payload count");
+        else if (v.payload) {
+          auto p = arm.children.front();
+          declare(scopes.back(), p);
+          values[p] = {v.payload, true};
+        }
+        returns = block(arm.children.back(), false) && returns;
+        scopes.pop_back();
+      }
+      if (!remaining.empty())
+        error(id, "non-exhaustive match, missing ." +
+                      std::string(remaining.begin()->first));
+      return returns;
+    }
     if (n.kind == "assert") {
       if (!inTest)
         error(id, "#assert is currently only supported inside #test functions");
@@ -664,7 +759,8 @@ class Checker {
         error(id, "compound assignment requires numeric operands");
     } else if (n.kind == "expr")
       expr(c[0]);
-    else if (n.kind == "function" || n.kind == "struct" || n.kind == "enum")
+    else if (n.kind == "function" || n.kind == "struct" || n.kind == "enum" ||
+             n.kind == "union")
       error(id, "nested functions and types are unsupported");
     else
       binding(id);
@@ -689,7 +785,14 @@ public:
     auto &items = nodes[root].children;
     for (Id id : items) {
       auto &n = nodes[id];
-      if (n.kind == "enum")
+      if (n.kind == "union") {
+        if (builtin(n.value))
+          error(id, "cannot redefine primitive type");
+        declare(scopes.front(), id);
+        analysis.sums.try_emplace(n.value);
+        if (n.children.size() > 256)
+          error(id, "too many union variants");
+      } else if (n.kind == "enum")
         enumeration(id);
       else if (n.kind == "struct") {
         if (builtin(n.value))
@@ -705,7 +808,15 @@ public:
     }
     for (Id id : items) {
       auto &n = nodes[id];
-      if (n.kind == "struct") {
+      if (n.kind == "union") {
+        auto &cases = analysis.sums.at(n.value);
+        for (auto item : n.children) {
+          auto &v = nodes[item];
+          auto payload = v.children.empty() ? 0 : type(v.children.front());
+          if (!cases.emplace(v.value, Variant{cases.size(), payload}).second)
+            error(item, "duplicate union variant");
+        }
+      } else if (n.kind == "struct") {
         auto &fields = records.at(n.value);
         for (Id field : n.children) {
           declare(fields, field);

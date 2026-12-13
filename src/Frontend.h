@@ -62,7 +62,14 @@ struct Shape {
   auto operator<=>(const Shape &) const = default;
 };
 enum class Target { Host, CortexM33, CortexM4, RV32IM };
+struct Variant {
+  uint64_t tag;
+  Id payload = 0;
+};
 struct Analysis {
+  std::map<Text, std::map<Text, Variant>> sums;
+  // Constructor expressions and match arms use the same resolved tag.
+  std::map<Id, Variant> cases;
   Target target = Target::Host;
   unsigned pointerBits() const {
     return target == Target::Host ? sizeof(void *) * 8 : 32;

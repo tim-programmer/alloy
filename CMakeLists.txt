@@ -33,6 +33,8 @@ if(BUILD_TESTING)
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/layout.py $<TARGET_FILE:alloyc>)
   add_test(NAME imports COMMAND Python3::Interpreter
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/imports.py $<TARGET_FILE:alloyc>)
+  add_test(NAME variants COMMAND Python3::Interpreter
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/variants.py $<TARGET_FILE:alloyc>)
   add_test(NAME generics COMMAND Python3::Interpreter
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/generics.py $<TARGET_FILE:alloyc>)
 endif()

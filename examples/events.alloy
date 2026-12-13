@@ -1,0 +1,24 @@
+Fault :: enum u8 { Timeout = 3, Offline = 7 }
+Sample :: struct { channel: u8; reading: u32; }
+Event :: union { Idle, Data(Sample), Error(Fault) }
+
+read :: (event: Event) -> u32 {
+    match (event) {
+        .Idle => { return 0; },
+        .Data(sample) => { return sample.reading; },
+        .Error(fault) => {
+            match (fault) {
+                .Timeout => { return 1; },
+                .Offline => { return 2; },
+            }
+        },
+    }
+}
+
+#test events :: () {
+    sample := Sample.{2, 42};
+    #assert(read(Event.Data(sample)) == 42);
+    #assert(read(.Error(.Offline)) == 2);
+    #assert(read(.Error(Fault.Timeout)) == 1);
+    #assert(read(Event.Idle) == 0);
+}

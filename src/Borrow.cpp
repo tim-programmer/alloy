@@ -118,6 +118,11 @@ class BorrowChecker {
   std::optional<Loan> visit(Loans &loans, Id id, bool write = false) {
     auto &n = nodes[id];
     auto &c = n.children;
+    if (a.cases.contains(id)) {
+      if (a.cases.at(id).payload)
+        visit(loans, c.back());
+      return {};
+    }
     if (n.kind == "query")
       return {};
     if (n.kind == "literal" && ref(id))
@@ -125,8 +130,8 @@ class BorrowChecker {
     if (n.kind == "name") {
       auto decl = a.declarations[id];
       auto t = a.types[id];
-      bool moving = a.records.contains(t) || t == "[]<fixed>" || t == "&mut" ||
-                    t == "[]mut";
+      bool moving = a.records.contains(t) || a.sums.contains(t) ||
+                    t == "[]<fixed>" || t == "&mut" || t == "[]mut";
       conflict(loans, id, decl, write || moving);
       if (loans.contains(decl))
         return loans.at(decl);
@@ -218,7 +223,11 @@ class BorrowChecker {
     for (Id child : nodes[id].children) {
       auto &n = nodes[child];
       auto &c = n.children;
-      if (n.kind == "if" || n.kind == "while") {
+      if (n.kind == "match") {
+        visit(loans, c[0]);
+        for (size_t i = 1; i < c.size(); ++i)
+          block(loans, nodes[c[i]].children.back());
+      } else if (n.kind == "if" || n.kind == "while") {
         visit(loans, c[0]);
         block(loans, c[1]);
         if (c.size() == 3)

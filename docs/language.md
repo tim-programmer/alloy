@@ -121,7 +121,7 @@ safety or compatibility with a particular C library.
 - Case-sensitive ASCII identifiers start with a letter or underscore and
   continue with letters, underscores or decimal digits. A directive starts
   with an adjacent `#` and identifier.
-- Keywords are `mut return if else while true false null struct enum defer`. Type names
+- Keywords are `mut return if else while true false null struct enum union match defer`. Type names
   are ordinary identifiers.
 - Space, tab, CR, LF, line comments (`//`) and non-nesting block comments
   (`/* ... */`) separate tokens. Two-character operators take priority, so
@@ -148,7 +148,7 @@ generic     = "#generic" "(" formal {"," formal} ")" (structure | function) ;
 formal      = name ":" ("type" | "usize") ;
 insertion   = "#insert" name "(" argument {"," argument} ")" "as" name ";" ;
 argument    = type | integer ;
-declaration = binding | constant | function | structure ;
+declaration = binding | constant | function | structure | union ;
 binding     = ["mut"] name (":=" | ":" type "=") expr ";" ;
 constant    = name ("::" | ":" type ":") expr ";" ;
 function    = signature block ;
@@ -156,11 +156,15 @@ signature   = name "::" "(" [param {"," param}] ")" ["->" type ["from" "(" name 
 param       = ["mut"] name ":" type ;
 foreign     = "#foreign" '"C"' "{" {signature ";"} "}" ;
 structure   = name "::" "struct" "{" {name ":" type ";"} "}" ;
+union       = name "::" "union" "{" variant {"," variant} [","] "}" ;
+variant     = name ["(" type ")"] ;
+arm         = "." name ["(" name ")"] "=>" (block | expr) ;
 type        = name | ("&" | "*") ["mut"] type
             | "[" "]" ["mut"] type | [layout] "[" expr "]" type ;
 layout      = "#aos" | "#soa" ;
 block       = "{" {statement} "}" ;
 statement   = declaration | "defer" expr ";" | "return" [expr] ";" | "#unsafe" block
+            | "match" "(" expr ")" "{" arm {"," arm} [","] "}"
             | "#assert" "(" expr ")" ";"
             | "if" "(" expr ")" block ["else" block]
             | "while" "(" expr ")" block
@@ -169,6 +173,7 @@ expr        = unary {binary unary} ;
 unary       = ("#run" | "~" | "-" | "!" | "*" | "&" ["mut"] | "#unsafe") unary
             | primary {postfix} ;
 primary     = name | integer | float | string | "true" | "false" | "null"
+            | "." name ["(" expr ")"]
             | name "." "{" [expr {"," expr} [","]] "}"
             | [layout] "[" [expr {"," expr} [","]] "]"
             | "[" expr ";" expr "]" | "(" expr ")" ;
@@ -395,3 +400,28 @@ loop iteration has its own cleanup. A trap or failed assertion terminates
 execution without unwinding. Cleanup is explicit. Automatic destructors
 and compile-time deferred calls are not implemented.
 See [cleanup.alloy](../examples/cleanup.alloy).
+
+## Tagged unions and exhaustive matching
+
+```alloy
+Reading :: union { Pending, Ready(u32), Failed(u8) }
+value :: (reading: Reading) -> u32 {
+    match (reading) {
+        .Ready(n) => { return n; },
+        .Pending => { return 0; },
+        .Failed(code) => { return 0; },
+    }
+}
+```
+
+Use `Reading.Ready(42)` or `.Ready(42)` where the expected type is known.
+Each of up to 256 variants has zero or one payload. A union stores an
+eight-bit tag and a shared, suitably aligned region for the largest payload.
+This is an internal Alloy layout. Borrowed payloads and by-value cycles
+are rejected. Like structs, tagged unions move on consumption.
+
+A `match` statement evaluates its input once, consuming a union or copying
+an enum. Name each variant exactly once, with a local binding for each
+payload. Each arm contains a block or a single expression with discarded
+result. Execution continues after the match unless the selected arm returns.
+See [events.alloy](../examples/events.alloy) for nested matches.
