@@ -143,6 +143,7 @@ module      = { declaration | foreign | "#unsafe" function | "#test" function
             | "#interrupt" "(" integer ")" function
             | "#shared" name ":" "u32" "=" integer ";"
             | "#protected" name ":" type "=" expr ";"
+            | "#async" function | "#event" name ";" | "#executor" "(" integer ")" ";"
             | "#register" "(" ("ro" | "wo" | "rw") "," integer ")" name ":" type ";"
             | ("#import" | "#c_import") string ";" | "#assert" "(" expr ")" ";"
             | enumeration | trait | implementation | generic | insertion | "#run" generator_block
@@ -150,7 +151,7 @@ module      = { declaration | foreign | "#unsafe" function | "#test" function
 generator_block = "{" { generator_statement } "}" ;
 enumeration = name "::" "enum" [name] "{" member {"," member} [","] "}" ;
 member      = name ["=" integer] ;
-generic     = "#generic" "(" formal {"," formal} ")" (structure | function) ;
+generic     = "#generic" "(" formal {"," formal} ")" (structure | ["#async"] function) ;
 formal      = name ":" ("type" | "usize" | name {"+" name}) ;
 trait       = "#trait" name "{" {signature (";" | block) | "type" name ";"} "}" ;
 implementation = "#impl" name "for" name "{" {name "=" name ";" | "type" name "=" type ";"} "}" ;
@@ -180,8 +181,10 @@ statement   = declaration | "defer" expr ";" | "return" [expr] ";" | ("#unsafe" 
             | "while" "(" expr ")" block
             | expr [("=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=" | "<<<=" | ">>>=") expr] ";" ;
 expr        = unary {binary unary} ;
-unary       = ("#run" | "~" | "-" | "!" | "*" | "&" ["mut"] | "#unsafe") unary
+unary       = await | ("#run" | "~" | "-" | "!" | "*" | "&" ["mut"] | "#unsafe") unary
             | primary {postfix} ;
+await       = "await" (name "(" [expr {"," expr}] ")" | "until" "(" name "," expr ")"
+            | "yield" "(" ")") {postfix} ;
 primary     = name | integer | float | string | "true" | "false" | "null"
             | "widen" "(" type "," expr ")" | "dyn" "(" name "," expr ")"
             | "." name ["(" expr ")"]
@@ -692,6 +695,9 @@ Use `#protected` state and `critical { ... }` for data larger than a word, or
 for changes that belong together. See [critical sections](critical.md) for the
 checks, the exceptions covered and simulated interrupts in host tests.
 
+Handlers can wake `#async` tasks with `event_signal`. See
+[async functions and tasks](async.md).
+
 ## Embedded standard library
 
 Import individual source modules relative to the importing file, as in
@@ -705,6 +711,7 @@ storage and require no allocation.
 | [crc](../std/crc.alloy) | `crc32` over a byte slice |
 | [hal](../std/hal.alloy) | `OutputPin` and `SerialPort` traits for [portable drivers](hal.md), and `serial_write` |
 | [svd](../std/svd.alloy) | `svd_registers` [generates registers](svd.md) from a CMSIS-SVD file at compile time |
+| [timer](../std/timer.alloy) | `sleep` for [tasks](async.md), and `timer_advance` for a periodic interrupt |
 | [time](../std/time.alloy) | `ticks_since` for a wrapping u32 counter and `systick_reload` for an exact tick rate |
 
 Field operations, big-endian reads and reload calculations return

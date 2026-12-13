@@ -1288,7 +1288,7 @@ class Generator {
       for (auto child : n.children)
         record(child);
     } else if (n.kind != "generator" && n.kind != "static-assert" &&
-               n.kind != "insert") {
+               n.kind != "insert" && n.kind != "executor") {
       append(id, declarations, Decl{id});
       named.try_emplace(n.value, id);
     }

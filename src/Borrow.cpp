@@ -42,6 +42,7 @@ struct Loan {
 using Loans = std::map<Id, Loan>;
 
 class BorrowChecker {
+  const Tree &tree;
   const std::vector<Node> &nodes;
   const Analysis &a;
   Diagnostics &diag;
@@ -141,38 +142,12 @@ class BorrowChecker {
   // critical sections do not exclude each other, so a call must not reach
   // state that the caller is still borrowing.
   std::map<Id, Set> reaches;
-  void destructors(Id t, Set &out) const {
-    if (!a.needsDrop(t))
-      return;
-    auto &shape = a.shapes[t];
-    if (auto it = a.destructors.find(shape.name); it != a.destructors.end())
-      out.insert(it->second);
-    if (shape.element)
-      destructors(shape.element, out);
-    if (auto it = a.records.find(shape.name); it != a.records.end())
-      for (auto field : nodes[it->second].children)
-        destructors(a.typeIds[field], out);
-    if (auto it = a.sums.find(shape.name); it != a.sums.end())
-      for (auto &[name, v] : it->second)
-        if (v.payload)
-          destructors(v.payload, out);
-  }
-  void targets(Id id, Set &out) const {
-    if (auto it = a.dynamicCalls.find(id); it != a.dynamicCalls.end()) {
-      auto receiver = nodes[nodes[id].children[0]].children[0];
-      auto trait = a.shapes[a.typeIds[receiver]].trait;
-      for (auto &[key, methods] : a.vtables)
-        if (key.first == trait)
-          out.insert(methods[it->second]);
-    } else if (nodes[id].kind == "call" && !a.cases.contains(id))
-      out.insert(a.declarations[nodes[id].children.front()]);
-  }
   void reach(Id id, Set &state, Set &calls) const {
     if (nodes[id].kind == "name" &&
         nodes[a.declarations[id]].kind == "protected")
       state.insert(a.declarations[id]);
-    targets(id, calls);
-    destructors(a.typeIds[id], calls);
+    callTargets(tree, a, id, calls);
+    dropTargets(tree, a, a.typeIds[id], calls);
     for (auto child : nodes[id].children)
       reach(child, state, calls);
   }
@@ -209,7 +184,7 @@ class BorrowChecker {
             }
   }
   void owners(Id id, Set &out) const {
-    destructors(a.typeIds[id], out);
+    dropTargets(tree, a, a.typeIds[id], out);
     for (auto child : nodes[id].children)
       owners(child, out);
   }
@@ -272,7 +247,7 @@ class BorrowChecker {
     if (reaches.empty())
       return;
     Set calls;
-    targets(id, calls);
+    callTargets(tree, a, id, calls);
     exclude(loans, id, calls,
             "call can reach protected state that is still "
             "borrowed");
@@ -394,7 +369,7 @@ class BorrowChecker {
         }
       }
     }
-    if (n.kind == "call")
+    if (n.kind == "call" || n.kind == "task-op")
       checkCall(live, id);
     if (n.kind == "construct")
       return result;
@@ -503,7 +478,7 @@ class BorrowChecker {
 
 public:
   BorrowChecker(const Tree &tree, const Analysis &a, Diagnostics &diag)
-      : nodes(tree.nodes), a(a), diag(diag) {}
+      : tree(tree), nodes(tree.nodes), a(a), diag(diag) {}
   void run(Id root) {
     for (auto id : nodes[root].children)
       if (ref(id) && (nodes[id].kind == "binding" || nodes[id].kind == "mut") &&

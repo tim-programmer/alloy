@@ -109,6 +109,11 @@ class Checker {
   bool inTest = false;
   bool unsafe = false;
   bool critical = false;
+  bool inAsync = false;
+  // Set while checking the condition of await until.
+  bool waiting = false;
+  // The one call that may name an async function at this moment.
+  std::optional<Id> started;
   unsigned depth = 0;
 
   Type intern(Text name, Type element = 0, uint64_t length = 0,
@@ -368,6 +373,7 @@ class Checker {
     auto target = lookup(nodes[binding].value);
     if (!target || !functions.contains(*target) ||
         functions.at(*target).unsafe || analysis.interrupts.contains(*target) ||
+        nodes[*target].async ||
         std::ranges::binary_search(analysis.tests, *target)) {
       error(binding, "Drop requires a safe Alloy function");
       return;
@@ -396,7 +402,7 @@ class Checker {
       auto target = lookup(nodes[check].value);
       if (!target || !functions.contains(*target) ||
           functions.at(*target).unsafe ||
-          analysis.interrupts.contains(*target) ||
+          analysis.interrupts.contains(*target) || nodes[*target].async ||
           std::ranges::binary_search(analysis.tests, *target)) {
         error(check, "trait method requires a safe Alloy function");
         continue;
@@ -549,6 +555,101 @@ class Checker {
     return {intern("void")};
   }
   std::vector<Id> guarded;
+  Type optionOf(Id id, Type value) {
+    auto key = "Option(" + display(value) + ")";
+    auto [it, fresh] = analysis.applied.try_emplace(std::move(key), id);
+    if (fresh) {
+      auto &cases = analysis.sums[it->first];
+      cases["Some"] = {0, value};
+      cases["None"] = {1, 0};
+    }
+    return intern(it->first);
+  }
+  void asyncFunction(Id id) {
+    if (analysis.target == Target::RV32IM)
+      error(id, "async functions require atomic word operations");
+    if (nodes[id].value == "main")
+      error(id, "main cannot be async");
+    auto name = shapes[functions.at(id).result].name;
+    if (reference(name) || dynamicRef(name) || name == "[]" || name == "[]mut")
+      error(id, "async function cannot return a borrow");
+  }
+  Value await(Id id) {
+    auto &n = nodes[id];
+    if (!inAsync)
+      return error(id, "await requires an #async function");
+    if (critical)
+      error(id, "cannot suspend inside a critical section");
+    if (waiting)
+      error(id, "cannot suspend inside the condition of await until");
+    if (n.kind == "await-yield")
+      return {intern("void")};
+    if (n.kind == "await-until") {
+      auto event = lookup(n.value);
+      if (!event || !analysis.events.contains(*event))
+        return error(id, "await until requires an #event");
+      analysis.declarations[id] = *event;
+      auto boolean = intern("bool");
+      llvm::SaveAndRestore guard(waiting, true);
+      match(n.children[0], boolean, expr(n.children[0], boolean).type);
+      return {intern("void")};
+    }
+    auto call = n.children.front();
+    auto result = startCall(call);
+    auto target = analysis.declarations[nodes[call].children.front()];
+    if (target && !nodes[target].async)
+      return error(call, "await requires an async function");
+    return result;
+  }
+  Value startCall(Id call) {
+    llvm::SaveAndRestore guard(started, std::optional<Id>(call));
+    return expr(call);
+  }
+  Value taskOp(Id id) {
+    auto &n = nodes[id];
+    auto &c = n.children;
+    auto word = intern("u32"), boolean = intern("bool");
+    auto op = n.value;
+    if (c.size() != (op == "task_poll" || op == "task_ready" ? 0u : 1u))
+      return error(id, "wrong task argument count");
+    if (analysis.target == Target::RV32IM)
+      error(id, "tasks require atomic word operations");
+    if (op == "event_signal") {
+      auto event = lookup(nodes[c[0]].value);
+      if (nodes[c[0]].kind != "name" || !event ||
+          !analysis.events.contains(*event))
+        return error(c[0], "expected an #event");
+      analysis.declarations[c[0]] = *event;
+      return {intern("void")};
+    }
+    if (!analysis.capacity)
+      return error(id, "tasks need an #executor declaration");
+    if (op == "task_poll") {
+      if (critical)
+        error(id, "cannot run tasks inside a critical section");
+      return {boolean};
+    }
+    if (op == "task_ready")
+      return {boolean};
+    if (op != "task_spawn") {
+      match(c[0], word, expr(c[0], word).type);
+      return {boolean};
+    }
+    if (nodes[c[0]].kind != "call")
+      return error(c[0], "task_spawn requires a call of an async function");
+    auto result = startCall(c[0]);
+    auto target = analysis.declarations[nodes[c[0]].children.front()];
+    if (!target)
+      return {};
+    if (!nodes[target].async)
+      return error(c[0], "task_spawn requires a call of an async function");
+    if (shapes[result.type].name != "void")
+      error(c[0], "a spawned task cannot return a value");
+    spawns.push_back(c[0]);
+    analysis.spawned.insert(target);
+    return {optionOf(id, word)};
+  }
+  std::vector<Id> spawns;
   void deviceRegister(Id id) {
     auto &c = nodes[id].children;
     declare(scopes.front(), id);
@@ -659,6 +760,9 @@ class Checker {
       return error(args[0], "test functions cannot be called directly");
     if (analysis.interrupts.contains(*decl))
       return error(id, "cannot call an interrupt handler");
+    if (nodes[*decl].async && started != id)
+      return error(id, "async function must be awaited or passed to "
+                       "task_spawn");
     auto &sig = functions.at(*decl);
     if (sig.unsafe && !unsafe)
       error(args[0], "call requires #unsafe");
@@ -959,6 +1063,8 @@ class Checker {
         return error(id, "shared words require atomic access");
       if (nodes[*decl].kind == "register")
         return error(id, "use reg_load or reg_store for a register");
+      if (nodes[*decl].kind == "event")
+        return error(id, "use event_signal or await until for an event");
       if (nodes[*decl].kind == "protected" && !critical)
         error(id, "protected state requires a critical section");
       if (functions.contains(*decl) || nodes[*decl].kind == "struct" ||
@@ -976,6 +1082,10 @@ class Checker {
       return hardware(id);
     if (n.kind == "interrupt-op")
       return interruptOp(id);
+    if (n.kind == "task-op")
+      return taskOp(id);
+    if (n.kind.starts_with("await"))
+      return await(id);
     if (n.kind == "volatile") {
       if (!unsafe)
         error(id, "volatile access requires #unsafe");
@@ -1367,9 +1477,24 @@ public:
         sharedWord(id);
       else if (n.kind == "register")
         deviceRegister(id);
-      else if (n.kind == "function")
+      else if (n.kind == "event") {
+        declare(scopes.front(), id);
+        analysis.events.insert(id);
+        if (analysis.target == Target::RV32IM)
+          error(id, "events require atomic word operations");
+      } else if (n.kind == "executor") {
+        auto count = magnitude(n.value);
+        if (!count || !*count || *count > 32)
+          error(id, "executor capacity must be 1 through 32");
+        else if (analysis.capacity)
+          error(id, "duplicate executor");
+        else
+          analysis.capacity = *count;
+      } else if (n.kind == "function") {
         signature(id, false);
-      else if (n.kind == "test") {
+        if (n.async)
+          asyncFunction(id);
+      } else if (n.kind == "test") {
         Id fn = n.children.front();
         analysis.tests.push_back(fn);
         signature(fn, false);
@@ -1423,6 +1548,7 @@ public:
           scopes.back().emplace(nodes[param].value, param);
         }
         inTest = std::ranges::binary_search(analysis.tests, id);
+        inAsync = fn.async;
         result = sig.result;
         if (!block(fn.children.back(), false) && result &&
             shapes[result].name != "void")
@@ -1435,6 +1561,14 @@ public:
       for (auto id : guarded)
         if (borrows(values[id].type))
           error(id, "protected state cannot contain a borrow");
+    if (!diag.errors)
+      for (auto call : spawns) {
+        auto &args = nodes[call].children;
+        auto &params = functions.at(analysis.declarations[args[0]]).params;
+        for (size_t i = 0; i < params.size(); ++i)
+          if (borrows(params[i]))
+            error(args[i + 1], "a spawned task cannot borrow from its caller");
+      }
     for (Id id = 0; id < values.size(); ++id)
       if (values[id].type) {
         analysis.types[id] = shapes[values[id].type].name;
@@ -1480,6 +1614,8 @@ Analysis check(const Tree &tree, Diagnostics &diag, Target target) {
   analysis.types.resize(tree.nodes.size());
   analysis.declarations.resize(tree.nodes.size());
   Checker(tree, diag, analysis).run(tree.root);
+  if (!diag.errors)
+    checkTasks(tree, analysis, diag);
   if (!diag.errors)
     checkOwnership(tree, analysis, diag);
   if (!diag.errors)

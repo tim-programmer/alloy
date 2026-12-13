@@ -1,0 +1,94 @@
+// A blinking task and a receiving task share one thread without blocking.
+#import "../std/timer.alloy";
+
+#executor(4);
+
+#shared blinks: u32 = 0;
+#shared received: u32 = 0;
+
+// A device interrupt stores one word and signals the event.
+#event word_ready;
+#shared word: u32 = 0;
+#shared word_full: u32 = 0;
+
+#interrupt(15) SysTick_Handler :: () { timer_advance(); }
+#interrupt(16) UART_IRQHandler :: () {
+    atomic_store(word, 21);
+    atomic_store(word_full, 1);
+    event_signal(word_ready);
+}
+
+#async next_word :: () -> u32 {
+    await until(word_ready, atomic_exchange(word_full, 0) == 1);
+    return atomic_load(word);
+}
+
+#async blink :: (count: u32, period: u32) {
+    mut left := count;
+    while (left > 0) {
+        await sleep(period);
+        atomic_add(blinks, 1);
+        left -= 1;
+    }
+}
+
+#async receive :: () {
+    mut total: u32 = 0;
+    while (true) {
+        total += await next_word();
+        atomic_store(received, total);
+    }
+}
+
+start :: () -> bool {
+    match (task_spawn(blink(3, 2))) { .Some(id) => {}, .None => { return false; }, }
+    match (task_spawn(receive())) { .Some(id) => {}, .None => { return false; }, }
+    return true;
+}
+
+// Board code would sleep until the next interrupt when there is no work.
+firmware :: () {
+    if (!start()) { return; }
+    while (true) { task_poll(); }
+}
+
+settle :: () { while (task_poll()) {} }
+
+#test tasks_interleave :: () {
+    #assert(start());
+    settle();
+    #assert(atomic_load(blinks) == 0 && atomic_load(received) == 0);
+    timer_advance();
+    settle();
+    #assert(atomic_load(blinks) == 0);
+    timer_advance();
+    simulate_interrupt(UART_IRQHandler, 0);
+    settle();
+    #assert(atomic_load(blinks) == 1 && atomic_load(received) == 21);
+    mut tick := 0;
+    while (tick < 10) { timer_advance(); settle(); tick += 1; }
+    // The blinking task has ended and no longer counts.
+    #assert(atomic_load(blinks) == 3);
+}
+
+// Deliver a word at every moment of a task's first polls. It must always
+// arrive, even between the check of the condition and the suspension.
+#test no_lost_wakeup :: () {
+    mut delay: u32 = 0;
+    mut pending := false;
+    while (!pending) {
+        atomic_store(received, 0);
+        simulate_interrupt(UART_IRQHandler, delay);
+        match (task_spawn(receive())) {
+            .Some(id) => {
+                settle();
+                pending = simulate_pending(UART_IRQHandler);
+                #assert(pending || atomic_load(received) == 21);
+                #assert(task_cancel(id));
+            },
+            .None => { #assert(false); },
+        }
+        delay += 1;
+    }
+    #assert(delay > 5);
+}

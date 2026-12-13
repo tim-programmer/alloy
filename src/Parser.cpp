@@ -150,6 +150,33 @@ class Parser {
       auto index = expression();
       expect(")");
       left = node(start, "metadata", t.text, {ty, index});
+    } else if (layout.empty() && t.kind == Kind::Name && at() == "await" &&
+               tokens[pos + 1].kind == Kind::Name) {
+      size_t callee = ++pos;
+      auto target = name();
+      expect("(");
+      std::vector<Id> args;
+      if (target == "until") {
+        auto event = name();
+        expect(",");
+        args.push_back(expression());
+        expect(")");
+        left = node(start, "await-until", event, std::move(args));
+      } else if (target == "yield") {
+        expect(")");
+        left = node(start, "await-yield");
+      } else {
+        --pos;
+        args.push_back(node(callee, "name", target));
+        ++pos;
+        if (at() != ")")
+          do {
+            args.push_back(expression());
+          } while (eat(","));
+        expect(")");
+        auto call = node(callee, "call", {}, std::move(args));
+        left = node(start, "await", {}, {call});
+      }
     } else if (layout.empty() && at() == "widen" && at(1) == "(") {
       pos += 2;
       auto target = type();
@@ -248,6 +275,12 @@ class Parser {
                     callee == "simulate_mask")) {
           args.erase(args.begin());
           left = node(start, "interrupt-op", callee, std::move(args));
+        } else if (tree.nodes[left].kind == "name" &&
+                   (callee == "task_spawn" || callee == "task_poll" ||
+                    callee == "task_ready" || callee == "task_active" ||
+                    callee == "task_cancel" || callee == "event_signal")) {
+          args.erase(args.begin());
+          left = node(start, "task-op", callee, std::move(args));
         } else
           left = node(start, "call", {}, std::move(args));
       } else if (eat("?")) {
@@ -358,6 +391,27 @@ class Parser {
       expect(";");
       return node(start, "shared", key, {t, value});
     }
+    if (eat("#async")) {
+      auto key = name();
+      expect("::");
+      auto fn = function(start, key, false);
+      tree.nodes[fn].async = true;
+      return fn;
+    }
+    if (eat("#event")) {
+      auto key = name();
+      expect(";");
+      return node(start, "event", key);
+    }
+    if (eat("#executor")) {
+      expect("(");
+      if (current().kind != Kind::Integer)
+        fail("expected task capacity");
+      auto count = tokens[pos++].text;
+      expect(")");
+      expect(";");
+      return node(start, "executor", count);
+    }
     if (eat("#protected")) {
       auto key = name();
       expect(":");
@@ -453,7 +507,8 @@ class Parser {
         }
       } while (eat(","));
       expect(")");
-      if (at() != "#opaque" && (current().kind != Kind::Name || at(1) != "::"))
+      if (at() != "#opaque" && at() != "#async" &&
+          (current().kind != Kind::Name || at(1) != "::"))
         fail("expected generic function or struct");
       auto body = declaration();
       auto &def = tree.nodes[body];
@@ -830,7 +885,7 @@ void Tree::dump() const {
     auto &[id, next] = stack.back();
     const Node &n = nodes[id];
     if (next == 0) {
-      llvm::outs() << "(" << n.kind;
+      llvm::outs() << "(" << (n.async ? "async-" : "") << n.kind;
       if (!n.value.empty())
         llvm::outs() << " " << n.value;
     }

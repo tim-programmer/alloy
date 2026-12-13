@@ -1,0 +1,111 @@
+#include "Frontend.h"
+#include <functional>
+
+namespace alloy {
+// Destructors that run when a value of this type is released.
+void dropTargets(const Tree &tree, const Analysis &a, Id type,
+                 std::set<Id> &out) {
+  if (!a.needsDrop(type))
+    return;
+  auto &shape = a.shapes[type];
+  if (auto it = a.destructors.find(shape.name); it != a.destructors.end())
+    out.insert(it->second);
+  if (shape.element)
+    dropTargets(tree, a, shape.element, out);
+  if (auto it = a.records.find(shape.name); it != a.records.end())
+    for (auto field : tree.nodes[it->second].children)
+      dropTargets(tree, a, a.typeIds[field], out);
+  if (auto it = a.sums.find(shape.name); it != a.sums.end())
+    for (auto &[name, v] : it->second)
+      if (v.payload)
+        dropTargets(tree, a, v.payload, out);
+}
+// Functions that one expression can call directly. Polling or cancelling
+// can enter every spawned task.
+void callTargets(const Tree &tree, const Analysis &a, Id id,
+                 std::set<Id> &out) {
+  auto &n = tree.nodes[id];
+  if (auto it = a.dynamicCalls.find(id); it != a.dynamicCalls.end()) {
+    auto receiver = tree.nodes[n.children[0]].children[0];
+    auto trait = a.shapes[a.typeIds[receiver]].trait;
+    for (auto &[key, methods] : a.vtables)
+      if (key.first == trait)
+        out.insert(methods[it->second]);
+  } else if (n.kind == "call" && !a.cases.contains(id))
+    out.insert(a.declarations[n.children.front()]);
+  else if (n.kind == "task-op" &&
+           (n.value == "task_poll" || n.value == "task_cancel"))
+    out.insert(a.spawned.begin(), a.spawned.end());
+}
+
+// Rules that depend on who can call whom.
+void checkTasks(const Tree &tree, const Analysis &a, Diagnostics &diag) {
+  auto &nodes = tree.nodes;
+  std::map<Id, std::set<Id>> calls, operations;
+  std::map<Id, std::vector<Id>> awaited;
+  std::function<void(Id, Id)> collect = [&](Id id, Id fn) {
+    callTargets(tree, a, id, calls[fn]);
+    dropTargets(tree, a, a.typeIds[id], calls[fn]);
+    if (nodes[id].kind == "task-op")
+      operations[fn].insert(id);
+    if (nodes[id].kind == "await")
+      awaited[fn].push_back(nodes[id].children.front());
+    for (auto child : nodes[id].children)
+      collect(child, fn);
+  };
+  bool used = !a.interrupts.empty();
+  for (auto &n : nodes)
+    used |= n.async;
+  if (!used)
+    return;
+  for (Id id = 0; id < nodes.size(); ++id)
+    if (nodes[id].kind == "function")
+      collect(id, id);
+
+  // An awaited frame is stored inside the frame of its caller.
+  std::map<Id, unsigned> state;
+  std::function<void(Id)> layout = [&](Id fn) {
+    state[fn] = 1;
+    for (auto call : awaited[fn]) {
+      auto target = a.declarations[nodes[call].children.front()];
+      if (state[target] == 1)
+        diag.error(nodes[call].span,
+                   "recursive await needs an unbounded task frame");
+      else if (!state[target])
+        layout(target);
+    }
+    state[fn] = 2;
+  };
+  for (auto &[fn, sites] : awaited)
+    if (!state[fn])
+      layout(fn);
+
+  std::set<Id> reported;
+  auto restrict = [&](Id root, auto forbidden, llvm::StringRef reason) {
+    std::set<Id> seen{root};
+    std::vector<Id> work{root};
+    while (!work.empty()) {
+      auto fn = work.back();
+      work.pop_back();
+      for (auto op : operations[fn])
+        if (forbidden(nodes[op].value) && reported.insert(op).second) {
+          diag.error(nodes[op].span, llvm::StringRef(nodes[op].value) + reason);
+          diag.note(nodes[root].value.data(), "reached from here");
+        }
+      for (auto target : calls[fn])
+        if (seen.insert(target).second)
+          work.push_back(target);
+    }
+  };
+  for (auto &[handler, vector] : a.interrupts)
+    restrict(
+        handler,
+        [](Text op) { return op != "event_signal" && op != "task_ready"; },
+        " cannot run in an interrupt handler");
+  for (Id id = 0; id < nodes.size(); ++id)
+    if (nodes[id].async && nodes[id].kind == "function")
+      restrict(
+          id, [](Text op) { return op == "task_poll"; },
+          " cannot run inside a task");
+}
+} // namespace alloy

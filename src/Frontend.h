@@ -68,6 +68,7 @@ struct Node {
   std::vector<Id> children;
   bool reflected = false;
   bool opaque = false;
+  bool async = false;
   // Source file the code was written in, numbered while merging imports.
   unsigned module = 0;
 };
@@ -117,6 +118,10 @@ struct Analysis {
   std::map<Id, Register> registers;
   std::map<Id, unsigned> interrupts;
   std::map<Id, uint32_t> shared;
+  std::set<Id> events;
+  // Task slots of the executor, and the async functions that can fill them.
+  unsigned capacity = 0;
+  std::set<Id> spawned;
   // Interned type names outlive the checker. Values point to the first use
   // for diagnostics, since the generated spelling has no source location.
   std::map<std::string, Id, std::less<>> applied;
@@ -159,6 +164,10 @@ struct Analysis {
 };
 void checkBorrows(const Tree &tree, const Analysis &analysis,
                   Diagnostics &diag);
+void dropTargets(const Tree &tree, const Analysis &a, Id type,
+                 std::set<Id> &out);
+void callTargets(const Tree &tree, const Analysis &a, Id id, std::set<Id> &out);
+void checkTasks(const Tree &tree, const Analysis &analysis, Diagnostics &diag);
 void checkOwnership(const Tree &tree, Analysis &analysis, Diagnostics &diag);
 Analysis probeCalls(const Tree &, Diagnostics &, Target);
 Analysis inspectTypes(const Tree &, Diagnostics &, Target);

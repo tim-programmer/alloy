@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <llvm/IR/DIBuilder.h>
 #include <llvm/IR/DebugInfo.h>
+#include <llvm/IR/Dominators.h>
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/InlineAsm.h>
 #include <llvm/IR/Module.h>
@@ -16,6 +17,8 @@
 #include <llvm/Target/TargetMachine.h>
 #include <llvm/TargetParser/Host.h>
 #include <llvm/TargetParser/Triple.h>
+#include <llvm/Transforms/Utils/BasicBlockUtils.h>
+#include <llvm/Transforms/Utils/Local.h>
 #include <map>
 
 namespace alloy {
@@ -36,10 +39,28 @@ class Backend {
   Function *fn = nullptr;
   // Caller-provided storage when the current function returns a large value.
   Value *resultSlot = nullptr;
+  Type *resultType = nullptr;
   AllocaInst *returnSlot = nullptr;
   BasicBlock *returnBlock = nullptr;
   bool testing = false;
   bool entry = false;
+  // An async function becomes one function that runs until its next
+  // suspension. It receives its frame and whether to abandon the call, and
+  // returns true once the frame is no longer in use.
+  struct Task {
+    Function *poll = nullptr;
+    // The state, arguments and result have fixed places, so that a caller
+    // can use them before the rest of the frame is known.
+    StructType *header = nullptr;
+    std::vector<AllocaInst *> fixed = {};
+    AllocaInst *child = nullptr;
+    std::set<Id> awaited = {};
+    SwitchInst *dispatch = nullptr;
+    std::vector<std::pair<BasicBlock *, BasicBlock *>> suspensions = {};
+    uint64_t size = 0;
+  };
+  std::map<Id, Task> tasks;
+  Task *task = nullptr;
 
   [[noreturn]] void fail(Id id, Text message) {
     diag.error(nodes[id].span, StringRef(message));
@@ -157,6 +178,8 @@ class Backend {
         break;
       params.push_back(type(p));
     }
+    if (n.async)
+      return declareTask(id);
     bool test =
         nodes[id].kind == "function" && std::ranges::binary_search(a.tests, id);
     bool main = a.target == Target::Host && !testing && n.value == "main" &&
@@ -219,6 +242,32 @@ class Backend {
     if (!foreign)
       pending.push_back(id);
     return f;
+  }
+  Function *declareTask(Id id) {
+    auto &t = tasks[id];
+    SmallVector<Type *> fields{b.getInt32Ty()};
+    for (auto p : nodes[id].children) {
+      if (nodes[p].kind != "param" && nodes[p].kind != "mut-param")
+        break;
+      fields.push_back(type(p));
+    }
+    if (a.types[id] != "void")
+      fields.push_back(type(id));
+    t.header = StructType::get(context, fields);
+    auto name =
+        std::string(testing ? "alloy." : "") + std::string(nodes[id].value);
+    t.poll = Function::Create(
+        FunctionType::get(b.getInt1Ty(), {b.getPtrTy(), b.getInt1Ty()}, false),
+        Function::ExternalLinkage, name, module);
+    t.poll->addRetAttr(Attribute::ZExt);
+    t.poll->addParamAttr(1, Attribute::ZExt);
+    if (a.target != Target::Host) {
+      t.poll->setDoesNotThrow();
+      t.poll->addFnAttr("no-builtins");
+    }
+    functions[id] = t.poll;
+    pending.push_back(id);
+    return t.poll;
   }
   BasicBlock *label(StringRef name) {
     return BasicBlock::Create(context, name, fn);
@@ -651,7 +700,7 @@ class Backend {
       if (!large(t)) {
         auto value = expr(c[i]);
         call.arguments.push_back(value);
-        if (owns(c[i]) && i + 1 < c.size() && !a.propagatedErrors.empty()) {
+        if (owns(c[i]) && i + 1 < c.size() && leavesEarly()) {
           auto slot = scratch(t);
           store(value, slot);
           protect(c[i], slot);
@@ -670,7 +719,7 @@ class Backend {
           arg = nodes[arg].children.front();
         forget(arg);
       }
-      if (owns(c[i]) && i + 1 < c.size() && !a.propagatedErrors.empty())
+      if (owns(c[i]) && i + 1 < c.size() && leavesEarly())
         protect(c[i], local);
       call.arguments.push_back(local);
     }
@@ -687,6 +736,8 @@ class Backend {
     call->setAttributes(saved.callee->getAttributes());
     return call;
   }
+  // A later argument can fail with ?, or be cancelled while it waits.
+  bool leavesEarly() const { return task || !a.propagatedErrors.empty(); }
   void cleanup(size_t first) {
     for (size_t i = deferred.size(); i > first; --i)
       runCleanup(deferred[i - 1]);
@@ -700,11 +751,22 @@ class Backend {
   }
   AllocaInst *scratch(Type *t) {
     IRBuilder<> alloc(&fn->getEntryBlock(), fn->getEntryBlock().begin());
-    return alloc.CreateAlloca(t);
+    auto slot = alloc.CreateAlloca(t);
+    // Earlier contents are dead here. This keeps slots used within one loop
+    // iteration out of the frame, and is removed when the frame is built.
+    if (task)
+      b.CreateIntrinsic(Intrinsic::lifetime_start, {b.getPtrTy()}, {slot});
+    return slot;
   }
   // Return a value. Aggregates go through one slot and one return block. LLVM
   // would otherwise merge several returns into a phi of whole aggregates that
   // it cannot look into, and inlined callers would test Option tags again.
+  void leave() {
+    if (task)
+      b.CreateRet(b.getTrue());
+    else
+      b.CreateRetVoid();
+  }
   void giveBack(Value *result) {
     if (!result->getType()->isAggregateType()) {
       b.CreateRet(result);
@@ -1090,6 +1152,570 @@ class Backend {
     b.CreateStore(expr(c[1]), s.delay);
     return b.CreateStore(b.getInt32(1), s.armed);
   }
+  // Reserve the fixed part of the frame and jump to the saved state. The
+  // arguments then become owned locals, so cancelling a call that never ran
+  // releases them as well.
+  void openTask(Id id) {
+    auto &entryBlock = fn->getEntryBlock();
+    for (auto field : task->header->elements())
+      task->fixed.push_back(
+          IRBuilder<>(&entryBlock, entryBlock.begin()).CreateAlloca(field));
+    auto start = label("start"), invalid = label("invalid");
+    b.SetInsertPoint(&entryBlock);
+    task->dispatch = b.CreateSwitch(
+        b.CreateLoad(b.getInt32Ty(), task->fixed.front()), invalid);
+    task->dispatch->addCase(b.getInt32(0), start);
+    b.SetInsertPoint(invalid);
+    b.CreateUnreachable();
+    b.SetInsertPoint(start);
+    auto &parts = nodes[id].children;
+    bool returns = a.types[id] != "void";
+    for (size_t i = 1; i + returns < task->fixed.size(); ++i)
+      place(parts[i - 1], task->fixed[i], i);
+    if (returns) {
+      resultSlot = task->fixed.back();
+      resultType = type(id);
+    }
+    abandon();
+  }
+  void abandon(Function *child = nullptr, Value *frame = nullptr) {
+    auto yes = label("abandon"), no = label("proceed");
+    b.CreateCondBr(fn->getArg(1), yes, no);
+    b.SetInsertPoint(yes);
+    if (child)
+      resumeTask(child, frame, true);
+    cleanup(0);
+    leave();
+    b.SetInsertPoint(no);
+  }
+  void suspend(Function *child = nullptr, Value *frame = nullptr) {
+    auto resume = label("resume");
+    auto &points = task->suspensions;
+    auto state = b.getInt32(points.size() + 1);
+    b.CreateStore(state, task->fixed.front());
+    points.emplace_back(b.GetInsertBlock(), resume);
+    b.CreateRet(b.getFalse());
+    task->dispatch->addCase(state, resume);
+    b.SetInsertPoint(resume);
+    abandon(child, frame);
+  }
+  Value *resumeTask(Function *callee, Value *frame, bool cancel) {
+    auto call = b.CreateCall(callee, {frame, b.getInt1(cancel)});
+    call->setAttributes(callee->getAttributes());
+    return call;
+  }
+  // Evaluate all arguments before touching the frame, which a nested await
+  // in one of them may still be using.
+  SmallVector<Value *> taskArguments(Id call) {
+    auto &c = nodes[call].children;
+    auto first = deferred.size();
+    SmallVector<Value *> arguments;
+    for (size_t i = 1; i < c.size(); ++i) {
+      auto slot = scratch(type(c[i]));
+      into(c[i], slot);
+      if (owns(c[i]))
+        protect(c[i], slot);
+      arguments.push_back(slot);
+    }
+    deferred.resize(first);
+    return arguments;
+  }
+  void fillFrame(StructType *header, Value *frame, ArrayRef<Value *> args) {
+    b.CreateStore(b.getInt32(0), b.CreateStructGEP(header, frame, 0));
+    for (unsigned i = 0; i < args.size(); ++i)
+      copy(header->getElementType(i + 1), args[i],
+           b.CreateStructGEP(header, frame, i + 1));
+  }
+  Value *await(Id id) {
+    auto call = nodes[id].children.front();
+    auto target = a.declarations[nodes[call].children.front()];
+    auto callee = declare(target);
+    auto header = tasks.at(target).header;
+    auto arguments = taskArguments(call);
+    task->awaited.insert(target);
+    // Only one call is awaited at a time, so all of them share one slot. Its
+    // size is set once their frames are known.
+    if (!task->child)
+      task->child = scratch(ArrayType::get(b.getInt64Ty(), 0));
+    auto frame = task->child;
+    b.CreateIntrinsic(Intrinsic::lifetime_start, {b.getPtrTy()}, {frame});
+    fillFrame(header, frame, arguments);
+    auto poll = label("await"), wait = label("await.wait"),
+         done = label("await.done");
+    b.CreateBr(poll);
+    b.SetInsertPoint(poll);
+    b.CreateCondBr(resumeTask(callee, frame, false), done, wait);
+    b.SetInsertPoint(wait);
+    suspend(callee, frame);
+    b.CreateBr(poll);
+    b.SetInsertPoint(done);
+    if (a.types[id] == "void")
+      return nullptr;
+    return b.CreateLoad(
+        type(id),
+        b.CreateStructGEP(header, frame, header->getNumElements() - 1));
+  }
+  // Register before checking the condition. An interrupt in between then
+  // marks this task ready, and the executor polls it once more.
+  Value *awaitEvent(Id id) {
+    auto current = b.CreateLoad(b.getInt32Ty(), taskWord("current"));
+    if (nodes[id].kind == "await-yield") {
+      modify(AtomicRMWInst::Or, taskWord("ready"), current);
+      suspend();
+      return nullptr;
+    }
+    auto check = label("until"), wait = label("until.wait"),
+         done = label("until.done");
+    b.CreateBr(check);
+    b.SetInsertPoint(check);
+    modify(AtomicRMWInst::Or, eventWord(a.declarations[id]),
+           b.CreateLoad(b.getInt32Ty(), taskWord("current")));
+    b.CreateCondBr(expr(nodes[id].children.front()), done, wait);
+    b.SetInsertPoint(wait);
+    suspend();
+    b.CreateBr(check);
+    b.SetInsertPoint(done);
+    return nullptr;
+  }
+  Value *modify(AtomicRMWInst::BinOp op, Value *word, Value *value) {
+    preempt();
+    return b.CreateAtomicRMW(op, word, value, Align(4),
+                             AtomicOrdering::SequentiallyConsistent);
+  }
+  std::map<std::string, GlobalVariable *> taskWords;
+  GlobalVariable *zeroWord(const std::string &name) {
+    auto &word = taskWords[name];
+    if (!word) {
+      word = hostWord(name);
+      word->setAlignment(Align(4));
+    }
+    return word;
+  }
+  // The executor keeps one bit per slot. `ready` holds tasks to poll,
+  // `current` the running task, and each event those waiting for it.
+  GlobalVariable *taskWord(StringRef name) {
+    return zeroWord("alloy.task." + name.str());
+  }
+  GlobalVariable *eventWord(Id decl) {
+    return zeroWord("alloy.event." + std::string(nodes[decl].value));
+  }
+  std::map<std::string, Function *> executor;
+  Function *executorFunction(StringRef name, Type *result,
+                             ArrayRef<Type *> params = {}) {
+    auto &f = executor[name.str()];
+    if (!f) {
+      f = Function::Create(FunctionType::get(result, params, false),
+                           Function::InternalLinkage, "alloy.task." + name,
+                           module);
+      if (a.target != Target::Host) {
+        f->setDoesNotThrow();
+        f->addFnAttr("no-builtins");
+      }
+      if (a.optimization == "-Os" || a.optimization == "-Oz")
+        f->addFnAttr(Attribute::OptimizeForSize);
+      if (a.optimization == "-Oz")
+        f->addFnAttr(Attribute::MinSize);
+    }
+    return f;
+  }
+  Function *reserveSlot() {
+    return executorFunction("reserve", b.getInt32Ty());
+  }
+  Function *slotFrame() {
+    return executorFunction("frame", b.getPtrTy(), {b.getInt32Ty()});
+  }
+  Function *startSlot() {
+    return executorFunction("start", b.getInt32Ty(),
+                            {b.getInt32Ty(), b.getInt8Ty()});
+  }
+  Function *dispatchSlot() {
+    return executorFunction("dispatch", b.getInt1Ty(),
+                            {b.getInt32Ty(), b.getInt1Ty()});
+  }
+  std::vector<Id> spawnable;
+  Value *spawn(Id id) {
+    auto call = nodes[id].children.front();
+    auto target = a.declarations[nodes[call].children.front()];
+    declare(target);
+    auto arguments = taskArguments(call);
+    auto found = std::ranges::find(spawnable, target);
+    auto kind = found - spawnable.begin() + 1;
+    if (found == spawnable.end())
+      spawnable.push_back(target);
+    auto t = type(id);
+    auto out = scratch(t);
+    b.CreateStore(Constant::getNullValue(t), out);
+    auto slot = b.CreateCall(reserveSlot());
+    auto full = label("spawn.full"), free = label("spawn"),
+         end = label("spawn.end");
+    b.CreateCondBr(b.CreateICmpEQ(slot, b.getInt32(a.capacity)), full, free);
+    b.SetInsertPoint(full);
+    b.CreateStore(b.getInt8(1), b.CreateStructGEP(t, out, 0));
+    for (size_t i = arguments.size(); i > 0; --i)
+      if (auto arg = nodes[call].children[i]; owns(arg))
+        b.CreateCall(dropHelper(arg, a.typeIds[arg]), {arguments[i - 1]});
+    b.CreateBr(end);
+    b.SetInsertPoint(free);
+    fillFrame(tasks.at(target).header, b.CreateCall(slotFrame(), {slot}),
+              arguments);
+    b.CreateStore(b.CreateCall(startSlot(), {slot, b.getInt8(kind)}),
+                  b.CreateStructGEP(t, out, 2));
+    b.CreateBr(end);
+    b.SetInsertPoint(end);
+    return b.CreateLoad(t, out);
+  }
+  Value *taskOp(Id id) {
+    auto &n = nodes[id];
+    auto &c = n.children;
+    if (n.value == "task_spawn")
+      return spawn(id);
+    if (n.value == "event_signal") {
+      auto waiting = modify(AtomicRMWInst::Xchg,
+                            eventWord(a.declarations[c[0]]), b.getInt32(0));
+      return modify(AtomicRMWInst::Or, taskWord("ready"), waiting);
+    }
+    if (n.value == "task_ready") {
+      preempt();
+      auto ready = b.CreateLoad(b.getInt32Ty(), taskWord("ready"));
+      ready->setAtomic(AtomicOrdering::SequentiallyConsistent);
+      return b.CreateICmpNE(ready, b.getInt32(0));
+    }
+    auto name = StringRef(n.value).drop_front(5);
+    if (c.empty())
+      return b.CreateCall(executorFunction(name, b.getInt1Ty()));
+    return b.CreateCall(executorFunction(name, b.getInt1Ty(), {b.getInt32Ty()}),
+                        {expr(c[0])});
+  }
+  void lowerExecutor() {
+    if (executor.empty())
+      return;
+    uint64_t size = 8;
+    for (auto id : spawnable)
+      size = std::max(size, tasks.at(id).size);
+    auto count = b.getInt32(a.capacity);
+    auto word = b.getInt32Ty(), byte = b.getInt8Ty();
+    auto table = [&](Type *element, StringRef name) {
+      auto t = ArrayType::get(element, a.capacity);
+      return new GlobalVariable(module, t, false, GlobalValue::InternalLinkage,
+                                Constant::getNullValue(t),
+                                "alloy.task." + name);
+    };
+    auto frames = table(ArrayType::get(b.getInt64Ty(), size / 8), "frames");
+    auto kinds = table(byte, "kinds"), ids = table(word, "ids");
+    auto at = [&](GlobalVariable *global, Value *slot) {
+      return b.CreateGEP(global->getValueType(), global, {b.getInt32(0), slot});
+    };
+    // An identifier holds the slot in its low five bits, and above them a
+    // count of how often the slot has been released.
+    constexpr uint32_t generations = (1u << 27) - 1;
+    auto release = [&](Value *slot) {
+      auto id = b.CreateAdd(b.CreateLoad(word, at(ids, slot)), b.getInt32(1));
+      b.CreateStore(b.CreateAnd(id, generations), at(ids, slot));
+    };
+    auto open = [&](Function *f) {
+      fn = f;
+      b.SetCurrentDebugLocation({});
+      b.SetInsertPoint(label("entry"));
+    };
+    auto occupied = [&](Value *slot) {
+      return b.CreateICmpNE(b.CreateLoad(byte, at(kinds, slot)), b.getInt8(0));
+    };
+    auto eachSlot = [&](auto body) {
+      auto before = b.GetInsertBlock();
+      auto loop = label("slot"), next = label("next"), end = label("end");
+      b.CreateBr(loop);
+      b.SetInsertPoint(loop);
+      auto slot = b.CreatePHI(word, 2);
+      slot->addIncoming(b.getInt32(0), before);
+      body(slot, next);
+      b.SetInsertPoint(next);
+      auto following = b.CreateAdd(slot, b.getInt32(1));
+      slot->addIncoming(following, next);
+      b.CreateCondBr(b.CreateICmpEQ(following, count), end, loop);
+      b.SetInsertPoint(end);
+    };
+    // True if the identifier names a task that has not finished.
+    auto active = [&](Value *id, BasicBlock *no) {
+      auto known = label("known"), used = label("used");
+      auto slot = b.CreateAnd(id, 31);
+      b.CreateCondBr(b.CreateICmpULT(slot, count), known, no);
+      b.SetInsertPoint(known);
+      auto same = b.CreateICmpEQ(b.CreateLoad(word, at(ids, slot)),
+                                 b.CreateLShr(id, 5));
+      b.CreateCondBr(b.CreateAnd(same, occupied(slot)), used, no);
+      b.SetInsertPoint(used);
+      return slot;
+    };
+    if (executor.contains("active")) {
+      open(executor.at("active"));
+      auto no = label("inactive");
+      active(fn->getArg(0), no);
+      b.CreateRet(b.getTrue());
+      b.SetInsertPoint(no);
+      b.CreateRet(b.getFalse());
+    }
+    if (executor.contains("cancel")) {
+      auto f = executor.at("cancel");
+      auto run = dispatchSlot();
+      open(f);
+      auto no = label("inactive"), yes = label("cancel");
+      auto slot = active(f->getArg(0), no);
+      auto self = b.CreateAnd(b.CreateLoad(word, taskWord("current")),
+                              b.CreateShl(b.getInt32(1), slot));
+      b.CreateCondBr(b.CreateICmpEQ(self, b.getInt32(0)), yes, no);
+      b.SetInsertPoint(yes);
+      // Retire the identifier first. Destructors may try to cancel again.
+      release(slot);
+      b.CreateCall(run, {slot, b.getTrue()});
+      b.CreateStore(b.getInt8(0), at(kinds, slot));
+      b.CreateRet(b.getTrue());
+      b.SetInsertPoint(no);
+      b.CreateRet(b.getFalse());
+    }
+    if (executor.contains("poll")) {
+      auto f = executor.at("poll");
+      auto run = dispatchSlot();
+      open(f);
+      // Clear the set before polling, so that a wakeup during a poll counts
+      // for the next round.
+      auto pending =
+          modify(AtomicRMWInst::Xchg, taskWord("ready"), b.getInt32(0));
+      eachSlot([&](Value *slot, BasicBlock *next) {
+        auto yes = label("poll"), done = label("done");
+        auto bit = b.CreateShl(b.getInt32(1), slot);
+        auto woken = b.CreateICmpNE(b.CreateAnd(pending, bit), b.getInt32(0));
+        b.CreateCondBr(b.CreateAnd(woken, occupied(slot)), yes, next);
+        b.SetInsertPoint(yes);
+        b.CreateStore(bit, taskWord("current"));
+        auto finished = b.CreateCall(run, {slot, b.getFalse()});
+        b.CreateStore(b.getInt32(0), taskWord("current"));
+        b.CreateCondBr(finished, done, next);
+        b.SetInsertPoint(done);
+        release(slot);
+        b.CreateStore(b.getInt8(0), at(kinds, slot));
+        b.CreateBr(next);
+      });
+      b.CreateRet(b.CreateICmpNE(pending, b.getInt32(0)));
+    }
+    if (executor.contains("reserve")) {
+      open(executor.at("reserve"));
+      eachSlot([&](Value *slot, BasicBlock *next) {
+        auto free = label("free");
+        b.CreateCondBr(occupied(slot), next, free);
+        b.SetInsertPoint(free);
+        b.CreateRet(slot);
+      });
+      b.CreateRet(count);
+      open(executor.at("start"));
+      auto slot = fn->getArg(0);
+      b.CreateStore(fn->getArg(1), at(kinds, slot));
+      modify(AtomicRMWInst::Or, taskWord("ready"),
+             b.CreateShl(b.getInt32(1), slot));
+      b.CreateRet(
+          b.CreateOr(b.CreateShl(b.CreateLoad(word, at(ids, slot)), 5), slot));
+    }
+    if (executor.contains("dispatch")) {
+      auto f = executor.at("dispatch");
+      auto frame = slotFrame();
+      open(f);
+      auto none = label("none");
+      auto choose = b.CreateSwitch(b.CreateLoad(byte, at(kinds, f->getArg(0))),
+                                   none, spawnable.size());
+      auto address = b.CreateCall(frame, {f->getArg(0)});
+      address->moveBefore(choose->getIterator());
+      for (size_t i = 0; i < spawnable.size(); ++i) {
+        auto run = label("run");
+        choose->addCase(b.getInt8(i + 1), run);
+        b.SetInsertPoint(run);
+        auto callee = functions.at(spawnable[i]);
+        auto call = b.CreateCall(callee, {address, f->getArg(1)});
+        call->setAttributes(callee->getAttributes());
+        b.CreateRet(call);
+      }
+      b.SetInsertPoint(none);
+      b.CreateUnreachable();
+    }
+    if (executor.contains("frame")) {
+      open(executor.at("frame"));
+      b.CreateRet(at(frames, fn->getArg(0)));
+    }
+  }
+
+  // Follow a local's address through its users. Returns false if the address
+  // could be used later without appearing here.
+  static bool trackAddress(AllocaInst *slot,
+                           std::map<Instruction *, bool> &reads,
+                           const DataLayout &layout) {
+    std::vector<Value *> work{slot};
+    std::set<Value *> seen{slot};
+    auto follow = [&](Value *v) {
+      if (seen.insert(v).second)
+        work.push_back(v);
+    };
+    while (!work.empty()) {
+      auto value = work.back();
+      work.pop_back();
+      for (auto &use : value->uses()) {
+        auto user = cast<Instruction>(use.getUser());
+        if (isa<GetElementPtrInst, PHINode, SelectInst, InsertValueInst,
+                ExtractValueInst>(user))
+          follow(user);
+        else if (isa<LoadInst>(user))
+          reads[user] = true;
+        else if (auto store = dyn_cast<StoreInst>(user)) {
+          if (use.getOperandNo() != StoreInst::getPointerOperandIndex())
+            return false;
+          // A partial write neither needs nor replaces all older contents.
+          if (value == slot &&
+              layout.getTypeStoreSize(store->getValueOperand()->getType()) >=
+                  layout.getTypeStoreSize(slot->getAllocatedType()))
+            reads.try_emplace(user, false);
+        } else if (auto call = dyn_cast<CallBase>(user)) {
+          if (call->getIntrinsicID() == Intrinsic::lifetime_start) {
+            reads.try_emplace(user, false);
+            continue;
+          }
+          reads[user] = true;
+          auto callee = call->getCalledFunction();
+          auto result = call->getType();
+          if ((callee && callee->isDeclaration() && !callee->isIntrinsic()) ||
+              result->isPointerTy() || result->isStructTy())
+            return false;
+        } else
+          return false;
+      }
+    }
+    return true;
+  }
+  // Split the function at its suspensions. Values needed on both sides move
+  // to the frame, and everything else stays on the stack.
+  void buildFrame(Task &t) {
+    if (t.size)
+      return;
+    uint64_t nested = 0;
+    for (auto id : t.awaited) {
+      buildFrame(tasks.at(id));
+      nested = std::max(nested, tasks.at(id).size);
+    }
+    auto &layout = module.getDataLayout();
+    auto &body = *t.poll;
+    auto &first = body.getEntryBlock();
+
+    // Code after a return may suspend, although it never runs.
+    std::map<BasicBlock *, BasicBlock *> resumes(t.suspensions.begin(),
+                                                 t.suspensions.end());
+    auto successors = [&](BasicBlock *block) {
+      SmallVector<BasicBlock *> out;
+      if (block == &first)
+        out.push_back(
+            t.dispatch->findCaseValue(b.getInt32(0))->getCaseSuccessor());
+      else
+        for (auto next : llvm::successors(block))
+          out.push_back(next);
+      if (auto it = resumes.find(block); it != resumes.end())
+        out.push_back(it->second);
+      return out;
+    };
+    std::set<BasicBlock *> live{&first};
+    std::vector<BasicBlock *> work{&first};
+    while (!work.empty()) {
+      auto block = work.back();
+      work.pop_back();
+      for (auto next : successors(block))
+        if (live.insert(next).second)
+          work.push_back(next);
+    }
+    for (auto &[from, resume] : t.suspensions)
+      if (!live.contains(from)) {
+        auto value = t.dispatch->findCaseDest(resume);
+        if (value)
+          t.dispatch->removeCase(t.dispatch->findCaseValue(value));
+      }
+    std::erase_if(t.suspensions,
+                  [&](auto &point) { return !live.contains(point.first); });
+    EliminateUnreachableBlocks(body);
+
+    if (t.child) {
+      t.child->setAllocatedType(ArrayType::get(b.getInt64Ty(), nested / 8));
+      t.child->setAlignment(Align(8));
+    }
+    // Temporaries of an expression that suspends need memory as well.
+    DominatorTree dominators(body);
+    std::vector<Instruction *> split;
+    for (auto &block : body)
+      for (auto &inst : block)
+        if (!isa<AllocaInst>(inst) && any_of(inst.uses(), [&](Use &use) {
+              return !dominators.dominates(&inst, use);
+            }))
+          split.push_back(&inst);
+    for (auto inst : split)
+      DemoteRegToStack(*inst, false, first.begin());
+
+    std::vector<AllocaInst *> members(t.fixed);
+    std::vector<AllocaInst *> spills, markers;
+    for (auto &inst : first) {
+      auto slot = dyn_cast<AllocaInst>(&inst);
+      if (!slot || std::ranges::find(t.fixed, slot) != t.fixed.end())
+        continue;
+      std::map<Instruction *, bool> reads;
+      bool needed = !trackAddress(slot, reads, layout);
+      if (needed)
+        needed = !t.suspensions.empty();
+      else if (!t.suspensions.empty()) {
+        // What each block does with the old contents first, if anything.
+        std::map<BasicBlock *, bool> effect;
+        for (auto &block : body)
+          for (auto &user : block)
+            if (auto it = reads.find(&user); it != reads.end()) {
+              effect[&block] = it->second;
+              break;
+            }
+        std::set<BasicBlock *> needs;
+        for (bool changed = true; changed;) {
+          changed = false;
+          for (auto &block : body) {
+            if (needs.contains(&block))
+              continue;
+            auto it = effect.find(&block);
+            bool uses = it != effect.end()
+                            ? it->second
+                            : any_of(successors(&block), [&](BasicBlock *next) {
+                                return needs.contains(next);
+                              });
+            if (uses)
+              changed = needs.insert(&block).second;
+          }
+        }
+        needed = std::ranges::any_of(t.suspensions, [&](auto &point) {
+          return needs.contains(point.second);
+        });
+      }
+      if (needed)
+        spills.push_back(slot);
+    }
+    for (auto &block : body)
+      for (auto &inst : make_early_inc_range(block))
+        if (auto call = dyn_cast<CallBase>(&inst);
+            call && call->getIntrinsicID() == Intrinsic::lifetime_start)
+          call->eraseFromParent();
+    std::ranges::stable_sort(spills, [&](auto x, auto y) {
+      return layout.getABITypeAlign(x->getAllocatedType()) >
+             layout.getABITypeAlign(y->getAllocatedType());
+    });
+    members.insert(members.end(), spills.begin(), spills.end());
+    SmallVector<Type *> fields;
+    for (auto member : members)
+      fields.push_back(member->getAllocatedType());
+    auto frame = StructType::get(context, fields);
+    t.size = alignTo(layout.getTypeAllocSize(frame), 8);
+    IRBuilder<> top(&first, first.getFirstNonPHIOrDbgOrAlloca());
+    for (unsigned i = 0; i < members.size(); ++i) {
+      auto address = top.CreateStructGEP(frame, body.getArg(0), i);
+      address->takeName(members[i]);
+      members[i]->replaceAllUsesWith(address);
+      members[i]->eraseFromParent();
+    }
+  }
   void vectorEntry(Id id) {
     if (a.target == Target::Host)
       fail(id, "interrupt vectors require a Cortex-M target");
@@ -1228,12 +1854,12 @@ class Backend {
       auto error =
           it->second ? unpack(value, lowerType(id, it->second)) : nullptr;
       if (resultSlot) {
-        auto output = fn->getParamStructRetType(0);
+        auto output = resultType;
         if (error)
           store(error, b.CreateStructGEP(output, resultSlot, 2));
         b.CreateStore(b.getInt8(1), b.CreateStructGEP(output, resultSlot, 0));
         cleanup(0);
-        b.CreateRetVoid();
+        leave();
       } else {
         auto failure = pack(fn->getReturnType(), 1, error);
         cleanup(0);
@@ -1355,6 +1981,12 @@ class Backend {
       return registerAccess(id);
     if (n.kind == "interrupt-op")
       return interruptOp(id);
+    if (n.kind == "task-op")
+      return taskOp(id);
+    if (n.kind == "await")
+      return await(id);
+    if (n.kind.starts_with("await"))
+      return awaitEvent(id);
     if (n.kind == "volatile") {
       auto addr = expr(c[0]);
       if (op == "volatile_load")
@@ -1581,7 +2213,7 @@ class Backend {
     } else if (n.kind == "return" && resultSlot) {
       into(c.front(), resultSlot);
       cleanup(0);
-      b.CreateRetVoid();
+      leave();
     } else if (n.kind == "return") {
       auto result = c.empty() ? nullptr : expr(c.front());
       cleanup(0);
@@ -1590,7 +2222,7 @@ class Backend {
       else if (entry)
         b.CreateRet(b.getInt32(0));
       else
-        b.CreateRetVoid();
+        leave();
     } else if (n.kind == "unsafe" || n.kind == "scope")
       block(c.front());
     else if (n.kind == "critical") {
@@ -1743,13 +2375,17 @@ class Backend {
     dropFlags.clear();
     unsigned hidden = fn->hasStructRetAttr() ? 1 : 0;
     resultSlot = hidden ? fn->getArg(0) : nullptr;
+    resultType = hidden ? fn->getParamStructRetType(0) : nullptr;
+    task = nodes[id].async ? &tasks.at(id) : nullptr;
     returnSlot = nullptr;
     returnBlock = nullptr;
     b.SetInsertPoint(label("entry"));
     if (di)
       debugFunction(id);
     auto &parts = nodes[id].children;
-    for (unsigned i = hidden; i < fn->arg_size(); ++i) {
+    if (task)
+      openTask(id);
+    for (unsigned i = hidden; !task && i < fn->arg_size(); ++i) {
       auto param = parts[i - hidden];
       if (large(type(param)))
         place(param, fn->getArg(i), i - hidden + 1);
@@ -1763,12 +2399,13 @@ class Backend {
       else if (entry)
         b.CreateRet(b.getInt32(0));
       else
-        b.CreateRetVoid();
+        leave();
     }
     if (returnBlock) {
       b.SetInsertPoint(returnBlock);
       b.CreateRet(b.CreateLoad(fn->getReturnType(), returnSlot));
     }
+    task = nullptr;
     b.SetCurrentDebugLocation({});
   }
   int execute(Text output) {
@@ -1947,6 +2584,9 @@ public:
       }
       for (size_t i = 0; i < pending.size(); ++i)
         lower(pending[i]);
+      for (auto &[id, t] : tasks)
+        buildFrame(t);
+      lowerExecutor();
       lowerPreemption();
       if (di)
         di->finalize();

@@ -67,6 +67,9 @@ class Ownership {
         use(s, c[1]);
       return;
     }
+    // The condition runs again after every wakeup.
+    if (n.kind == "await-until")
+      use(s, c[0]);
     if (n.kind == "unary") {
       use(s, c[0], n.value == "#unsafe" ? mode : Read);
       return;

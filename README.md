@@ -256,6 +256,13 @@ handlers. Host tests can run a handler at every possible moment.
 build/alloyc test examples/critical.alloy
 ```
 
+[Async functions](docs/async.md) run several tasks from fixed storage, woken
+by interrupts.
+
+```sh
+build/alloyc test examples/async.alloy
+```
+
 The [hardware abstraction layer](docs/hal.md) runs one UART echo on a simulated
 port and on the board. Device handles prevent reuse after closing, and a
 comparison checks that static traits add no instructions to `-O2` operations.
