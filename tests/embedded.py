@@ -52,6 +52,30 @@ class Embedded(unittest.TestCase):
             self.assertLessEqual(symbols["__bss_end"], 0x30007000)
             self.assertIn(b"Alloy ready", image)
 
+    def test_dma_receive(self):
+        module = root / "examples/frdm-mcxn947/uart_rx.alloy"
+        self.example("frdm-mcxn947/uart_rx.alloy")
+        good = "f :: (b: UartBuffer) -> Result(UartBuffer, UartRxError) { t := uart_rx_start(b, 4); return uart_rx_stop(t); }"
+        for source, error in [
+            (good, None),
+            ("f :: (b: UartBuffer) { t := uart_rx_start(b, 4); uart_rx_count(&b); }", "moved value"),
+            ("f :: (b: UartBuffer) { t := uart_rx_start(b, 4); u := uart_rx_start(b, 4); }", "moved value"),
+            ("f :: (t: UartTransfer) { a := uart_rx_stop(t); b := uart_rx_stop(t); }", "moved value"),
+            ("f :: (t: UartTransfer) -> u32 { return uart_rx_count(&t); }", "expected &UartBuffer"),
+            ("f :: (b: UartBuffer) -> u32 { p := &b; t := uart_rx_start(b, 4); return uart_rx_count(p); }", "active borrow"),
+            ("f :: () { b := UartBuffer.{4, 0}; }", "opaque outside"),
+            ("f :: () { t := UartTransfer.{4, 0}; }", "opaque outside"),
+            ("f :: () { rx_arm(0x30000000, 4); }", "requires #unsafe"),
+            ("f :: (b: UartBuffer) { t := rx_begin(b, 4, 0x30000000); }", "requires #unsafe"),
+            ("f :: (t: UartTransfer) { b := rx_end(t); }", "requires #unsafe"),
+            ("f :: () { rx_configure(); }", "requires #unsafe"),
+        ]:
+            with self.subTest(source=source):
+                result = subprocess.run([compiler, "check", "--target=" + m33, "-"], text=True, timeout=15,
+                                        input=f'#import "{module}";\n' + source, capture_output=True)
+                self.assertEqual(result.returncode != 0, error is not None, result.stderr)
+                self.assertIn(error or "", result.stderr)
+
     def test_interrupt_slots(self):
         board = root / "examples/frdm-mcxn947"
         flags = ["--target=" + m33]

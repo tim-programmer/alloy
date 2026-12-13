@@ -97,7 +97,8 @@ and reports an overflow. Repeat with `project -g` to check unoptimized code.
 
 ## SysTick, red LED and UART demo
 
-Build the separate [blink image](blink.alloy) and run its host model from
+Build the separate [blink image](blink.alloy), which shares its
+[board setup](board.alloy) with the UART receive example, and run its host model from
 the repository root.
 
 ```sh
@@ -129,6 +130,43 @@ The addresses and masks are based on the MCXN947 core 0 device headers,
 the SDK clock and reset drivers, and the FRDM-MCXN947 board definitions
 and hello_world pin mux. On the FRDM-MCXN947 the RAM demo reached SysTick, toggled GPIO0 bit 10
 and sent the startup and heartbeat messages over UART.
+
+## UART receive over DMA
+
+[uart_rx.alloy](uart_rx.alloy) receives from LPUART4 through eDMA0 channel 0.
+Starting a transfer moves the buffer away, so the program cannot read it or
+start twice while the hardware is writing.
+
+```c
+transfer := uart_rx_start(buffer, 16);   // buffer is gone
+while (!uart_rx_done(&transfer) && !timed_out()) { #unsafe wait_interrupt(); }
+buffer = uart_rx_stop(transfer)?;        // and back, with a byte count
+n := uart_rx_copy(&buffer, bytes[mut ..]);
+```
+
+`uart_rx_open` hands out the only buffer, once. `uart_rx_done` never blocks,
+so timeouts stay with the caller. `uart_rx_stop` also ends an unfinished
+transfer, and `uart_rx_count` and `uart_rx_faults` describe the result. If
+the DMA does not stop, it returns `.Stuck` and the buffer stays lost. Both
+types are opaque, so only this file can make them.
+
+The compiler does not protect against `#unsafe` access to the storage, other
+code using the same registers, or a transfer that is dropped instead of
+stopped. Dropping is safe for memory but loses the buffer. Use the module
+from one context, not from an interrupt handler. Only the 8-byte FIFO covers
+the time between transfers, so a sender that does not pause overruns it.
+
+[uart_echo.alloy](uart_echo.alloy) sends back each chunk and appends
+`<fault>` after an error. Load `uart_echo.elf` as described
+[below](#load-into-ram-with-linkserver), let it run, then close any serial
+terminal and run the check.
+
+```sh
+python3 examples/frdm-mcxn947/check_echo.py /dev/ttyACM0
+```
+
+The status word holds the byte count in its low half and the UART errors
+seen so far in bits 16 to 19.
 
 ### Add interrupt handlers
 

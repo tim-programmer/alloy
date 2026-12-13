@@ -1,0 +1,52 @@
+// Echo what arrives on the MCU-Link serial port, received over DMA.
+#import "uart_rx.alloy";
+
+CHUNK: u32 : 16;
+
+// Wait for a full chunk, an error or 50 ms. The tick bounds each sleep.
+receive_chunk :: (buffer: UartBuffer) -> Result(UartBuffer, UartRxError) {
+    transfer := uart_rx_start(buffer, CHUNK);
+    began := atomic_load(milliseconds);
+    while (!uart_rx_done(&transfer) && ticks_since(atomic_load(milliseconds), began) < 50) {
+        #unsafe wait_interrupt();
+    }
+    return uart_rx_stop(transfer);
+}
+
+echo :: (first: UartBuffer, status: &mut u32) -> Result(bool, UartRxError) {
+    mut buffer := first;
+    mut total: u32 = 0;
+    mut seen: u32 = 0;
+    while (true) {
+        buffer = receive_chunk(buffer)?;
+        mut bytes: [16]u8 = [0; 16];
+        n := uart_rx_copy(&buffer, bytes[mut ..]);
+        if (!uart_write(bytes[..n])) { return .Ok(false); }
+        if (uart_rx_faults(&buffer) != 0 && !uart_write("<fault>")) { return .Ok(false); }
+        // Bits 16 to 19 keep the UART errors, the low half counts bytes.
+        seen |= uart_rx_faults(&buffer) & 0xF0000;
+        total += uart_rx_count(&buffer);
+        #unsafe volatile_store(&mut *status, 0x100000 | seen | (total & 0xFFFF));
+    }
+    return .Ok(true);
+}
+
+firmware :: (status: &mut u32) {
+    #unsafe volatile_store(&mut *status, 1);
+    if (!configure_clock()) { return; }
+    configure_pins();
+    #unsafe volatile_store(&mut *status, 2);
+    if (!configure_uart()) { return; }
+    match (uart_rx_open()) {
+        .Some(buffer) => {
+            #unsafe volatile_store(&mut *status, 3);
+            if (!start_timer() || !uart_write("Alloy echo\r\n")) { return; }
+            #unsafe enable_interrupts();
+            match (echo(buffer, &mut *status)) {
+                .Ok(finished) => { #unsafe volatile_store(&mut *status, 4); },
+                .Err(e) => { #unsafe volatile_store(&mut *status, 5); },
+            }
+        },
+        .None => {},
+    }
+}

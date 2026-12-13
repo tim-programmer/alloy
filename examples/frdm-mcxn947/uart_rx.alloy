@@ -1,0 +1,311 @@
+// LPUART4 receive over eDMA0 channel 0, with the buffer lent to the hardware.
+//
+// UartBuffer is the right to read the storage, UartTransfer the right to
+// stop the DMA writing it. Only one of them ever exists, both are move-only
+// and only this file can make them.
+#import "board.alloy";
+
+#register(rw, 0x50081000) DMA_CSR: u32;
+#register(rw, 0x50081004) DMA_ERROR: u32;
+#register(rw, 0x50081008) DMA_INTERRUPT: u32;
+#register(rw, 0x50081014) DMA_SOURCE: u32;
+#register(ro, 0x5008000C) DMA_REQUESTS: u32;
+// Pairs of 16-bit descriptor fields are written as words, low half first.
+#register(rw, 0x50081020) TCD_SADDR: u32;
+#register(rw, 0x50081024) TCD_SOFF_ATTR: u32;
+#register(rw, 0x50081028) TCD_NBYTES: u32;
+#register(rw, 0x5008102C) TCD_SLAST: u32;
+#register(rw, 0x50081030) TCD_DADDR: u32;
+#register(rw, 0x50081034) TCD_DOFF_CITER: u32;
+#register(rw, 0x50081038) TCD_DLAST: u32;
+#register(rw, 0x5008103C) TCD_CSR_BITER: u32;
+#register(wo, 0x50006724) DMA_ROUTE_SET2: u32;
+#register(wo, 0xE000E100) IRQ_ENABLE0: u32;
+// The status register is read-only in board.alloy. Its flags clear on one.
+#register(wo, 0x500B4014) UART_STATUS_CLEAR: u32;
+#register(rw, 0x500B4028) UART_FIFO: u32;
+#register(rw, 0x500B402C) UART_WATER: u32;
+
+#foreign "C" {
+    dma_address :: (to: *mut u8) -> u32;
+    memory_barrier :: ();
+}
+
+UART_RX_CAPACITY: u32 : 64;
+
+// Bits returned by uart_rx_faults. The UART flags use their hardware place.
+UART_RX_BAD_LENGTH: u32 : 1;
+UART_RX_DMA_ERROR: u32 : 2;
+UART_RX_PARITY: u32 : 0x10000;
+UART_RX_FRAMING: u32 : 0x20000;
+UART_RX_NOISE: u32 : 0x40000;
+UART_RX_OVERRUN: u32 : 0x80000;
+
+#opaque UartBuffer :: struct { count: u32; faults: u32; }
+#opaque UartTransfer :: struct { length: u32; faults: u32; }
+UartRxError :: enum u8 { Stuck }
+
+mut UART_RX_STORAGE: [64]u8 = [0; 64];
+#shared uart_rx_claimed: u32 = 0;
+
+// Wakes wait_interrupt. Completion is read from the channel itself, so a
+// late interrupt cannot end the following transfer.
+#interrupt(17) EDMA_0_CH0_IRQHandler :: () {
+    #unsafe {
+        reg_store(DMA_INTERRUPT, 1);
+        memory_barrier();
+    }
+}
+
+// Helpers that could lend other memory to the DMA or disturb a running
+// transfer are unsafe, since importers can call every function here.
+#unsafe rx_configure :: () -> bool {
+    #unsafe {
+        // INPUTMUX and DMA0.
+        reg_store(CLOCK_SET0, 0x04001000);
+        reg_store(RESET_CLEAR0, 0x04001000);
+        reg_store(DMA_CSR, 0);
+        // A request source can only be changed through zero.
+        reg_store(DMA_SOURCE, 0);
+        reg_store(DMA_SOURCE, 77);
+        reg_store(DMA_ROUTE_SET2, 0x2000);
+        // The FIFO can only be configured with both directions off, so let
+        // the last transmitted byte leave first.
+        mut attempts := 100000;
+        while ((reg_load(UART_STATUS) & 0x400000) == 0) {
+            if (attempts == 0) { return false; }
+            attempts -= 1;
+        }
+        control := reg_load(UART_CONTROL);
+        reg_store(UART_CONTROL, 0);
+        reg_store(UART_BAUD, reg_load(UART_BAUD) & 0xFFDFFFFF);
+        reg_store(UART_WATER, 0);
+        // Enable and flush the receive FIFO.
+        reg_store(UART_FIFO, reg_load(UART_FIFO) | 0x4008);
+        reg_store(UART_STATUS_CLEAR, 0xF0000);
+        reg_store(UART_CONTROL, control | 0x40000);
+        reg_store(IRQ_ENABLE0, 2);
+    }
+    return true;
+}
+
+// Read and clear the receive errors. An overrun stops reception until then.
+rx_take_faults :: () -> u32 {
+    #unsafe {
+        faults := reg_load(UART_STATUS) & 0xF0000;
+        reg_store(UART_STATUS_CLEAR, faults);
+        return faults;
+    }
+}
+
+#unsafe rx_arm :: (address: u32, length: u32) {
+    #unsafe {
+        reg_store(DMA_CSR, 0x40000000);
+        reg_store(DMA_ERROR, 0x80000000);
+        reg_store(DMA_INTERRUPT, 1);
+        // One byte per request, from the UART data register.
+        reg_store(TCD_SADDR, 0x500B401C);
+        reg_store(TCD_SOFF_ATTR, 0);
+        reg_store(TCD_NBYTES, 1);
+        reg_store(TCD_SLAST, 0);
+        reg_store(TCD_DADDR, address);
+        reg_store(TCD_DOFF_CITER, (length << 16) | 1);
+        reg_store(TCD_DLAST, 0);
+        // Interrupt and stop accepting requests after the last byte.
+        reg_store(TCD_CSR_BITER, (length << 16) | 0xA);
+        reg_store(DMA_CSR, 1);
+        reg_store(UART_BAUD, reg_load(UART_BAUD) | 0x200000);
+    }
+}
+
+// Stop new requests at both ends and wait for a running one to finish.
+#unsafe rx_quiesce :: () -> bool {
+    #unsafe {
+        reg_store(UART_BAUD, reg_load(UART_BAUD) & 0xFFDFFFFF);
+        // Writing zero keeps the DONE flag.
+        reg_store(DMA_CSR, 0);
+        mut attempts := 100000;
+        while ((reg_load(DMA_CSR) & 0x80000000) != 0 || (reg_load(DMA_REQUESTS) & 1) != 0) {
+            if (attempts == 0) { return false; }
+            attempts -= 1;
+        }
+    }
+    return true;
+}
+
+// The remaining count reloads on completion, so DONE is checked first.
+rx_received :: (length: u32) -> u32 {
+    #unsafe {
+        if ((reg_load(DMA_CSR) & 0x40000000) != 0) { return length; }
+        return length - (reg_load(TCD_DOFF_CITER) >> 16);
+    }
+}
+
+rx_error :: () -> u32 {
+    if ((#unsafe reg_load(DMA_ERROR) & 0x80000000) != 0) { return UART_RX_DMA_ERROR; }
+    return 0;
+}
+
+#unsafe rx_begin :: (buffer: UartBuffer, length: u32, address: u32) -> UartTransfer {
+    if (length == 0 || length > UART_RX_CAPACITY) {
+        return UartTransfer.{0, UART_RX_BAD_LENGTH};
+    }
+    // Errors since the last transfer mean lost data, so report them with it.
+    faults := rx_take_faults();
+    #unsafe rx_arm(address, length);
+    return UartTransfer.{length, faults};
+}
+
+#unsafe rx_end :: (transfer: UartTransfer) -> Result(UartBuffer, UartRxError) {
+    if (transfer.length == 0) { return .Ok(UartBuffer.{0, transfer.faults}); }
+    if (!(#unsafe rx_quiesce())) { return .Err(.Stuck); }
+    faults := transfer.faults | rx_take_faults() | rx_error();
+    return .Ok(UartBuffer.{rx_received(transfer.length), faults});
+}
+
+// Call once, after configure_uart. Later calls return None.
+uart_rx_open :: () -> Option(UartBuffer) {
+    if (atomic_exchange(uart_rx_claimed, 1) != 0) { return .None; }
+    if (!(#unsafe rx_configure())) { return .None; }
+    return .Some(UartBuffer.{0, 0});
+}
+
+// Receive length bytes, 1 to UART_RX_CAPACITY. Any other length makes a
+// transfer that is done at once, with no data and UART_RX_BAD_LENGTH set.
+uart_rx_start :: (buffer: UartBuffer, length: u32) -> UartTransfer {
+    #unsafe {
+        address := dma_address(&mut UART_RX_STORAGE[0]);
+        memory_barrier();
+        return rx_begin(buffer, length, address);
+    }
+}
+
+// True once all bytes arrived or an error ended reception. Never blocks.
+uart_rx_done :: (transfer: &UartTransfer) -> bool {
+    if (transfer.length == 0) { return true; }
+    #unsafe {
+        return (reg_load(DMA_CSR) & 0x40000000) != 0 || rx_error() != 0
+            || (reg_load(UART_STATUS) & 0xF0000) != 0;
+    }
+}
+
+// End the transfer, finished or not, and take the buffer back. If the DMA
+// does not stop, the buffer stays lost, since it may still be written.
+uart_rx_stop :: (transfer: UartTransfer) -> Result(UartBuffer, UartRxError) {
+    ended := #unsafe rx_end(transfer);
+    // Nothing above reads the storage, so later reads see all the DMA wrote.
+    #unsafe memory_barrier();
+    return ended;
+}
+
+uart_rx_count :: (buffer: &UartBuffer) -> u32 { return buffer.count; }
+uart_rx_faults :: (buffer: &UartBuffer) -> u32 { return buffer.faults; }
+
+// Copy the received bytes that fit and return how many were copied.
+uart_rx_copy :: (buffer: &UartBuffer, to: []mut u8) -> u32 {
+    mut i: u32 = 0;
+    while (i < buffer.count && widen(usize, i) < to.len) {
+        to[i] = #unsafe UART_RX_STORAGE[i];
+        i += 1;
+    }
+    return i;
+}
+
+// Host tests live here because they build opaque values.
+// Test-only writable aliases. The model keeps one plain word per address,
+// so write-one-to-clear flags must be reset by hand.
+#register(rw, 0x500B4014) STATUS_MODEL: u32;
+#register(rw, 0x5008000C) REQUESTS_MODEL: u32;
+#register(ro, 0x50006724) ROUTE_MODEL: u32;
+
+#test open_once :: () {
+    #unsafe {
+        #assert(!rx_configure());
+        reg_store(STATUS_MODEL, 0x400000);
+        reg_store(UART_CONTROL, 0x80000);
+        match (uart_rx_open()) {
+            .Some(buffer) => { #assert(uart_rx_count(&buffer) == 0); },
+            .None => { #assert(false); },
+        }
+        #assert(reg_load(UART_CONTROL) == 0xC0000);
+        #assert(reg_load(DMA_SOURCE) == 77 && reg_load(ROUTE_MODEL) == 0x2000);
+        match (uart_rx_open()) {
+            .Some(buffer) => { #assert(false); },
+            .None => {},
+        }
+    }
+}
+
+#test descriptor :: () {
+    #unsafe {
+        reg_store(UART_BAUD, 0x0C000008);
+        rx_arm(0x30001234, 16);
+        #assert(reg_load(TCD_SADDR) == 0x500B401C && reg_load(TCD_DADDR) == 0x30001234);
+        #assert(reg_load(TCD_DOFF_CITER) == 0x00100001);
+        #assert(reg_load(TCD_CSR_BITER) == 0x0010000A);
+        #assert(reg_load(DMA_CSR) == 1 && reg_load(UART_BAUD) == 0x0C200008);
+        // Five bytes are still missing.
+        reg_store(TCD_DOFF_CITER, 0x00050001);
+        #assert(rx_received(16) == 11);
+        #assert(rx_quiesce());
+        #assert(reg_load(DMA_CSR) == 0 && reg_load(UART_BAUD) == 0x0C000008);
+        // After completion the counter holds the full length again.
+        reg_store(TCD_DOFF_CITER, 0x00100001);
+        reg_store(DMA_CSR, 0x40000000);
+        #assert(rx_received(16) == 16);
+    }
+}
+
+#test partial_transfer :: () {
+    #unsafe {
+        reg_store(STATUS_MODEL, 0);
+        reg_store(DMA_ERROR, 0);
+        reg_store(DMA_CSR, 1);
+        reg_store(TCD_DOFF_CITER, 0x00010001);
+        UART_RX_STORAGE[0] = 65; UART_RX_STORAGE[1] = 66; UART_RX_STORAGE[2] = 67;
+        transfer := UartTransfer.{4, UART_RX_NOISE};
+        #assert(!uart_rx_done(&transfer));
+        reg_store(STATUS_MODEL, UART_RX_OVERRUN);
+        #assert(uart_rx_done(&transfer));
+        match (rx_end(transfer)) {
+            .Ok(buffer) => {
+                #assert(uart_rx_count(&buffer) == 3);
+                #assert(uart_rx_faults(&buffer) == UART_RX_OVERRUN + UART_RX_NOISE);
+                mut small: [2]u8 = [0; 2];
+                #assert(uart_rx_copy(&buffer, small[mut ..]) == 2 && small[1] == 66);
+                mut large: [8]u8 = [0; 8];
+                #assert(uart_rx_copy(&buffer, large[mut ..]) == 3);
+                #assert(large[2] == 67 && large[3] == 0);
+            },
+            .Err(e) => { #assert(false); },
+        }
+    }
+}
+
+#test bad_length :: () {
+    mut length: u32 = 0;
+    while (length <= 65) {
+        transfer := #unsafe rx_begin(UartBuffer.{9, 0}, length, 0x30001000);
+        #assert(uart_rx_done(&transfer));
+        match (#unsafe rx_end(transfer)) {
+            .Ok(buffer) => {
+                #assert(uart_rx_count(&buffer) == 0);
+                #assert(uart_rx_faults(&buffer) == UART_RX_BAD_LENGTH);
+            },
+            .Err(e) => { #assert(false); },
+        }
+        length += 65;
+    }
+}
+
+// The buffer must not come back while the channel can still write it.
+#test stuck_channel :: () {
+    #unsafe {
+        reg_store(REQUESTS_MODEL, 1);
+        match (rx_end(UartTransfer.{4, 0})) {
+            .Ok(buffer) => { #assert(false); },
+            .Err(e) => { #assert(e == .Stuck); },
+        }
+        reg_store(REQUESTS_MODEL, 0);
+    }
+}

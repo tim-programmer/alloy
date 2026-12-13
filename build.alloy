@@ -12,10 +12,12 @@
             dir := "examples/frdm-mcxn947/";
             build_test(dir + "model.alloy");
             build_test(dir + "large_values.alloy");
+            build_test(dir + "uart_rx.alloy");
             if (board() == "frdm-mcxn947") {
                 build_flash(dir + "blink.alloy", "blink-flash", dir + "flash_start.S", dir + "flash.ld");
             }
             build_firmware(dir + "blink.alloy", "blink", dir + "blink_start.S", dir + "blink.ld");
+            build_firmware(dir + "uart_echo.alloy", "uart_echo", dir + "blink_start.S", dir + "blink.ld");
             build_firmware(dir + "diagnostic.alloy", "diagnostic", dir + "startup.S", dir + "ram.ld");
             build_firmware(dir + "large_values.alloy", "large_values", dir + "startup.S", dir + "ram.ld");
         }

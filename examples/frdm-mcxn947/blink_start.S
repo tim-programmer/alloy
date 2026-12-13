@@ -95,3 +95,18 @@ enable_interrupts:
 wait_interrupt:
     wfi
     bx lr
+
+// Give a buffer to the DMA controller. Passing its address out of Alloy also
+// makes the compiler assume that later foreign calls may change the buffer.
+.section .text.dma_address,"ax",%progbits
+.global dma_address
+.thumb_func
+dma_address:
+    bx lr
+
+.section .text.memory_barrier,"ax",%progbits
+.global memory_barrier
+.thumb_func
+memory_barrier:
+    dsb
+    bx lr
