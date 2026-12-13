@@ -1,0 +1,24 @@
+// The HAL side of the comparison made by compare.py. Device handles come
+// last so that both sides receive their other arguments the same way.
+#import "../../frdm-mcxn947/hal_echo.alloy";
+
+#generic(P: OutputPin)
+pulse_pin :: (pin: &mut P) {
+    P.set_high(&mut *pin);
+    P.set_low(&mut *pin);
+    P.toggle(&mut *pin);
+}
+#generic(S: SerialPort)
+receive_from :: (port: &mut S) -> Option(u8) { return S.try_receive(port); }
+#generic(S: SerialPort)
+fault_from :: (port: &mut S) -> bool { return S.take_fault(port); }
+
+pulse :: (led: &mut RedLed) { pulse_pin(led); }
+receive :: (uart: &mut BoardUart) -> Option(u8) { return receive_from(uart); }
+fault :: (uart: &mut BoardUart) -> bool { return fault_from(uart); }
+write :: (data: []u8, retries: u32, uart: &mut BoardUart) -> usize {
+    return serial_write(uart, data, retries);
+}
+step :: (echo: &mut Echo, uart: &mut BoardUart, led: &mut RedLed) -> bool {
+    return echo_step(echo, uart, led);
+}

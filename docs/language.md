@@ -696,8 +696,9 @@ storage and require no allocation.
 | Module | Functions |
 |---|---|
 | [bytes](../std/bytes.alloy) | `bytes_fill`, `bytes_equal`, `bytes_copy` (false without writing if short), `read_be32` |
-| [bits](../std/bits.alloy) | `field_mask`, `field_read`, `field_write` on u32 words, with bit zero at the low end |
+| [bits](../std/bits.alloy) | `field_mask`, `field_read`, `field_write` on u32 words, with bit zero at the low end, and `low_byte` |
 | [crc](../std/crc.alloy) | `crc32` over a byte slice |
+| [hal](../std/hal.alloy) | `OutputPin` and `SerialPort` traits for [portable drivers](hal.md), and `serial_write` |
 | [svd](../std/svd.alloy) | `svd_registers` [generates registers](svd.md) from a CMSIS-SVD file at compile time |
 | [time](../std/time.alloy) | `ticks_since` for a wrapping u32 counter and `systick_reload` for an exact tick rate |
 

@@ -1,0 +1,271 @@
+// Red LED and MCU-Link UART of the FRDM-MCXN947 for core 0 in secure state.
+//
+// BoardClocks, RedLed and BoardUart can only be made here. Each exists at
+// most once, so holding one is the right to use that hardware. They are
+// empty, so passing them around costs nothing.
+//
+// Do not combine this with board.alloy. Its functions configure the same
+// peripherals without asking for a handle.
+#import "../../std/bits.alloy";
+#import "../../std/hal.alloy";
+#import "../../std/svd.alloy";
+
+#run {
+    device := read_xml("mcxn947.svd");
+    // The description lists the non-secure addresses.
+    secure := 0x10000000;
+    #insert svd_registers(device, "SYSCON0", ["AHBCLKCTRLSET0", "AHBCLKCTRLSET1", "AHBCLKCTRLSET2",
+        "PRESETCTRLCLR0", "PRESETCTRLCLR1", "AHBCLKDIV", "FCCLKSEL4", "FLEXCOMMCLKDIV4"], secure);
+    #insert svd_registers(device, "SCG0", ["RCCR", "CSR"], secure);
+    #insert svd_registers(device, "PORT0", ["PCR10"], secure);
+    #insert svd_registers(device, "PORT1", ["PCR8", "PCR9"], secure);
+    // These act on the bits written as one. The description calls them
+    // readable, but a read-modify-write would make no sense.
+    #insert svd_registers(device, "GPIO0", ["PSOR:write-only", "PCOR:write-only", "PTOR:write-only",
+        "PDDR"], secure);
+    #insert svd_registers(device, "LP_FLEXCOMM4", ["PSELID"], secure);
+    #insert svd_registers(device, "LPUART4", ["BAUD", "STAT:read-only", "CTRL", "DATA"], secure);
+    // STAT mixes flags that clear on one with settings, so the generator
+    // only offers a read-only view. This driver keeps every setting at its
+    // reset value of zero, which makes a write of flags alone correct.
+    #insert register_decl("LPUART4_STAT_CLEAR", "wo", 0x500B4014, "u32");
+}
+
+// System clock bits in AHBCLKCTRL and PRESETCTRL.
+PORT_GPIO0_BITS: u32 : 0x86000;    // PORT0, PORT1 and GPIO0
+FLEXCOMM4_BIT: u32 : 0x8000;
+SCG_BIT: u32 : 0x04000000;
+LED_PIN: u32 : 0x400;              // GPIO0 pin 10
+
+#opaque BoardClocks :: struct {}
+#opaque RedLed :: struct {}
+#opaque BoardUart :: struct {}
+BoardError :: enum u8 { InUse, NotResponding }
+
+#shared clocks_claimed: u32 = 0;
+#shared led_claimed: u32 = 0;
+#shared uart_claimed: u32 = 0;
+
+// Unsafe initialization
+//
+// These functions change clocks, resets and pins without holding a handle.
+// Callers must own the named hardware and run on core 0 in secure
+// privileged mode. Only the open and close functions below should use them.
+
+// Run the core from the 12 MHz internal oscillator, undivided.
+#unsafe clocks_configure :: () -> bool {
+    #unsafe {
+        reg_store(SYSCON0_AHBCLKCTRLSET2, SCG_BIT);
+        reg_store(SCG0_RCCR, (reg_load(SCG0_RCCR) & ~SCG0_RCCR_SCS_MASK) | (2 << SCG0_RCCR_SCS_SHIFT));
+        mut attempts := 100000;
+        while ((reg_load(SCG0_CSR) & SCG0_CSR_SCS_MASK) != 2 << SCG0_CSR_SCS_SHIFT) {
+            if (attempts == 0) { return false; }
+            attempts -= 1;
+        }
+        reg_store(SYSCON0_AHBCLKDIV, 0);
+        attempts = 100000;
+        // Wait for the divider to settle at zero.
+        while ((reg_load(SYSCON0_AHBCLKDIV) & 0x800000FF) != 0) {
+            if (attempts == 0) { return false; }
+            attempts -= 1;
+        }
+        reg_store(SYSCON0_AHBCLKCTRLSET0, PORT_GPIO0_BITS);
+        reg_store(SYSCON0_PRESETCTRLCLR0, PORT_GPIO0_BITS);
+    }
+    return true;
+}
+
+// PDDR holds the direction of all pins of the port. The update is not
+// atomic, so no interrupt handler may change it meanwhile.
+#unsafe led_configure :: () {
+    #unsafe {
+        // Set the level first. The LED is active low and starts dark.
+        reg_store(GPIO0_PSOR, LED_PIN);
+        reg_store(PORT0_PCR10, 0);
+        reg_store(GPIO0_PDDR, reg_load(GPIO0_PDDR) | LED_PIN);
+    }
+}
+
+// 115200 baud, 8N1, both directions, without FIFO, DMA or interrupts.
+#unsafe uart_configure :: () -> bool {
+    #unsafe {
+        // Input buffer enabled, alternative 2.
+        reg_store(PORT1_PCR8, PORT1_PCR8_IBE_MASK | (2 << PORT1_PCR8_MUX_SHIFT));
+        reg_store(PORT1_PCR9, PORT1_PCR9_IBE_MASK | (2 << PORT1_PCR9_MUX_SHIFT));
+        reg_store(SYSCON0_FLEXCOMMCLKDIV4, 0);
+        reg_store(SYSCON0_FCCLKSEL4, 2);
+        reg_store(SYSCON0_AHBCLKCTRLSET1, FLEXCOMM4_BIT);
+        reg_store(SYSCON0_PRESETCTRLCLR1, FLEXCOMM4_BIT);
+        reg_store(LP_FLEXCOMM4_PSELID, 1);
+        if ((reg_load(LP_FLEXCOMM4_PSELID) & LP_FLEXCOMM4_PSELID_PERSEL_MASK) != 1) { return false; }
+        reg_store(LPUART4_CTRL, 0);
+        // Oversampling by 13 and a divider of 8 give 115385 baud.
+        reg_store(LPUART4_BAUD, (12 << LPUART4_BAUD_OSR_SHIFT) | (8 << LPUART4_BAUD_SBR_SHIFT));
+        reg_store(LPUART4_CTRL, LPUART4_CTRL_TE_MASK | LPUART4_CTRL_RE_MASK);
+    }
+    return true;
+}
+
+// Handles
+//
+// Opening claims the hardware once. Closing consumes the handle and allows
+// another claim. A handle that merely goes out of scope stays claimed and
+// its device keeps running.
+
+// The clocks stay configured for the rest of the program.
+clocks_open :: () -> Result(BoardClocks, BoardError) {
+    if (atomic_exchange(clocks_claimed, 1) != 0) { return .Err(.InUse); }
+    if (!(#unsafe clocks_configure())) {
+        atomic_store(clocks_claimed, 0);
+        return .Err(.NotResponding);
+    }
+    return .Ok(BoardClocks.{});
+}
+
+// Devices need running clocks, so opening one asks for proof of them.
+led_open :: (clocks: &BoardClocks) -> Result(RedLed, BoardError) {
+    if (atomic_exchange(led_claimed, 1) != 0) { return .Err(.InUse); }
+    #unsafe led_configure();
+    return .Ok(RedLed.{});
+}
+
+// Leaves the LED dark.
+led_close :: (led: RedLed) {
+    #unsafe reg_store(GPIO0_PSOR, LED_PIN);
+    atomic_store(led_claimed, 0);
+}
+
+uart_open :: (clocks: &BoardClocks) -> Result(BoardUart, BoardError) {
+    if (atomic_exchange(uart_claimed, 1) != 0) { return .Err(.InUse); }
+    if (!(#unsafe uart_configure())) {
+        atomic_store(uart_claimed, 0);
+        return .Err(.NotResponding);
+    }
+    return .Ok(BoardUart.{});
+}
+
+// Stops both directions at once. Bytes still in the transmitter are lost.
+uart_close :: (uart: BoardUart) {
+    #unsafe reg_store(LPUART4_CTRL, 0);
+    atomic_store(uart_claimed, 0);
+}
+
+// Operations. Each is one or two volatile accesses.
+
+led_high :: (led: &mut RedLed) { #unsafe reg_store(GPIO0_PSOR, LED_PIN); }
+led_low :: (led: &mut RedLed) { #unsafe reg_store(GPIO0_PCOR, LED_PIN); }
+led_toggle :: (led: &mut RedLed) { #unsafe reg_store(GPIO0_PTOR, LED_PIN); }
+
+#impl OutputPin for RedLed {
+    set_high = led_high;
+    set_low = led_low;
+    toggle = led_toggle;
+}
+
+uart_try_send :: (uart: &mut BoardUart, byte: u8) -> bool {
+    #unsafe {
+        if ((reg_load(LPUART4_STAT) & LPUART4_STAT_TDRE_MASK) == 0) { return false; }
+        reg_store(LPUART4_DATA, widen(u32, byte));
+    }
+    return true;
+}
+
+uart_try_receive :: (uart: &mut BoardUart) -> Option(u8) {
+    #unsafe {
+        if ((reg_load(LPUART4_STAT) & LPUART4_STAT_RDRF_MASK) == 0) { return .None; }
+        return .Some(low_byte(reg_load(LPUART4_DATA)));
+    }
+}
+
+// Overrun, noise, framing and parity. An overrun blocks reception until
+// its flag is cleared.
+uart_take_fault :: (uart: &mut BoardUart) -> bool {
+    #unsafe {
+        seen := reg_load(LPUART4_STAT) & (LPUART4_STAT_OR_MASK | LPUART4_STAT_NF_MASK
+            | LPUART4_STAT_FE_MASK | LPUART4_STAT_PF_MASK);
+        if (seen == 0) { return false; }
+        reg_store(LPUART4_STAT_CLEAR, seen);
+        return true;
+    }
+}
+
+#impl SerialPort for BoardUart {
+    try_send = uart_try_send;
+    try_receive = uart_try_receive;
+    take_fault = uart_take_fault;
+}
+
+// Host tests. These aliases reach registers that the driver cannot write or
+// read. The model keeps one plain word per address without side effects.
+#register(wo, 0x50044010) CSR_MODEL: u32;
+#register(wo, 0x500B4014) STAT_MODEL: u32;
+#register(ro, 0x50096044) PSOR_MODEL: u32;
+#register(ro, 0x50096048) PCOR_MODEL: u32;
+#register(ro, 0x5009604C) PTOR_MODEL: u32;
+
+#test clocks_open_once :: () {
+    // The clock switch never completes, and the claim is returned.
+    match (clocks_open()) {
+        .Ok(clocks) => { #assert(false); },
+        .Err(e) => { #assert(e == .NotResponding); },
+    }
+    #unsafe reg_store(CSR_MODEL, 0x02000000);
+    match (clocks_open()) { .Ok(clocks) => {}, .Err(e) => { #assert(false); }, }
+    #assert(#unsafe reg_load(SCG0_RCCR) == 0x02000000);
+    match (clocks_open()) {
+        .Ok(clocks) => { #assert(false); },
+        .Err(e) => { #assert(e == .InUse); },
+    }
+}
+
+#test led_is_exclusive :: () {
+    clocks := BoardClocks.{};
+    #unsafe reg_store(GPIO0_PDDR, 1);
+    match (led_open(&clocks)) {
+        .Ok(led) => {
+            #unsafe { #assert(reg_load(GPIO0_PDDR) == 0x401 && reg_load(PSOR_MODEL) == 0x400); }
+            match (led_open(&clocks)) {
+                .Ok(second) => { #assert(false); },
+                .Err(e) => { #assert(e == .InUse); },
+            }
+            mut pin := led;
+            led_low(&mut pin);
+            led_toggle(&mut pin);
+            #unsafe { #assert(reg_load(PCOR_MODEL) == 0x400 && reg_load(PTOR_MODEL) == 0x400); }
+            led_close(pin);
+        },
+        .Err(e) => { #assert(false); },
+    }
+    match (led_open(&clocks)) { .Ok(led) => {}, .Err(e) => { #assert(false); }, }
+}
+
+#test uart_transfers :: () {
+    clocks := BoardClocks.{};
+    match (uart_open(&clocks)) {
+        .Ok(opened) => {
+            mut uart := opened;
+            #unsafe {
+                #assert(reg_load(LPUART4_BAUD) == 0x0C000008 && reg_load(LPUART4_CTRL) == 0xC0000);
+                #assert(reg_load(PORT1_PCR8) == 0x1200 && reg_load(PORT1_PCR9) == 0x1200);
+                reg_store(LPUART4_DATA, 0);
+            }
+            #assert(serial_write(&mut uart, "x", 10) == 0);
+            #assert(#unsafe reg_load(LPUART4_DATA) == 0);
+            match (uart_try_receive(&mut uart)) { .Some(b) => { #assert(false); }, .None => {}, }
+            #unsafe reg_store(STAT_MODEL, 0x800000);
+            #assert(serial_write(&mut uart, "xyz", 0) == 3);
+            #assert(#unsafe reg_load(LPUART4_DATA) == 122);
+            // Flags above the data bits do not reach the byte.
+            #unsafe { reg_store(STAT_MODEL, 0x200000); reg_store(LPUART4_DATA, 0x83A5); }
+            match (uart_try_receive(&mut uart)) { .Some(b) => { #assert(b == 0xA5); }, .None => { #assert(false); }, }
+            #assert(!uart_take_fault(&mut uart));
+            #unsafe reg_store(STAT_MODEL, 0x2A0000);
+            #assert(uart_take_fault(&mut uart));
+            // Only the flags are written back, not the settings or RDRF.
+            #assert(#unsafe reg_load(LPUART4_STAT) == 0xA0000);
+            uart_close(uart);
+            #assert(#unsafe reg_load(LPUART4_CTRL) == 0);
+        },
+        .Err(e) => { #assert(false); },
+    }
+}

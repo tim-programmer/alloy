@@ -1,0 +1,28 @@
+// Echo bytes from the MCU-Link serial port through the HAL. The red LED
+// toggles for each byte. See ../hal/sim.alloy for the same logic on the host.
+#import "hal.alloy";
+#import "../hal/echo.alloy";
+
+run :: (status: &mut u32) -> Result(bool, BoardError) {
+    clocks := clocks_open()?;
+    mut led := led_open(&clocks)?;
+    mut uart := uart_open(&clocks)?;
+    #unsafe volatile_store(&mut *status, 1);
+    if (serial_write(&mut uart, "Alloy HAL echo\r\n", 100000) != 16) { return .Ok(false); }
+    #unsafe volatile_store(&mut *status, 2);
+    mut echo := Echo.{0, false};
+    while (true) {
+        echo_step(&mut echo, &mut uart, &mut led);
+        if (uart_take_fault(&mut uart)) { #unsafe volatile_store(&mut *status, 3); }
+    }
+    return .Ok(true);
+}
+
+// Status 1 means open, 2 echoing, 3 echoing after a receive error.
+// 0xBAD01 is an unfinished greeting and 0xBAD02 a device that failed to open.
+firmware :: (status: &mut u32) {
+    match (run(&mut *status)) {
+        .Ok(finished) => { #unsafe volatile_store(&mut *status, 0xBAD01); },
+        .Err(e) => { #unsafe volatile_store(&mut *status, 0xBAD02); },
+    }
+}

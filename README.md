@@ -249,6 +249,16 @@ build/alloyc test examples/frdm-mcxn947/model.alloy
 examples/frdm-mcxn947/blink.sh
 ```
 
+The [hardware abstraction layer](docs/hal.md) runs one UART echo on a simulated
+port and on the board. Device handles prevent reuse after closing, and a
+comparison checks that static traits add no instructions to `-O2` operations.
+
+```sh
+build/alloyc test examples/hal/sim.alloy
+build/alloyc project --target=thumbv8m.main-none-eabi hal.build.alloy
+python3 examples/hal/compare/compare.py build/alloyc
+```
+
 ## FRDM-MCXN947 diagnostic
 
 [Build the RAM-only image](examples/frdm-mcxn947/README.md#ram-diagnostic) for core 0 with

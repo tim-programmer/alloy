@@ -35,6 +35,8 @@ class Backend {
   Function *fn = nullptr;
   // Caller-provided storage when the current function returns a large value.
   Value *resultSlot = nullptr;
+  AllocaInst *returnSlot = nullptr;
+  BasicBlock *returnBlock = nullptr;
   bool testing = false;
   bool entry = false;
 
@@ -686,6 +688,21 @@ class Backend {
     IRBuilder<> alloc(&fn->getEntryBlock(), fn->getEntryBlock().begin());
     return alloc.CreateAlloca(t);
   }
+  // Return a value. Aggregates go through one slot and one return block. LLVM
+  // would otherwise merge several returns into a phi of whole aggregates that
+  // it cannot look into, and inlined callers would test Option tags again.
+  void giveBack(Value *result) {
+    if (!result->getType()->isAggregateType()) {
+      b.CreateRet(result);
+      return;
+    }
+    if (!returnBlock) {
+      returnSlot = scratch(result->getType());
+      returnBlock = label("return");
+    }
+    b.CreateStore(result, returnSlot);
+    b.CreateBr(returnBlock);
+  }
   // Visit every element with a loop. A memset or memcpy intrinsic could need a
   // C library, which freestanding images do not have.
   template <typename Body> void eachElement(uint64_t count, Body body) {
@@ -1049,7 +1066,7 @@ class Backend {
       } else {
         auto failure = pack(fn->getReturnType(), 1, error);
         cleanup(0);
-        b.CreateRet(failure);
+        giveBack(failure);
       }
       b.SetInsertPoint(good);
       return unpack(value, type(id));
@@ -1394,7 +1411,7 @@ class Backend {
       auto result = c.empty() ? nullptr : expr(c.front());
       cleanup(0);
       if (result)
-        b.CreateRet(result);
+        giveBack(result);
       else if (entry)
         b.CreateRet(b.getInt32(0));
       else
@@ -1544,6 +1561,8 @@ class Backend {
     dropFlags.clear();
     unsigned hidden = fn->hasStructRetAttr() ? 1 : 0;
     resultSlot = hidden ? fn->getArg(0) : nullptr;
+    returnSlot = nullptr;
+    returnBlock = nullptr;
     b.SetInsertPoint(label("entry"));
     if (di)
       debugFunction(id);
@@ -1563,6 +1582,10 @@ class Backend {
         b.CreateRet(b.getInt32(0));
       else
         b.CreateRetVoid();
+    }
+    if (returnBlock) {
+      b.SetInsertPoint(returnBlock);
+      b.CreateRet(b.CreateLoad(fn->getReturnType(), returnSlot));
     }
     b.SetCurrentDebugLocation({});
   }

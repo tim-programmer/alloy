@@ -7,6 +7,8 @@ import subprocess
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("mcxn", type=Path, help="MCXN directory containing MCXN947 and periph")
 parser.add_argument("cmsis", type=Path, help="CMSIS Core/Include directory")
+parser.add_argument("--compiler", type=Path, default=Path(__file__).parents[2] / "build/alloyc",
+                    help="alloyc, used to expand the registers generated for hal.alloy")
 args = parser.parse_args()
 
 registers = {
@@ -85,9 +87,31 @@ for name, reg in registers.items():
     if name in pairs:
         high = "DMA0->CH[0]." + pairs[name]
         checks.append(f'_Static_assert((uintptr_t)&({high}) == {addresses[name]}u + 2, "{name} high");')
+# Registers and the field constants used by the HAL come from the SVD file.
+# Array elements lose their index in C, as in AHBCLKCTRLSET[0].
+hal = (here / "hal.alloy").read_text().split("// Host tests.")[0]
+tree = subprocess.run([args.compiler, "expand", "--target=thumbv8m.main-none-eabi", here / "hal.alloy"],
+                      check=True, capture_output=True, text=True).stdout
+generated = 0
+for name, addr in re.findall(r"\(register (\w+) \(access \w+\) \(literal (\w+)\)", tree):
+    if name.endswith("_MODEL"):
+        continue
+    stem = name.removesuffix("_CLEAR")
+    peripheral, reg = re.match(r"(LP_FLEXCOMM4|[A-Z0-9]+)_(\w+)", stem).groups()
+    reg = re.sub(r"(\d+)$", r"[\1]", reg)
+    checks.append(f'_Static_assert((uintptr_t)&({peripheral}->{reg}) == {addr}u, "{name}");')
+    checks.append(f'_Static_assert(sizeof({peripheral}->{reg}) == 4, "{name} width");')
+    generated += 1
+values = dict(re.findall(r"\(constant (\w+) \(type u32\) \(literal (\d+)\)\)", tree))
+fields = sorted(set(re.findall(r"\b\w+_(?:MASK|SHIFT)\b", hal)))
+for name in fields:
+    peripheral, rest = re.match(r"(LP_FLEXCOMM|[A-Z]+)\d+_(\w+)", name).groups()
+    macro = peripheral + "_" + re.sub(r"^([A-Z]+)\d+_", r"\1_", rest)
+    checks.append(f'_Static_assert({macro} == {values[name]}u, "{name}");')
 subprocess.run(["arm-none-eabi-gcc", "-mcpu=cortex-m33", "-mthumb", "-mcmse",
                 "-DCPU_MCXN947VDF_cm33_core0", "-I", args.mcxn / "MCXN947",
                 "-I", args.mcxn / "periph", "-I", args.cmsis,
                 "-std=c11", "-fsyntax-only", "-x", "c", "-"],
                check=True, text=True, input="\n".join(checks))
 print(f"Verified {len(registers)} register addresses and widths, vector count and GPIO mux")
+print(f"Verified {generated} generated register addresses and {len(fields)} field constants of hal.alloy")

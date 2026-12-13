@@ -1,0 +1,23 @@
+// Echo received bytes and toggle an output for each, on any device.
+#import "../../std/hal.alloy";
+
+// A received byte stays here until the transmitter accepts it.
+Echo :: struct { byte: u8; waiting: bool; }
+
+// Moves at most one byte and never waits. True once a byte was sent back.
+#generic(S: SerialPort, P: OutputPin)
+echo_step :: (echo: &mut Echo, port: &mut S, pin: &mut P) -> bool {
+    if (!echo.waiting) {
+        match (S.try_receive(&mut *port)) {
+            .Some(byte) => {
+                echo.byte = byte;
+                echo.waiting = true;
+                P.toggle(&mut *pin);
+            },
+            .None => { return false; },
+        }
+    }
+    if (!S.try_send(&mut *port, echo.byte)) { return false; }
+    echo.waiting = false;
+    return true;
+}

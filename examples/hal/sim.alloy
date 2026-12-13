@@ -1,0 +1,122 @@
+// Host devices with scripted behavior, and tests of the portable code.
+#import "echo.alloy";
+
+SimPin :: struct { high: bool; changes: u32; }
+
+sim_set :: (pin: &mut SimPin, high: bool) {
+    if (pin.high != high) { pin.changes += 1; }
+    pin.high = high;
+}
+sim_high :: (pin: &mut SimPin) { sim_set(&mut *pin, true); }
+sim_low :: (pin: &mut SimPin) { sim_set(&mut *pin, false); }
+sim_toggle :: (pin: &mut SimPin) {
+    next := !pin.high;
+    sim_set(&mut *pin, next);
+}
+
+#impl OutputPin for SimPin {
+    set_high = sim_high;
+    set_low = sim_low;
+    toggle = sim_toggle;
+}
+
+// Receives a fixed script. The transmitter is busy for `busy` attempts
+// after each byte it accepts.
+SimSerial :: struct {
+    input: [8]u8; arrived: usize; taken: usize;
+    output: [8]u8; sent: usize;
+    busy: u32; wait: u32;
+    fault: bool;
+}
+
+sim_serial :: (input: [8]u8, arrived: usize, busy: u32) -> SimSerial {
+    return SimSerial.{input, arrived, 0, [0; 8], 0, busy, 0, false};
+}
+
+sim_send :: (port: &mut SimSerial, byte: u8) -> bool {
+    if (port.wait != 0) {
+        port.wait -= 1;
+        return false;
+    }
+    if (port.sent == port.output.len) { return false; }
+    port.output[port.sent] = byte;
+    port.sent += 1;
+    port.wait = port.busy;
+    return true;
+}
+
+sim_receive :: (port: &mut SimSerial) -> Option(u8) {
+    if (port.taken == port.arrived) { return .None; }
+    byte := port.input[port.taken];
+    port.taken += 1;
+    return .Some(byte);
+}
+
+sim_fault :: (port: &mut SimSerial) -> bool {
+    seen := port.fault;
+    port.fault = false;
+    return seen;
+}
+
+#impl SerialPort for SimSerial {
+    try_send = sim_send;
+    try_receive = sim_receive;
+    take_fault = sim_fault;
+}
+
+#test echoes_in_order :: () {
+    mut port := sim_serial([65, 66, 67, 0, 0, 0, 0, 0], 3, 2);
+    mut pin := SimPin.{false, 0};
+    mut echo := Echo.{0, false};
+    mut steps := 0;
+    while (port.sent < 3) {
+        echo_step(&mut echo, &mut port, &mut pin);
+        steps += 1;
+        #assert(steps < 20);
+    }
+    #assert(port.output[0] == 65 && port.output[1] == 66 && port.output[2] == 67);
+    // One step per byte, and two more for each time the transmitter was busy.
+    #assert(steps == 7 && pin.changes == 3 && pin.high);
+    #assert(!echo_step(&mut echo, &mut port, &mut pin) && pin.changes == 3);
+}
+
+// A byte taken from the receiver survives a blocked transmitter.
+#test keeps_pending_byte :: () {
+    mut port := sim_serial([9, 8, 0, 0, 0, 0, 0, 0], 2, 0);
+    port.wait = 3;
+    mut pin := SimPin.{false, 0};
+    mut echo := Echo.{0, false};
+    mut blocked := 0;
+    while (!echo_step(&mut echo, &mut port, &mut pin)) {
+        #assert(port.taken == 1 && pin.changes == 1);
+        blocked += 1;
+    }
+    #assert(blocked == 3 && port.output[0] == 9);
+}
+
+#test write_is_bounded :: () {
+    mut port := sim_serial([0; 8], 0, 2);
+    #assert(serial_write(&mut port, "abc", 2) == 3);
+    #assert(port.output[2] == 99);
+    // One retry too few stops after the first byte.
+    mut slow := sim_serial([0; 8], 0, 2);
+    #assert(serial_write(&mut slow, "abc", 1) == 1);
+    #assert(serial_write(&mut slow, "", 0) == 0);
+    mut full := sim_serial([0; 8], 0, 0);
+    #assert(serial_write(&mut full, "0123456789", 5) == 8);
+}
+
+#test faults_clear :: () {
+    mut port := sim_serial([0; 8], 0, 0);
+    port.fault = true;
+    #assert(sim_fault(&mut port) && !sim_fault(&mut port));
+}
+
+#test pin_levels :: () {
+    mut pin := SimPin.{false, 0};
+    sim_high(&mut pin);
+    sim_high(&mut pin);
+    #assert(pin.high && pin.changes == 1);
+    sim_low(&mut pin);
+    #assert(!pin.high && pin.changes == 2);
+}

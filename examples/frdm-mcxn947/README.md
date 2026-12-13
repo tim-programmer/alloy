@@ -131,6 +131,30 @@ the SDK clock and reset drivers, and the FRDM-MCXN947 board definitions
 and hello_world pin mux. On the FRDM-MCXN947 the RAM demo reached SysTick, toggled GPIO0 bit 10
 and sent the startup and heartbeat messages over UART.
 
+## UART echo through the HAL
+
+[hal_echo.alloy](hal_echo.alloy) polls LPUART4, sends back each byte and
+toggles the red LED. It uses the [HAL](../../docs/hal.md) with registers
+generated from [mcxn947.svd](mcxn947.svd) instead of `board.alloy`. This
+image is not part of the default project and has not been run on a board.
+
+```sh
+build/alloyc test examples/frdm-mcxn947/hal.alloy
+build/alloyc project --target=thumbv8m.main-none-eabi hal.build.alloy
+```
+
+Load `build/alloy/thumbv8m.main-none-eabi/hal_echo.elf` as described
+[below](#load-into-ram-with-linkserver). It should print `Alloy HAL echo`.
+`alloy_status` is 1 once the devices are open, 2 while echoing and 3 after a
+receive error. `0xBAD01` means that the greeting timed out, `0xBAD02` that
+the clocks or the UART did not respond.
+
+`mcxn947.svd` is an extract of NXP's device description under its
+[BSD license](mcxn947.svd.LICENSE), made with
+[extract_svd.py](extract_svd.py). `check_sdk.py` also compares the generated
+addresses and masks with NXP's headers. It needs a built `alloyc`, or its
+path in `--compiler`.
+
 ## UART receive over DMA
 
 [uart_rx.alloy](uart_rx.alloy) receives from LPUART4 through eDMA0 channel 0.

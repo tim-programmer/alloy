@@ -1,0 +1,11 @@
+// Opt-in build of the hardware abstraction example. The default project
+// does not include it. Run from the repository root with
+// build/alloyc project --target=thumbv8m.main-none-eabi hal.build.alloy
+#run {
+    dir := "examples/frdm-mcxn947/";
+    build_test("examples/hal/sim.alloy");
+    build_test(dir + "hal.alloy");
+    if (target() == "thumbv8m.main-none-eabi") {
+        build_firmware(dir + "hal_echo.alloy", "hal_echo", dir + "startup.S", dir + "ram.ld");
+    }
+}
