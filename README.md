@@ -184,3 +184,15 @@ with the Alloy object. Imported C calls require `#unsafe`.
 `examples/frdm-mcxn947/build.sh`. It uses the Alloy object, a minimal startup
 file and a linker script. The regression suite verifies the ELF and vector
 table with LLD, llvm-nm and llvm-objcopy. No connected hardware is required.
+
+## Inspect generated code
+
+```sh
+build/alloyc expand examples/generics.alloy
+build/alloyc test examples/generics.alloy
+build/alloyc check --target=thumbv8m.main-none-eabi examples/reflection.alloy
+```
+
+Use [generic templates](examples/generics.alloy) to specialize functions
+and structs with `#insert`. Check target-specific sizes, offsets, alignment
+and field counts with [compile-time assertions](examples/reflection.alloy).

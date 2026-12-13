@@ -185,7 +185,7 @@ the left operand is writable belongs to semantic analysis.
 
 The current parser limits recursive nesting to 256 active block, type and
 expression levels. The driver displays up to 20 errors per input. Compile-time
-execution is limited to the subset below. Code insertion remains future work.
+execution is limited to the subset below. Code insertion uses explicit generic instantiation as described below.
 
 ## Aggregate values
 
@@ -326,3 +326,22 @@ exercises signed and unsigned narrow arguments and a writable C pointer.
 pointee. The programmer is responsible for address validity, alignment,
 width and any effects of device access. The operations do not provide
 atomicity or inter-core synchronization.
+
+## Generic declarations and insertion
+
+```c
+#generic(T: type, N: usize)
+Buffer :: struct { data: [N]T; }
+#insert Buffer(u8, 16) as Bytes;
+#assert(size_of(Bytes) == 16);
+```
+
+`#generic` accepts named type and unsigned integer parameters on a
+function or struct. Use `#insert` at module scope with type arguments or
+integer literals and a fresh declaration name. The compiler clones the
+syntax tree, substitutes arguments, and redirects recursive calls to the
+generated name. Only instantiated bodies undergo semantic checking.
+Each specialization follows the same safety checks as ordinary source.
+`alloyc expand` prints the merged tree after specialization and before
+checking. This subset does not accept arbitrary text from a build script
+or implement general compile-time AST manipulation.

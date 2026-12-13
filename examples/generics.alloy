@@ -1,0 +1,22 @@
+#generic(T: type, N: usize)
+Buffer :: struct {
+    data: [N]T;
+}
+
+#generic(T: type)
+larger :: (a: T, b: T) -> T {
+    if (a > b) { return a; }
+    return b;
+}
+
+#insert Buffer(u8, 4) as Bytes;
+#insert larger(u8) as max_byte;
+#insert larger(f32) as max_float;
+
+#assert(size_of(Bytes) == 4);
+
+#test generated :: () {
+    buf := Bytes.{[3, 7, 2, 5]};
+    #assert(max_byte(buf.data[0], buf.data[1]) == 7);
+    #assert(max_float(-1.5f, 3.0f) == 3.0f);
+}

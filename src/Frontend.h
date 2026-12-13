@@ -84,6 +84,7 @@ void checkOwnership(const Tree &tree, const Analysis &analysis,
                     Diagnostics &diag);
 void reflect(const Tree &tree, Analysis &analysis, Diagnostics &diag);
 void evaluate(const Tree &tree, Analysis &analysis, Diagnostics &diag);
+Tree expand(Tree tree, Diagnostics &diag);
 Tree loadImports(Tree tree, Text path, Target target, Diagnostics &diag);
 Analysis check(const Tree &tree, Diagnostics &diag, Target target);
 int generate(const Tree &tree, const Analysis &analysis, Diagnostics &diag,

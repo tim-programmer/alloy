@@ -223,6 +223,49 @@ class Parser {
   }
   Id declaration() {
     size_t start = pos;
+    if (eat("#generic")) {
+      Guard guard(*this);
+      expect("(");
+      std::vector<Id> parts;
+      do {
+        auto p = pos;
+        auto key = name();
+        expect(":");
+        if (!eat("type") && !eat("usize"))
+          fail("expected type or usize parameter");
+        parts.push_back(node(
+            p, tokens[pos - 1].text == "type" ? "type-param" : "size-param",
+            key));
+      } while (eat(","));
+      expect(")");
+      if (current().kind != Kind::Name || at(1) != "::")
+        fail("expected generic function or struct");
+      auto body = declaration();
+      auto &def = tree.nodes[body];
+      if (def.kind != "function" && def.kind != "struct")
+        fail("expected generic function or struct");
+      parts.push_back(body);
+      return node(start, "generic", def.value, std::move(parts));
+    }
+    if (eat("#insert")) {
+      auto key = name();
+      expect("(");
+      std::vector<Id> parts;
+      do {
+        if (current().kind == Kind::Integer) {
+          auto p = pos++;
+          parts.push_back(node(p, "literal", tokens[p].text));
+        } else
+          parts.push_back(type());
+      } while (eat(","));
+      expect(")");
+      expect("as");
+      auto p = pos;
+      auto alias = name();
+      parts.push_back(node(p, "alias", alias));
+      expect(";");
+      return node(start, "insert", key, std::move(parts));
+    }
     if (eat("#import") || eat("#c_import")) {
       if (current().kind != Kind::String)
         fail("expected quoted import path");
