@@ -1,0 +1,45 @@
+// Large values travel through hidden pointers. Each case depends on them still
+// behaving as independent copies. Run by tests/backend.py.
+Big :: struct { data: [400]i32; tag: u8; }
+Row :: struct { a: u8; b: [100]i32; }
+Grid :: struct { rows: #soa [3]Row; on: bool; }
+Fail :: enum u8 { low, high }
+#shared seen: u32 = 0;
+mut GLOBAL: [400]i32 = [1; 400];
+TABLE :: #run table();
+table :: () -> [400]i32 { mut r := [0; 400]; mut i := 0; while (i < 400) { r[i] = i; i += 1; } return r; }
+reversed :: (a: &[400]i32) -> [400]i32 { mut r := [0; 400]; mut i := 0; while (i < 400) { r[i] = a[399 - i]; i += 1; } return r; }
+shifted :: () -> [400]i32 { mut r := [0; 400]; mut i := 0; #unsafe { while (i < 400) { r[i] = GLOBAL[399 - i] + i; i += 1; } } return r; }
+bump :: (mut a: [400]i32) -> i32 { a[0] += 1; return a[0]; }
+note :: (a: [400]u32) { atomic_store(seen, atomic_load(seen) * 10 + a[399]); }
+later :: () { mut x: [400]u32 = [1; 400]; defer note(x); x = [7; 400]; }
+looped :: () { mut i: u32 = 1; while (i < 4) { mut x: [400]u32 = [0; 400]; x[399] = i; defer note(x); i += 1; } }
+make :: (n: i32) -> Big { mut d := [0; 400]; d[399] = n; return Big.{d, 5}; }
+pass :: (b: Big) -> Big { return b; }
+tryit :: (n: i32) -> Result(Big, Fail) { if (n < 0) { return .Err(.low); } return .Ok(make(n)); }
+chain :: (n: i32) -> Result([300]u16, Fail) { b := tryit(n)?; mut r: [300]u16 = [2; 300]; if (b.data[399] == 9) { r[0] = 9; } return .Ok(r); }
+small :: (n: i32) -> Result(u8, Fail) { b := tryit(n)?; return .Ok(b.tag); }
+count :: (n: i32) -> Option(Big) { defer bump_seen(); if (n == 0) { return .None; } return .Some(make(n)); }
+bump_seen :: () { atomic_add(seen, 1); }
+fact :: (n: i32, b: Big) -> Big { if (n == 0) { return b; } mut next := b; next.data[n] = n; return fact(n - 1, next); }
+two :: (a: [400]i32, b: &i32, c: [400]i32) -> i32 { return a[0] + *b + c[1]; }
+#test assign :: () { mut x := [0; 400]; x[0] = 1; x[399] = 3; x = reversed(&x); #assert(x[0] == 3 && x[399] == 1 && x[1] == 0); }
+#test global :: () { #unsafe { GLOBAL[399] = 5; GLOBAL = shifted(); #assert(GLOBAL[0] == 5 && GLOBAL[399] == 400 && GLOBAL[200] == 201); } }
+#test deferred :: () { later(); #assert(atomic_load(seen) == 1); }
+#test deferred_loop :: () { looped(); #assert(atomic_load(seen) == 123); }
+#test constant :: () { #assert(bump(TABLE) == 1); #assert(read_table() == 0); }
+read_table :: () -> i32 { return TABLE[0] + TABLE[399] - 399; }
+#test structs :: () { b := pass(pass(make(9))); #assert(b.data[399] == 9 && b.data[0] == 0 && b.tag == 5); #assert(make(4).data[399] == 4); make(3); }
+#test results :: () {
+  match (chain(9)) { .Ok(v) => { #assert(v[0] == 9 && v[299] == 2); }, .Err(e) => { #assert(false); }, }
+  match (chain(-1)) { .Ok(v) => { #assert(false); }, .Err(e) => { #assert(e == .low); }, }
+  match (small(-1)) { .Ok(v) => { #assert(false); }, .Err(e) => { #assert(e == .low); }, }
+  match (small(1)) { .Ok(v) => { #assert(v == 5); }, .Err(e) => { #assert(false); }, } }
+#test options :: () { match (count(0)) { .None => {}, .Some(b) => { #assert(false); }, } match (count(8)) { .None => { #assert(false); }, .Some(b) => { #assert(b.data[399] == 8); }, } #assert(atomic_load(seen) == 2); }
+#test recursion :: () { b := fact(5, make(7)); #assert(b.data[1] == 1 && b.data[5] == 5 && b.data[399] == 7); }
+#test several :: () { mut p := [0; 400]; p[0] = 1; mut q := [0; 400]; q[1] = 20; n := 300; #assert(two(p, &n, q) == 321); }
+row :: (n: i32) -> Row { mut b := [0; 100]; b[99] = n; return Row.{7, b}; }
+grid :: (n: i32) -> Grid { return Grid.{[row(n), Row.{2, [8; 100]}, row(n + 1)], n > 0}; }
+#test soa :: () { mut g := grid(4); #assert(g.rows[0].b[99] == 4 && g.rows[1].b[50] == 8 && g.rows[1].a == 2 && g.rows[2].b[99] == 5 && g.on); g.rows[1] = row(11); #assert(g.rows[1].b[99] == 11 && g.rows[1].a == 7 && g.rows[0].b[99] == 4); }
+#test rebind :: () { mut b := make(1); b = Big.{[6; 400], b.tag + 1}; #assert(b.tag == 6 && b.data[399] == 6); }
+#test loop_slots :: () { mut i := 0; mut s := 0; while (i < 3) { b := make(i); s += b.data[399]; c := b; s += c.data[0]; i += 1; } #assert(s == 3); }

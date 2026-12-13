@@ -277,6 +277,32 @@ check :: (n: u32) -> bool {
                     self.assertNotIn(b"memset", obj.read_bytes())
                     self.assertNotIn(b"memcpy", obj.read_bytes())
 
+    def test_large_values(self):
+        source = Path(__file__).with_name("by_value.alloy").read_text()
+        self.assertIn("13 passed, 0 failed", self.invoke(source).stdout)
+
+    def test_large_value_code_size(self):
+        source = """
+ramp :: () -> [4096]u32 {
+    mut a: [4096]u32 = [0; 4096];
+    mut i: u32 = 0;
+    while (i < 4096) { a[i] = i; i += 1; }
+    return a;
+}
+third :: (a: [4096]u32) -> u32 { return a[3]; }
+use :: () -> u32 { return third(ramp()); }
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "ramp.alloy"
+            path.write_text(source)
+            for flags in [[], ["-g"]]:
+                with self.subTest(flags=flags):
+                    obj = Path(directory) / "ramp.o"
+                    # Moving one scalar at a time took over 20 seconds at -O2.
+                    subprocess.run([compiler, "object", *flags, "--target=thumbv8m.main-none-eabi",
+                                    path, obj], check=True, capture_output=True, timeout=10)
+                    self.assertLess(obj.stat().st_size, 16 * 1024)
+
     def test_slices(self):
         self.invoke(example.with_name("slices.alloy").read_text())
         for body, message in [

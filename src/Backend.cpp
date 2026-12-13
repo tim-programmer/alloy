@@ -28,10 +28,12 @@ class Backend {
   const Analysis &a;
   Diagnostics &diag;
   std::map<Id, Function *> functions;
-  std::map<Id, AllocaInst *> locals;
+  std::map<Id, Value *> locals;
   std::map<Id, GlobalVariable *> arrays;
   std::vector<Id> pending;
   Function *fn = nullptr;
+  // Caller-provided storage when the current function returns a large value.
+  Value *resultSlot = nullptr;
   bool testing = false;
   bool entry = false;
 
@@ -132,13 +134,23 @@ class Backend {
         (!params.empty() || (a.types[id] != "i32" && a.types[id] != "void")))
       fail(id, "host main must take no arguments and return i32 or void");
     Type *ret = test || main ? b.getInt32Ty() : type(id);
-    auto signature = FunctionType::get(ret, params, false);
     bool foreign = n.kind == "prototype";
     if (foreign &&
         (ret->isAggregateType() || std::ranges::any_of(params, [](Type *t) {
            return t->isAggregateType();
          })))
       fail(id, "aggregate C ABI is not supported");
+    // Large values travel through hidden pointers. Arguments point to a copy
+    // that the callee owns, and results go to storage nothing else can reach.
+    Type *indirect = large(ret) ? ret : nullptr;
+    for (auto &param : params)
+      if (large(param))
+        param = b.getPtrTy();
+    if (indirect) {
+      params.insert(params.begin(), b.getPtrTy());
+      ret = b.getVoidTy();
+    }
+    auto signature = FunctionType::get(ret, params, false);
     std::string name = test ? "main" : std::string(n.value);
     if (testing && !foreign && !test)
       name = "alloy." + name;
@@ -167,9 +179,14 @@ class Backend {
     };
     if (ret->isIntegerTy() && ret->getIntegerBitWidth() < 32)
       f->addRetAttr(extension(a.types[id]));
-    for (unsigned i = 0; i < params.size(); ++i)
+    unsigned hidden = indirect ? 1 : 0;
+    if (indirect) {
+      f->addParamAttr(0, Attribute::getWithStructRetType(context, indirect));
+      f->addParamAttr(0, Attribute::NoAlias);
+    }
+    for (unsigned i = hidden; i < params.size(); ++i)
       if (params[i]->isIntegerTy() && params[i]->getIntegerBitWidth() < 32)
-        f->addParamAttr(i, extension(a.types[n.children[i]]));
+        f->addParamAttr(i, extension(a.types[n.children[i - hidden]]));
     if (!foreign)
       pending.push_back(id);
     return f;
@@ -297,6 +314,9 @@ class Backend {
     SmallVector<Constant *> items;
     for (auto child : n.children)
       items.push_back(initializer(child));
+    return assemble(id, items);
+  }
+  Constant *assemble(Id id, ArrayRef<Constant *> items) {
     auto layout = type(id);
     if (layout->isArrayTy())
       return ConstantArray::get(cast<ArrayType>(layout), items);
@@ -435,10 +455,8 @@ class Backend {
     // Materialize aggregate temporaries for indexing or field reads.
     if (n.kind == "name")
       fail(id, "global storage is not supported");
-    auto temp = expr(id);
-    IRBuilder<> alloc(&fn->getEntryBlock(), fn->getEntryBlock().begin());
-    auto slot = alloc.CreateAlloca(type(id));
-    store(temp, slot);
+    auto slot = scratch(type(id));
+    into(id, slot);
     return slot;
   }
   struct CapturedCall {
@@ -450,11 +468,23 @@ class Backend {
     auto &c = nodes[id].children;
     CapturedCall call{declare(a.declarations[c.front()]), {}};
     for (size_t i = 1; i < c.size(); ++i)
-      call.arguments.push_back(expr(c[i]));
+      if (auto t = type(c[i]); large(t)) {
+        // Always copy. A deferred call runs after its moved argument may have
+        // been reassigned, and a mutable parameter may start as a constant.
+        auto slot = scratch(t);
+        into(c[i], slot);
+        call.arguments.push_back(slot);
+      } else
+        call.arguments.push_back(expr(c[i]));
     return call;
   }
-  Value *invoke(const CapturedCall &saved) {
-    auto call = b.CreateCall(saved.callee, saved.arguments);
+  // Functions with a large result need a destination that the callee cannot
+  // reach through its arguments or a global.
+  Value *invoke(const CapturedCall &saved, Value *to = nullptr) {
+    auto arguments = saved.arguments;
+    if (to)
+      arguments.insert(arguments.begin(), to);
+    auto call = b.CreateCall(saved.callee, arguments);
     call->setAttributes(saved.callee->getAttributes());
     return call;
   }
@@ -540,42 +570,124 @@ class Backend {
         store(constant->getAggregateElement(i), b.CreateStructGEP(t, to, i));
       return;
     }
-    // Literals with runtime parts are insertions into a constant. Remove each
-    // unused insertion, since instruction selection would still expand it.
-    if (auto insert = dyn_cast<InsertValueInst>(value)) {
-      auto base = insert->getAggregateOperand();
-      auto part = insert->getInsertedValueOperand();
-      SmallVector<Value *> path{b.getInt32(0)};
-      for (auto i : insert->getIndices())
-        path.push_back(b.getInt32(i));
-      if (insert->use_empty())
-        insert->eraseFromParent();
-      store(base, to);
-      store(part, b.CreateGEP(t, to, path));
-      return;
-    }
-    // Copy directly when nothing can have changed the source since its load.
+    // Copy directly while the source still holds the loaded value.
     if (auto load = dyn_cast<LoadInst>(value);
-        load && load == &b.GetInsertBlock()->back()) {
-      auto from = load->getPointerOperand();
-      load->eraseFromParent();
-      copy(t, from, to);
-      return;
+        load && load->use_empty() && load->getParent() == b.GetInsertBlock()) {
+      auto next = load->getNextNode();
+      while (next && !next->mayWriteToMemory())
+        next = next->getNextNode();
+      if (!next) {
+        auto from = load->getPointerOperand();
+        load->eraseFromParent();
+        copy(t, from, to);
+        return;
+      }
     }
     b.CreateStore(value, to);
   }
+  // Large calls and literals build their result in place. The slot callback
+  // runs after each part is evaluated. A null result means the value has been
+  // stored there. A constant is returned unstored, so that an enclosing
+  // literal can stay constant as well.
+  using Slot = function_ref<Value *()>;
+  Constant *emit(Id id, Slot slot) {
+    while (nodes[id].kind == "unary" && nodes[id].value == "#unsafe")
+      id = nodes[id].children.front();
+    if (!inPlace(id)) {
+      auto value = expr(id);
+      if (auto constant = dyn_cast<Constant>(value))
+        return constant;
+      store(value, slot());
+      return nullptr;
+    }
+    auto &c = nodes[id].children;
+    auto t = type(id);
+    if (auto it = a.cases.find(id); it != a.cases.end()) {
+      if (it->second.payload) {
+        auto payload = [&] { return b.CreateStructGEP(t, slot(), 2); };
+        if (auto constant = emit(c.back(), payload))
+          store(constant, payload());
+      }
+      b.CreateStore(b.getInt8(it->second.tag), b.CreateStructGEP(t, slot(), 0));
+      return nullptr;
+    }
+    if (nodes[id].kind == "call") {
+      auto call = capture(id);
+      invoke(call, slot());
+      return nullptr;
+    }
+    bool soa = a.shapes[a.typeIds[id]].soa;
+    SmallVector<Constant *> fixed(c.size());
+    auto part = [&](unsigned i) {
+      return b.CreateGEP(t, slot(), {b.getInt32(0), b.getInt32(i)});
+    };
+    auto column = [&](unsigned field, unsigned i) {
+      return b.CreateGEP(t, slot(),
+                         {b.getInt32(0), b.getInt32(field), b.getInt32(i)});
+    };
+    for (unsigned i = 0; i < c.size(); ++i) {
+      if (!soa) {
+        fixed[i] = emit(c[i], [&] { return part(i); });
+        continue;
+      }
+      AllocaInst *temp = nullptr;
+      auto row = type(c[i]);
+      fixed[i] = emit(c[i], [&] { return temp ? temp : temp = scratch(row); });
+      if (!fixed[i])
+        for (unsigned f = 0; f < row->getStructNumElements(); ++f)
+          copy(row->getStructElementType(f), b.CreateStructGEP(row, temp, f),
+               column(f, i));
+    }
+    if (all_of(fixed, [](Constant *item) { return item; }))
+      return assemble(id, fixed);
+    for (unsigned i = 0; i < c.size(); ++i) {
+      if (!fixed[i])
+        continue;
+      if (!soa)
+        store(fixed[i], part(i));
+      else
+        for (unsigned f = 0; f < fixed[i]->getType()->getStructNumElements();
+             ++f)
+          store(fixed[i]->getAggregateElement(f), column(f, i));
+    }
+    return nullptr;
+  }
+  bool inPlace(Id id) {
+    auto kind = nodes[id].kind;
+    return (kind == "call" || kind == "construct" || kind == "elements" ||
+            a.cases.contains(id)) &&
+           !a.tables.contains(id) && !a.computed.contains(id) &&
+           large(type(id));
+  }
+  // The destination must be unreachable from the expression being evaluated.
+  void into(Id id, Value *to) {
+    if (auto constant = emit(id, [&] { return to; }))
+      store(constant, to);
+  }
   Value *pack(Type *t, uint64_t tag, Value *payload) {
     auto slot = scratch(t);
-    store(Constant::getNullValue(t), slot);
+    b.CreateStore(Constant::getNullValue(t), slot);
     b.CreateStore(b.getInt8(tag), b.CreateStructGEP(t, slot, 0));
     if (payload)
-      store(payload, b.CreateStructGEP(t, slot, 2));
+      b.CreateStore(payload, b.CreateStructGEP(t, slot, 2));
     return b.CreateLoad(t, slot);
   }
-  Value *unpack(Value *sum, Type *payload) {
-    auto slot = scratch(sum->getType());
-    b.CreateStore(sum, slot);
-    return b.CreateLoad(payload, b.CreateStructGEP(sum->getType(), slot, 2));
+  // Hold a tagged union in memory to read its tag and then its payload.
+  struct Held {
+    Value *slot;
+    Type *type;
+  };
+  Held hold(Id id) {
+    Held sum{scratch(type(id)), type(id)};
+    into(id, sum.slot);
+    return sum;
+  }
+  Value *tagOf(const Held &sum) {
+    return b.CreateLoad(b.getInt8Ty(),
+                        b.CreateStructGEP(sum.type, sum.slot, 0));
+  }
+  Value *unpack(const Held &sum, Type *payload) {
+    return b.CreateLoad(payload, b.CreateStructGEP(sum.type, sum.slot, 2));
   }
   std::map<Id, GlobalVariable *> words;
   Value *atomicAccess(Id id) {
@@ -684,20 +796,35 @@ class Backend {
     if (nodes[id].kind == "metadata")
       return readMetadata(id);
     if (auto it = a.propagatedErrors.find(id); it != a.propagatedErrors.end()) {
-      auto value = expr(nodes[id].children.front());
+      auto value = hold(nodes[id].children.front());
       auto good = label("try.ok"), bad = label("try.return");
-      auto tag = b.CreateExtractValue(value, 0);
+      auto tag = tagOf(value);
       b.CreateCondBr(b.CreateICmpEQ(tag, b.getInt8(0)), good, bad);
       b.SetInsertPoint(bad);
       // Success and failure payloads can have different sizes and alignment
       // in the caller. Repack the error using the caller's return layout.
       auto error =
           it->second ? unpack(value, lowerType(id, it->second)) : nullptr;
-      auto failure = pack(fn->getReturnType(), 1, error);
-      cleanup(0);
-      b.CreateRet(failure);
+      if (resultSlot) {
+        auto output = fn->getParamStructRetType(0);
+        if (error)
+          store(error, b.CreateStructGEP(output, resultSlot, 2));
+        b.CreateStore(b.getInt8(1), b.CreateStructGEP(output, resultSlot, 0));
+        cleanup(0);
+        b.CreateRetVoid();
+      } else {
+        auto failure = pack(fn->getReturnType(), 1, error);
+        cleanup(0);
+        b.CreateRet(failure);
+      }
       b.SetInsertPoint(good);
       return unpack(value, type(id));
+    }
+    if (inPlace(id)) {
+      AllocaInst *temp = nullptr;
+      auto t = type(id);
+      auto constant = emit(id, [&] { return temp ? temp : temp = scratch(t); });
+      return constant ? constant : cast<Value>(b.CreateLoad(t, temp));
     }
     if (auto it = a.cases.find(id); it != a.cases.end()) {
       auto v = it->second;
@@ -929,8 +1056,9 @@ class Backend {
   void debugFunction(Id id) {
     auto p = position(id);
     SmallVector<Metadata *> signature{debugType(id, a.typeIds[id])};
-    for (auto &arg : fn->args()) {
-      auto param = nodes[id].children[arg.getArgNo()];
+    for (auto param : nodes[id].children) {
+      if (nodes[param].kind != "param" && nodes[param].kind != "mut-param")
+        break;
       signature.push_back(debugType(param, a.typeIds[param]));
     }
     auto sub = di->createFunction(
@@ -941,10 +1069,17 @@ class Backend {
     scope = sub;
     locate(id);
   }
+  AllocaInst *variable(Id id) {
+    auto slot = scratch(type(id));
+    slot->setName(StringRef(nodes[id].value));
+    return slot;
+  }
   void bind(Id id, Value *value, unsigned param = 0) {
-    IRBuilder<> alloc(&fn->getEntryBlock(), fn->getEntryBlock().begin());
-    auto slot =
-        alloc.CreateAlloca(type(id), nullptr, StringRef(nodes[id].value));
+    auto slot = variable(id);
+    place(id, slot, param);
+    store(value, slot);
+  }
+  void place(Id id, Value *slot, unsigned param = 0) {
     locals[id] = slot;
     if (di) {
       auto p = position(id);
@@ -957,7 +1092,6 @@ class Backend {
       di->insertDeclare(slot, var, di->createExpression(),
                         b.getCurrentDebugLocation().get(), b.GetInsertBlock());
     }
-    store(value, slot);
   }
   void block(Id id) {
     auto outer = scope;
@@ -985,6 +1119,10 @@ class Backend {
     auto &c = n.children;
     if (n.kind == "defer") {
       deferred.push_back(capture(c.front()));
+    } else if (n.kind == "return" && resultSlot) {
+      into(c.front(), resultSlot);
+      cleanup(0);
+      b.CreateRetVoid();
     } else if (n.kind == "return") {
       auto result = c.empty() ? nullptr : expr(c.front());
       cleanup(0);
@@ -996,18 +1134,25 @@ class Backend {
         b.CreateRetVoid();
     } else if (n.kind == "unsafe" || n.kind == "scope")
       block(c.front());
-    else if (n.kind == "expr")
-      expr(c.front());
-    else if (n.kind == "assert") {
+    else if (n.kind == "expr") {
+      // A discarded load would still expand to one load per scalar.
+      auto unused = dyn_cast_or_null<LoadInst>(expr(c.front()));
+      if (unused && unused->use_empty() && large(unused->getType()))
+        unused->eraseFromParent();
+    } else if (n.kind == "assert") {
       auto good = label("pass"), bad = label("fail");
       b.CreateCondBr(expr(c.front()), good, bad);
       b.SetInsertPoint(bad);
       testFailure(id, "assertion failed");
       b.SetInsertPoint(good);
     } else if (n.kind == "match") {
-      auto value = expr(c[0]);
-      auto tag = a.sums.contains(a.types[c[0]]) ? b.CreateExtractValue(value, 0)
-                                                : value;
+      Held value{};
+      Value *tag;
+      if (a.sums.contains(a.types[c[0]])) {
+        value = hold(c[0]);
+        tag = tagOf(value);
+      } else
+        tag = expr(c[0]);
       auto end = label("match.end"), invalid = label("match.invalid");
       auto dispatch = b.CreateSwitch(tag, invalid, c.size() - 1);
       b.SetInsertPoint(invalid);
@@ -1050,11 +1195,13 @@ class Backend {
     } else if (n.kind == "assign") {
       if (a.soaRows.contains(c[0])) {
         auto row = project(a.soaRows.at(c[0]));
-        auto value = expr(c[1]);
-        for (unsigned field = 0;
-             field < value->getType()->getStructNumElements(); ++field)
-          b.CreateStore(b.CreateExtractValue(value, field),
-                        columnAddress(id, row, field));
+        auto t = type(c[1]);
+        auto value = scratch(t);
+        into(c[1], value);
+        for (unsigned field = 0; field < t->getStructNumElements(); ++field)
+          copy(t->getStructElementType(field),
+               b.CreateStructGEP(t, value, field),
+               columnAddress(id, row, field));
         return;
       }
       auto dest = address(c[0]);
@@ -1064,6 +1211,11 @@ class Backend {
                      b.CreateLoad(type(c[0]), dest), rhs,
                      a.types[c[0]].starts_with('i'));
       store(rhs, dest);
+    } else if (large(type(id))) {
+      // Nothing can refer to a new variable yet, so build it in place.
+      auto slot = variable(id);
+      into(c.back(), slot);
+      place(id, slot);
     } else
       bind(id, expr(c.back()));
   }
@@ -1071,12 +1223,19 @@ class Backend {
     fn = functions.at(id);
     entry = a.target == Target::Host && fn->getName() == "main";
     locals.clear();
+    unsigned hidden = fn->hasStructRetAttr() ? 1 : 0;
+    resultSlot = hidden ? fn->getArg(0) : nullptr;
     b.SetInsertPoint(label("entry"));
     if (di)
       debugFunction(id);
     auto &parts = nodes[id].children;
-    for (auto &arg : fn->args())
-      bind(parts[arg.getArgNo()], &arg, arg.getArgNo() + 1);
+    for (unsigned i = hidden; i < fn->arg_size(); ++i) {
+      auto param = parts[i - hidden];
+      if (large(type(param)))
+        place(param, fn->getArg(i), i - hidden + 1);
+      else
+        bind(param, fn->getArg(i), i - hidden + 1);
+    }
     block(parts.back());
     if (!b.GetInsertBlock()->hasTerminator()) {
       if (a.types[id] != "void")

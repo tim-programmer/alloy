@@ -219,7 +219,9 @@ expected element type flows into literals. LLVM supports value parameters,
 returns, local storage, field and index access, and reference parameters.
 Dynamic fixed-array indices are checked before access. See
 [packet.alloy](../examples/packet.alloy). Passing aggregates through the C
-ABI remains unsupported.
+ABI remains unsupported. Alloy functions pass and return values over
+256 bytes through hidden pointers to private copies, so each such argument
+uses stack space in the caller.
 
 ## Array layout
 
