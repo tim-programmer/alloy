@@ -340,6 +340,10 @@ class Checker {
     type(parts.front());
     for (size_t i = 1; i < parts.size(); ++i) {
       auto check = parts[i];
+      if (nodes[check].kind == "associated-def") {
+        type(nodes[check].children.front());
+        continue;
+      }
       auto target = lookup(nodes[check].value);
       if (!target || !functions.contains(*target) ||
           functions.at(*target).unsafe ||
@@ -498,6 +502,9 @@ class Checker {
         decl = globals.at(callee.value);
     } else
       decl = lookup(callee.value);
+    if (!decl && diag.silent)
+      for (size_t i = 1; i < args.size(); ++i)
+        expr(args[i]);
     if (!decl)
       return error(args[0],
                    "unknown function '" + std::string(callee.value) + "'");
@@ -1278,6 +1285,17 @@ Analysis inspectTypes(const Tree &tree, Diagnostics &diag, Target target) {
   if (!diag.errors)
     measureTypes(tree, analysis, diag);
   return analysis;
+}
+Analysis probeCalls(const Tree &tree, Diagnostics &diag, Target target) {
+  Diagnostics probe{diag.source};
+  probe.silent = true;
+  Analysis a;
+  a.target = target;
+  a.typeIds.resize(tree.nodes.size());
+  a.types.resize(tree.nodes.size());
+  a.declarations.resize(tree.nodes.size());
+  Checker(tree, probe, a).run(tree.root);
+  return a;
 }
 Analysis check(const Tree &tree, Diagnostics &diag, Target target) {
   Analysis analysis;

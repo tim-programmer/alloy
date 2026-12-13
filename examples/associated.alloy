@@ -1,0 +1,26 @@
+#trait Source {
+    type Item;
+    read :: (device: &Self) -> Self.Item;
+    twice :: (device: &Self) -> Self.Item {
+        return Self.read(device) + Self.read(device);
+    }
+}
+
+Sensor :: struct { value: u32; }
+sensor_read :: (s: &Sensor) -> u32 { return s.value; }
+
+#impl Source for Sensor {
+    type Item = u32;
+    read = sensor_read;
+}
+
+#generic(T: Source)
+sample :: (s: &T) -> T.Item { return T.twice(s); }
+
+#generic(T: type)
+identity :: (x: T) -> T { return x; }
+
+#test inferred_dispatch :: () {
+    s := Sensor.{21};
+    #assert(identity(sample(&s)) == 42);
+}

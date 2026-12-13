@@ -16,8 +16,9 @@ struct Diagnostics {
   llvm::SourceMgr &source;
   unsigned errors = 0;
   const std::map<std::string, std::string> *documents = nullptr;
+  bool silent = false;
   void error(Text span, const llvm::Twine &message) {
-    if (++errors > 20)
+    if (++errors > 20 || silent)
       return;
     auto start = llvm::SMLoc::getFromPointer(span.data());
     auto end = llvm::SMLoc::getFromPointer(span.data() + span.size());
@@ -132,6 +133,7 @@ struct Analysis {
 void checkBorrows(const Tree &tree, const Analysis &analysis,
                   Diagnostics &diag);
 void checkOwnership(const Tree &tree, Analysis &analysis, Diagnostics &diag);
+Analysis probeCalls(const Tree &, Diagnostics &, Target);
 Analysis inspectTypes(const Tree &, Diagnostics &, Target);
 void measureTypes(const Tree &, Analysis &, Diagnostics &);
 void reflect(const Tree &tree, Analysis &analysis, Diagnostics &diag);

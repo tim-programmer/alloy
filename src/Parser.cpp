@@ -117,6 +117,10 @@ class Parser {
       expect(")");
       return node(start, "sum-type", label, std::move(args));
     }
+    if (at() == "." && at(1) != "{") {
+      ++pos;
+      return node(start, "associated", name(), {node(start, "type", label)});
+    }
     return node(start, "type", label);
   }
   Id expression(int min = 1) {
@@ -260,7 +264,7 @@ class Parser {
     }
     return left;
   }
-  Id function(size_t start, Text label, bool foreign) {
+  Id function(size_t start, Text label, bool foreign, bool trait = false) {
     expect("(");
     std::vector<Id> parts;
     if (at() != ")")
@@ -284,7 +288,7 @@ class Parser {
         expect(")");
       }
     }
-    if (foreign)
+    if (foreign && !(trait && at() == "{"))
       expect(";");
     else
       parts.push_back(block());
@@ -358,9 +362,17 @@ class Parser {
       std::vector<Id> methods;
       while (!eat("}")) {
         auto p = pos;
+        if (at() == "type" && at(1) != "::") {
+          ++pos;
+          auto key = name();
+
+          methods.push_back(node(p, "associated-decl", key));
+          expect(";");
+          continue;
+        }
         auto method = name();
         expect("::");
-        auto signature = function(p, method, true);
+        auto signature = function(p, method, true, true);
         tree.nodes[signature].kind = "requirement";
         methods.push_back(signature);
       }
@@ -374,6 +386,14 @@ class Parser {
       expect("{");
       while (!eat("}")) {
         auto p = pos;
+        if (at() == "type" && at(1) != "=") {
+          ++pos;
+          auto key = name();
+          expect("=");
+          parts.push_back(node(p, "associated-def", key, {type()}));
+          expect(";");
+          continue;
+        }
         auto method = name();
         expect("=");
         auto fn = pos;

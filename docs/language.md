@@ -456,11 +456,25 @@ origins must agree by parameter position. Foreign functions, unsafe
 functions, tests and interrupt handlers cannot implement methods directly.
 A safe wrapper around C code must uphold the trait contract.
 
-At `#insert`, every bound must have an implementation. A call through
+At specialization, every bound must have an implementation. A call through
 `T.read` becomes a direct call to the selected function. The caller passes
 all arguments explicitly. Normal move and borrow rules apply. Each
-specialization can add code to the image. There are no runtime trait
-objects, vtables, default methods or associated types.
+specialization can add code to the image. Repeated inferred calls with the same arguments share a specialization.
+
+A trait can declare `type Item;` and use `Self.Item` in its signatures.
+Each implementation supplies `type Item = u32;` or another concrete type.
+Give a method a body to provide a default. Calls like `Self.read(device)`
+resolve to the implementing function, and an explicit method mapping
+overrides the default. A bounded generic can name the result as `T.Item`.
+See [the sensor example](../examples/associated.alloy).
+
+Call a generic function directly to infer named types and array lengths
+from arguments, including through references, slices, fixed arrays,
+`Option` and `Result`. For example, `length(&a)` can infer both parameters
+of `#generic(T:type, N:usize) length :: (a:&[N]T) -> usize { return N; }`.
+Use `#insert` for generic structs, compound type arguments bound directly
+to a parameter, or parameters that appear only in the result. Inference
+is limited to 32 expansion rounds and 1024 specializations per module.
 
 ## Enumerations and bit operations
 

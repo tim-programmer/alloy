@@ -40,7 +40,12 @@ class Expander {
   using Methods = std::map<Text, Id>;
   std::map<Text, Methods> traits;
   std::map<std::pair<Text, Text>, Methods> implementations;
-  std::map<Text, Methods> dispatch;
+  using Names = std::map<Text, Text>;
+  std::map<Text, Names> dispatch;
+  std::map<Text, std::set<Text>> associated;
+  std::map<std::pair<Text, Text>, Methods> definitions;
+  std::map<Text, Methods> projections;
+  std::map<std::pair<Text, Text>, Names> targets;
   Text self;
 
   static Text canonical(Text type) {
@@ -63,6 +68,11 @@ class Expander {
       if (!inserted)
         fail(id, "duplicate trait");
       for (auto method : n.children) {
+        if (nodes[method].kind == "associated-decl") {
+          if (!associated[n.value].insert(nodes[method].value).second)
+            fail(method, "duplicate associated type");
+          continue;
+        }
         if (!entry->second.emplace(nodes[method].value, method).second)
           fail(method, "duplicate trait method");
         std::set<Text> params;
@@ -87,38 +97,74 @@ class Expander {
       if (!inserted)
         fail(id, "duplicate trait implementation");
       auto &methods = entry->second;
+      auto &defs = definitions[entry->first];
+      auto &names = targets[entry->first];
       for (size_t i = 1; i < n.children.size(); ++i) {
         auto child = n.children[i];
         auto &m = nodes[child];
+        if (m.kind == "associated-def") {
+          if (!associated[n.value].contains(m.value))
+            fail(child, "unknown associated type");
+          if (!defs.emplace(m.value, m.children.front()).second)
+            fail(child, "duplicate associated type");
+          continue;
+        }
+        names[m.value] = nodes[m.children.front()].value;
         if (!required.contains(m.value))
           fail(child, "unknown trait method");
         if (!methods.emplace(m.value, m.children.front()).second)
           fail(child, "duplicate method mapping");
       }
-      for (auto &[name, method] : required)
-        if (!methods.contains(name))
+      if (defs.size() != associated[n.value].size())
+        fail(id, "missing associated type");
+      for (auto &[name, method] : required) {
+        if (methods.contains(name))
+          continue;
+        auto &c = nodes[method].children;
+        if (n.value == "Drop" || c.empty() || nodes[c.back()].kind != "block")
           fail(id, "missing trait method '" + std::string(name) + "'");
+        names[name] = literal("alloy.default." + std::string(n.value) + "." +
+                              std::string(type) + "." + std::string(name));
+      }
     }
   }
   // Keep concrete signatures for semantic and lifetime checks, even when
   // no generic has yet requested this implementation.
-  Id implementation(Id id) {
+  Id implementation(Id id, std::vector<Id> &expanded) {
     auto &n = nodes[id];
     if (n.value == "Drop")
       return clone(id);
     auto type = n.children.front();
     std::vector<Id> checks{clone(type)};
     self = nodes[type].value;
-    auto &methods = implementations.at({n.value, canonical(self)});
+    auto key = std::pair{n.value, canonical(self)};
+    auto &methods = implementations.at(key);
+    dispatch["Self"] = targets.at(key);
+    projections["Self"] = definitions.at(key);
+    for (auto child : n.children)
+      if (nodes[child].kind == "associated-def")
+        checks.push_back(clone(child));
     for (auto &[name, required] : traits.at(n.value)) {
-      auto check = clone(required);
-      auto &target = nodes[methods.at(name)];
-      auto &node = out.nodes[check];
-      node.kind = "trait-check";
-      node.value = target.value;
-      node.span = target.span;
-      checks.push_back(check);
+      Node check = nodes[required];
+      check.kind = "trait-check";
+      check.value = dispatch.at("Self").at(name);
+      if (methods.contains(name))
+        check.span = nodes[methods.at(name)].span;
+      else {
+        auto fn = clone(required);
+        out.nodes[fn].kind = "function";
+        out.nodes[fn].value = check.value;
+        expanded.push_back(fn);
+      }
+      if (!check.children.empty() &&
+          nodes[check.children.back()].kind == "block")
+        check.children.pop_back();
+      for (auto &c : check.children)
+        c = clone(c);
+      checks.push_back(push(std::move(check)));
     }
+    dispatch.clear();
+    projections.clear();
     self = {};
     return push({"impl", n.value, n.span, std::move(checks)});
   }
@@ -128,6 +174,12 @@ class Expander {
     if (depth >= 512)
       fail(id, "expansion nesting limit exceeded");
     Node n = nodes[id];
+    if (n.kind == "associated") {
+      auto &defs = projections[nodes[n.children.front()].value];
+      if (!substitute || !defs.contains(n.value))
+        fail(id, "unknown associated type");
+      return clone(defs.at(n.value), depth + 1, false);
+    }
     if (!self.empty() && n.kind == "type" && n.value == "Self")
       n.value = self;
     if (substitute && !dispatch.empty() && n.kind == "member") {
@@ -137,7 +189,7 @@ class Expander {
         if (!methods.contains(n.value))
           fail(id, "method not in trait bounds");
         n.kind = "trait-target";
-        n.value = nodes[methods.at(n.value)].value;
+        n.value = methods.at(n.value);
         n.children.clear();
         return push(std::move(n));
       }
@@ -242,7 +294,10 @@ class Expander {
             impl == implementations.end())
           fail(actual[i],
                "type does not implement '" + std::string(trait) + "'");
-        for (auto &[method, fn] : impl->second)
+        for (auto &[name, ty] : definitions.at(impl->first))
+          if (!projections[p.value].emplace(name, ty).second)
+            fail(bound, "ambiguous associated type in trait bounds");
+        for (auto &[method, fn] : targets.at(impl->first))
           if (!dispatch[p.value].emplace(method, fn).second)
             fail(bound, "ambiguous method in trait bounds");
       }
@@ -253,6 +308,7 @@ class Expander {
     alias = {};
     substitutions.clear();
     dispatch.clear();
+    projections.clear();
     return generated;
   }
 
@@ -308,7 +364,7 @@ public:
       if (n.kind == "generic" || n.kind == "trait")
         continue;
       if (n.kind == "impl") {
-        expanded.push_back(implementation(id));
+        expanded.push_back(implementation(id, expanded));
         continue;
       }
       expanded.push_back(n.kind == "insert" ? insert(id) : clone(id));
@@ -316,6 +372,147 @@ public:
     out.root = out.nodes.size();
     out.nodes.push_back({"module", {}, nodes[root].span, std::move(expanded)});
     return std::move(out);
+  }
+};
+// Infer named types and lengths from argument shapes. Generated inserts are
+// appended in source order, so earlier calls keep their postorder IDs even
+// when another round is needed for nested calls.
+class Inference {
+  Tree &source;
+  Diagnostics &diag;
+  std::map<Text, Id> generics;
+  std::map<Id, Text> rewrites;
+  std::map<std::vector<Text>, Text> instances;
+
+  Text store(std::string s) {
+    auto buffer = llvm::MemoryBuffer::getMemBufferCopy(s, "<specialization>");
+    Text t(buffer->getBuffer());
+    diag.source.AddNewSourceBuffer(std::move(buffer), {});
+    return t;
+  }
+  struct Args {
+    std::map<Text, Text> types;
+    std::map<Text, uint64_t> sizes;
+  };
+  void bind(const Analysis &a, Args &args, Id formal, Id actual) {
+    auto &p = source.nodes[formal];
+    auto &s = a.shapes[actual];
+    if (p.kind == "array" && s.name == "[]<fixed>") {
+      auto &count = source.nodes[p.children.front()];
+      if (count.kind == "name")
+        args.sizes.emplace(count.value, s.length);
+      bind(a, args, p.children.back(), s.element);
+    } else if (p.kind == "type") {
+      if (p.children.empty()) {
+        if (actual && !s.element && !a.applied.contains(s.name))
+          args.types.emplace(p.value, s.name);
+      } else if (p.value == s.name && s.element)
+        bind(a, args, p.children.front(), s.element);
+    } else if (p.kind == "sum-type" && a.applied.contains(s.name) &&
+               s.name.starts_with(p.value)) {
+      auto &variants = a.sums.at(s.name);
+      bind(a, args, p.children[0],
+           variants.at(p.value == "Option" ? "Some" : "Ok").payload);
+      if (p.children.size() == 2)
+        bind(a, args, p.children[1], variants.at("Err").payload);
+    }
+  }
+  Text specialize(Id generic, const Node &call, const Analysis &a) {
+    auto &g = source.nodes[generic];
+    auto &params = source.nodes[g.children.back()].children;
+    Args args;
+    for (size_t i = 1; i < call.children.size() && i <= params.size(); ++i) {
+      auto &param = source.nodes[params[i - 1]];
+      if (param.kind != "param" && param.kind != "mut-param")
+        break;
+      auto actual = a.typeIds[call.children[i]];
+      if (!actual)
+        return {};
+      bind(a, args, param.children.front(), actual);
+    }
+    std::vector<Text> key{g.value};
+    std::vector<Node> argsNodes;
+    for (auto id : g.children) {
+      auto &p = source.nodes[id];
+      if (p.kind == "function")
+        break;
+      bool size = p.kind == "size-param";
+      if (size ? !args.sizes.contains(p.value) : !args.types.contains(p.value))
+        return {};
+      auto value = size ? store(std::to_string(args.sizes.at(p.value)))
+                        : args.types.at(p.value);
+      key.push_back(value);
+      argsNodes.push_back({size ? "literal" : "type", value, call.span, {}});
+    }
+    if (instances.contains(key))
+      return instances.at(key);
+    auto alias = store("alloy.infer." + std::string(g.value) + "." +
+                       std::to_string(instances.size()));
+    instances.emplace(key, alias);
+    argsNodes.push_back({"alias", alias, call.span, {}});
+    Node request{"insert", g.value, call.span, {}};
+    for (auto &arg : argsNodes) {
+      request.children.push_back(source.nodes.size());
+      source.nodes.push_back(std::move(arg));
+    }
+    source.nodes[source.root].children.push_back(source.nodes.size());
+    source.nodes.push_back(std::move(request));
+    return alias;
+  }
+
+public:
+  Inference(Tree &tree, Diagnostics &diag) : source(tree), diag(diag) {
+    for (auto id : tree.nodes[tree.root].children) {
+      auto &n = tree.nodes[id];
+      if (n.kind == "generic" &&
+          tree.nodes[n.children.back()].kind == "function")
+        generics[n.value] = id;
+    }
+  }
+  bool resolve(Tree &tree, Target target, unsigned round) {
+    if (generics.empty())
+      return false;
+    std::vector<Id> calls;
+    for (Id id = 0; id < tree.nodes.size(); ++id) {
+      auto &n = tree.nodes[id];
+      if (n.kind != "call")
+        continue;
+      auto &fn = tree.nodes[n.children.front()];
+      if (fn.kind != "name" || !generics.contains(fn.value))
+        continue;
+      if (rewrites.contains(id)) {
+        fn.kind = "trait-target";
+        fn.value = rewrites.at(id);
+      } else
+        calls.push_back(id);
+    }
+    if (calls.empty())
+      return false;
+    auto a = probeCalls(tree, diag, target);
+    bool changed = false;
+    Text pending;
+    for (auto id : calls) {
+      auto &call = tree.nodes[id];
+      auto callee = call.children.front();
+      if (a.declarations[callee])
+        continue;
+      if (round >= 32 || instances.size() >= 1024) {
+        diag.error(call.span, "generic inference limit exceeded");
+        throw Failed{};
+      }
+      auto alias = specialize(generics.at(tree.nodes[callee].value), call, a);
+      if (alias.empty())
+        pending = call.span;
+      else {
+        rewrites[id] = alias;
+        changed = true;
+      }
+    }
+    if (!changed && !pending.empty()) {
+      diag.error(pending, "cannot infer generic arguments, use #insert");
+      throw Failed{};
+    }
+    return changed;
   }
 };
 } // namespace
@@ -340,10 +537,14 @@ Tree expand(Tree tree, Diagnostics &diag, Target target) {
     if (diag.errors)
       return {};
     // Rebuild the reachable tree so generator locals never enter later passes.
-    tree = Expander(tree, diag).run(tree.root);
-    if (hasFields(tree))
-      return Expander(tree, diag).fields(tree.root);
-    return tree;
+    Inference inference(tree, diag);
+    for (unsigned round = 0;; ++round) {
+      auto out = Expander(tree, diag).run(tree.root);
+      if (hasFields(out))
+        out = Expander(out, diag).fields(out.root);
+      if (!inference.resolve(out, target, round))
+        return out;
+    }
   } catch (Failed &) {
     return {};
   }

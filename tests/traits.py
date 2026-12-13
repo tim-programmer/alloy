@@ -78,3 +78,19 @@ with tempfile.TemporaryDirectory() as tmp:
         subprocess.run([compiler, "object", "-g", "-Oz", "--target=" + target,
                         source, root / "app.o"], check=True, timeout=15)
         assert not subprocess.check_output(["llvm-nm", "-u", root / "app.o"])
+
+associated = sample.with_name("associated.alloy").read_text()
+assert "PASS inferred_dispatch" in invoke(associated, "test")
+invoke(associated.replace("read = sensor_read;", "read = sensor_read; twice = sensor_read;")
+       .replace("== 42", "== 21"), "test")
+invoke(associated.replace("type Item = u32;", ""), error="missing associated type")
+invoke(associated.replace("type Item = u32;", "type Item = f32;"), error="signature mismatch")
+invoke(associated.replace("T.Item", "T.Unknown"), error="unknown associated type")
+invoke(associated.replace("type Item;", "type Item; type Item;"), error="duplicate associated")
+invoke(associated.replace("sample(&s)", "sample(&1)"), error="does not implement")
+invoke("#generic(T:type) make :: () -> T {return 0;} f :: () {make();}",
+       error="cannot infer")
+invoke("""
+#generic(T:type,N:usize) length :: (a:&[N]T) -> usize { return N; }
+#test size :: () { a := [1,2]; #assert(length(&a)==2); }
+""", "test")
