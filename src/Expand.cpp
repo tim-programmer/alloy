@@ -37,12 +37,107 @@ class Expander {
     diag.error(nodes[id].span, llvm::StringRef(message));
     throw Failed{};
   }
+  using Methods = std::map<Text, Id>;
+  std::map<Text, Methods> traits;
+  std::map<std::pair<Text, Text>, Methods> implementations;
+  std::map<Text, Methods> dispatch;
+  Text self;
+
+  static Text canonical(Text type) {
+    if (type == "int")
+      return "i32";
+    if (type == "uint")
+      return "u32";
+    return type;
+  }
+  void collectTraits(const std::vector<Id> &items) {
+    for (auto id : items) {
+      auto &n = nodes[id];
+      if (n.kind != "trait")
+        continue;
+      if (n.value == "type" || n.value == "usize")
+        fail(id, "reserved generic parameter kind cannot name a trait");
+      auto [entry, inserted] = traits.try_emplace(n.value);
+      if (!inserted)
+        fail(id, "duplicate trait");
+      for (auto method : n.children) {
+        if (!entry->second.emplace(nodes[method].value, method).second)
+          fail(method, "duplicate trait method");
+        std::set<Text> params;
+        for (auto child : nodes[method].children) {
+          auto &p = nodes[child];
+          if ((p.kind == "param" || p.kind == "mut-param") &&
+              !params.insert(p.value).second)
+            fail(child, "duplicate trait parameter");
+        }
+      }
+    }
+    for (auto id : items) {
+      auto &n = nodes[id];
+      if (n.kind != "impl")
+        continue;
+      if (!traits.contains(n.value))
+        fail(id, "unknown trait");
+      auto &required = traits.at(n.value);
+      auto type = canonical(nodes[n.children.front()].value);
+      auto [entry, inserted] =
+          implementations.try_emplace(std::pair{n.value, type});
+      if (!inserted)
+        fail(id, "duplicate trait implementation");
+      auto &methods = entry->second;
+      for (size_t i = 1; i < n.children.size(); ++i) {
+        auto child = n.children[i];
+        auto &m = nodes[child];
+        if (!required.contains(m.value))
+          fail(child, "unknown trait method");
+        if (!methods.emplace(m.value, m.children.front()).second)
+          fail(child, "duplicate method mapping");
+      }
+      for (auto &[name, method] : required)
+        if (!methods.contains(name))
+          fail(id, "missing trait method '" + std::string(name) + "'");
+    }
+  }
+  // Keep concrete signatures for semantic and lifetime checks, even when
+  // no generic has yet requested this implementation.
+  Id implementation(Id id) {
+    auto &n = nodes[id];
+    auto type = n.children.front();
+    std::vector<Id> checks{clone(type)};
+    self = nodes[type].value;
+    auto &methods = implementations.at({n.value, canonical(self)});
+    for (auto &[name, required] : traits.at(n.value)) {
+      auto check = clone(required);
+      auto &target = nodes[methods.at(name)];
+      auto &node = out.nodes[check];
+      node.kind = "trait-check";
+      node.value = target.value;
+      node.span = target.span;
+      checks.push_back(check);
+    }
+    self = {};
+    return push({"impl", n.value, n.span, std::move(checks)});
+  }
   // Instantiate syntax, not text. Each expansion gets independent node IDs
   // and resolves bindings in its own function scope during semantic analysis.
   Id clone(Id id, unsigned depth = 0, bool substitute = true) {
     if (depth >= 512)
       fail(id, "expansion nesting limit exceeded");
     Node n = nodes[id];
+    if (!self.empty() && n.kind == "type" && n.value == "Self")
+      n.value = self;
+    if (substitute && !dispatch.empty() && n.kind == "member") {
+      auto &base = nodes[n.children.front()];
+      if (base.kind == "name" && dispatch.contains(base.value)) {
+        auto &methods = dispatch.at(base.value);
+        if (!methods.contains(n.value))
+          fail(id, "method not in trait bounds");
+        n.kind = "trait-target";
+        n.value = nodes[methods.at(n.value)].value;
+        n.children.clear();
+        return push(std::move(n));
+      }
+    }
     if (unroll && n.kind == "block") {
       std::vector<Id> statements;
       for (auto child : n.children) {
@@ -135,12 +230,25 @@ class Expander {
       auto &p = nodes[formal[i]];
       if ((p.kind == "size-param") != (nodes[actual[i]].kind == "literal"))
         fail(actual[i], "expected matching type or integer generic argument");
+      for (auto bound : p.children) {
+        auto &arg = nodes[actual[i]];
+        auto trait = nodes[bound].value;
+        auto impl = implementations.find({trait, canonical(arg.value)});
+        if (arg.kind != "type" || !arg.children.empty() ||
+            impl == implementations.end())
+          fail(actual[i],
+               "type does not implement '" + std::string(trait) + "'");
+        for (auto &[method, fn] : impl->second)
+          if (!dispatch[p.value].emplace(method, fn).second)
+            fail(bound, "ambiguous method in trait bounds");
+      }
       substitutions.emplace(p.value, actual[i]);
     }
     auto generated = clone(formal.back());
     original = {};
     alias = {};
     substitutions.clear();
+    dispatch.clear();
     return generated;
   }
 
@@ -157,6 +265,7 @@ public:
   }
   Tree run(Id root) {
     auto &items = nodes[root].children;
+    collectTraits(items);
     for (auto id : items) {
       auto &n = nodes[id];
       if (n.kind != "generic")
@@ -168,6 +277,14 @@ public:
         auto &p = nodes[child];
         if (p.kind == "function" || p.kind == "struct")
           break;
+        std::set<Text> bounds;
+        for (auto bound : p.children) {
+          auto key = nodes[bound].value;
+          if (!traits.contains(key))
+            fail(bound, "unknown trait bound");
+          if (!bounds.insert(key).second)
+            fail(bound, "duplicate trait bound");
+        }
         if (!names.insert(p.value).second)
           fail(child, "duplicate generic parameter");
       }
@@ -184,8 +301,12 @@ public:
     std::vector<Id> expanded;
     for (auto id : items) {
       auto &n = nodes[id];
-      if (n.kind == "generic")
+      if (n.kind == "generic" || n.kind == "trait")
         continue;
+      if (n.kind == "impl") {
+        expanded.push_back(implementation(id));
+        continue;
+      }
       expanded.push_back(n.kind == "insert" ? insert(id) : clone(id));
     }
     out.root = out.nodes.size();
@@ -204,7 +325,8 @@ Tree expand(Tree tree, Diagnostics &diag, Target target) {
   if (std::ranges::none_of(items,
                            [&](Id id) {
                              auto k = tree.nodes[id].kind;
-                             return k == "generic" || k == "insert" ||
+                             return k == "trait" || k == "impl" ||
+                                    k == "generic" || k == "insert" ||
                                     k == "generator" || k == "meta";
                            }) &&
       !hasFields(tree))

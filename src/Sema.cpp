@@ -279,9 +279,8 @@ class Checker {
                    "struct has infinite size due to recursive fields");
   }
 
-  void signature(Id id, bool restricted) {
+  Signature readSignature(Id id, bool restricted) {
     auto &n = nodes[id];
-    declare(scopes.front(), id);
     Signature sig{{}, intern("void"), restricted};
     Scope params;
     for (Id child : n.children) {
@@ -299,7 +298,32 @@ class Checker {
     }
     values[id].type = sig.result;
     analysis.types[id] = shapes[sig.result].name;
-    functions.emplace(id, std::move(sig));
+    return sig;
+  }
+  void signature(Id id, bool restricted) {
+    declare(scopes.front(), id);
+    functions.emplace(id, readSignature(id, restricted));
+  }
+  void implementation(Id id) {
+    auto &parts = nodes[id].children;
+    type(parts.front());
+    for (size_t i = 1; i < parts.size(); ++i) {
+      auto check = parts[i];
+      auto target = lookup(nodes[check].value);
+      if (!target || !functions.contains(*target) ||
+          functions.at(*target).unsafe ||
+          analysis.interrupts.contains(*target) ||
+          std::ranges::binary_search(analysis.tests, *target)) {
+        error(check, "trait method requires a safe Alloy function");
+        continue;
+      }
+      auto expected = readSignature(check, false);
+      auto &actual = functions.at(*target);
+      if (expected.params != actual.params || expected.result != actual.result)
+        error(check, "trait method signature mismatch for '" +
+                         std::string(nodes[check].value) + "'");
+      analysis.declarations[check] = *target;
+    }
   }
 
   Value literal(Id id, Type hint, bool negative = false) {
@@ -430,9 +454,17 @@ class Checker {
   Value call(Id id) {
     auto &args = nodes[id].children;
     auto &callee = nodes[args[0]];
-    if (callee.kind != "name")
+    if (callee.kind != "name" && callee.kind != "trait-target")
       return error(args[0], "expected a named function");
-    auto decl = lookup(callee.value);
+    // Trait mappings are module declarations. A same-named local in the
+    // generic body must not change the selected function.
+    std::optional<Id> decl;
+    if (callee.kind == "trait-target") {
+      auto &globals = scopes.front();
+      if (globals.contains(callee.value))
+        decl = globals.at(callee.value);
+    } else
+      decl = lookup(callee.value);
     if (!decl)
       return error(args[0],
                    "unknown function '" + std::string(callee.value) + "'");
@@ -846,6 +878,8 @@ class Checker {
       bool soa = n.value.empty() ? shapes[hint].soa : n.value == "#soa";
       return {intern("[]<fixed>", element, n.children.size(), soa)};
     }
+    if (n.kind == "trait-target")
+      return error(id, "trait method must be called");
     if (n.kind == "call")
       return call(id);
     if (n.kind == "unary")
@@ -1064,6 +1098,9 @@ public:
       for (Type t = 1; t < shapes.size(); ++t)
         analysis.layouts[t].name = display(t);
     } else {
+      for (Id id : items)
+        if (nodes[id].kind == "impl")
+          implementation(id);
       for (Id id : items) {
         auto k = nodes[id].kind;
         if (k == "binding" || k == "mut" || k == "constant")

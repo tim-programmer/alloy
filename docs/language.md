@@ -144,13 +144,15 @@ module      = { declaration | foreign | "#unsafe" function | "#test" function
             | "#shared" name ":" "u32" "=" integer ";"
             | "#register" "(" ("ro" | "wo" | "rw") "," integer ")" name ":" type ";"
             | ("#import" | "#c_import") string ";" | "#assert" "(" expr ")" ";"
-            | enumeration | generic | insertion | "#run" generator_block
+            | enumeration | trait | implementation | generic | insertion | "#run" generator_block
             | "#meta" name "::" "(" [name {"," name}] ")" generator_block } ;
 generator_block = "{" { generator_statement } "}" ;
 enumeration = name "::" "enum" [name] "{" member {"," member} [","] "}" ;
 member      = name ["=" integer] ;
 generic     = "#generic" "(" formal {"," formal} ")" (structure | function) ;
-formal      = name ":" ("type" | "usize") ;
+formal      = name ":" ("type" | "usize" | name {"+" name}) ;
+trait       = "#trait" name "{" {signature ";"} "}" ;
+implementation = "#impl" name "for" name "{" {name "=" name ";"} "}" ;
 insertion   = "#insert" name "(" argument {"," argument} ")" "as" name ";" ;
 argument    = type | integer ;
 declaration = binding | constant | function | structure | union ;
@@ -407,6 +409,50 @@ Each specialization follows the same safety checks as ordinary source.
 `alloyc expand` prints the merged tree after specialization and before
 checking. A generator can also emit a specialization request using
 `#insert syntax("#insert Buffer(u8, 16) as Bytes;");` inside a `#run` block.
+
+## Traits and static dispatch
+
+A trait describes functions required by a generic declaration. The
+implementation maps each method to an existing Alloy function. For
+example, a counter can provide a reading through a shared reference.
+
+```c
+#trait Readable {
+    read :: (device: &Self) -> u32;
+}
+
+Counter :: struct { ticks: u32; }
+counter_read :: (c: &Counter) -> u32 { return c.ticks; }
+
+#impl Readable for Counter { read = counter_read; }
+
+#generic(T: Readable)
+sample :: (device: &T) -> u32 { return T.read(device); }
+
+#insert sample(Counter) as sample_counter;
+```
+
+Inside a trait signature, `Self` denotes the implementing type. A type
+may implement several traits. Combine bounds as `T: Readable + Resettable`,
+as in [the runnable example](../examples/traits.alloy). An empty trait
+can also mark a capability. An implementation targets a named type or
+primitive. The aliases `int` and `uint` share implementations with `i32`
+and `u32`. Each trait and type pair has one implementation across the
+import graph. Method names must be unambiguous across combined bounds.
+
+The compiler checks implementations even when no specialization uses
+them. A method must map to a safe Alloy function with the declared
+parameter and result types after substituting `Self`. Local parameter
+names may differ. For borrowed results, inferred or explicit `from(...)`
+origins must agree by parameter position. Foreign functions, unsafe
+functions, tests and interrupt handlers cannot implement methods directly.
+A safe wrapper around C code must uphold the trait contract.
+
+At `#insert`, every bound must have an implementation. A call through
+`T.read` becomes a direct call to the selected function. The caller passes
+all arguments explicitly. Normal move and borrow rules apply. Each
+specialization can add code to the image. There are no runtime trait
+objects, vtables, default methods or associated types.
 
 ## Enumerations and bit operations
 

@@ -115,9 +115,17 @@ struct Session {
       runGenerators(tree, diag, target, &plan);
       return;
     }
+    // Expansion consumes trait declarations. Keep their names for navigation.
+    std::vector<Node> traits;
+    for (auto id : tree.nodes[tree.root].children)
+      if (tree.nodes[id].kind == "trait") {
+        auto &n = tree.nodes[id];
+        traits.push_back({"trait", n.value, n.span, {}});
+      }
     tree = expand(std::move(tree), diag, target);
     if (!diag.errors)
       analysis = check(tree, diag, target);
+    tree.nodes.insert(tree.nodes.end(), traits.begin(), traits.end());
   }
 
   unsigned buffer(Text word) {
@@ -134,6 +142,8 @@ struct Session {
   static int kind(Text k) {
     if (k == "function" || k == "prototype")
       return 12;
+    if (k == "trait")
+      return 11;
     if (k == "struct")
       return 23;
     if (k == "enum" || k == "union")
@@ -232,9 +242,10 @@ struct Session {
                tokens[i + 1].text == ":"))
             add(tokens[i].text, 6, "declaration");
       for (auto key :
-           {"mut", "return", "if", "else", "while", "match", "struct", "defer",
-            "bool", "i32", "u32", "usize", "#test", "#unsafe", "#import",
-            "#generic", "#insert", "#run", "#assert"})
+           {"mut",     "return",  "if",      "else",   "while", "match",
+            "struct",  "defer",   "bool",    "i32",    "u32",   "usize",
+            "#test",   "#unsafe", "#import", "#trait", "#impl", "#generic",
+            "#insert", "#run",    "#assert"})
         add(key, 14, "Alloy");
       return list;
     }

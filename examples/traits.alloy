@@ -1,0 +1,29 @@
+#trait Readable {
+    read :: (device: &Self) -> u32;
+}
+
+#trait Resettable {
+    reset :: (device: &mut Self);
+}
+
+Counter :: struct { ticks: u32; }
+counter_read :: (counter: &Counter) -> u32 { return counter.ticks; }
+counter_reset :: (counter: &mut Counter) { counter.ticks = 0; }
+
+#impl Readable for Counter { read = counter_read; }
+#impl Resettable for Counter { reset = counter_reset; }
+
+#generic(T: Readable + Resettable)
+take_reading :: (device: &mut T) -> u32 {
+    result := T.read(&*device);
+    T.reset(device);
+    return result;
+}
+
+#insert take_reading(Counter) as take_counter;
+
+#test static_dispatch :: () {
+    mut count := Counter.{42};
+    #assert(take_counter(&mut count) == 42);
+    #assert(count.ticks == 0);
+}

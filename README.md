@@ -264,6 +264,10 @@ Use [generic templates](examples/generics.alloy) to specialize functions
 and structs with `#insert`. Check target-specific sizes, offsets, alignment
 and field counts with [compile-time assertions](examples/reflection.alloy).
 
+Constrain generics with [traits](docs/language.md#traits-and-static-dispatch).
+Run `build/alloyc test examples/traits.alloy` for a counter that implements
+two traits. Inspect the direct calls with `build/alloyc ir examples/traits.alloy`.
+
 ## Debug an Alloy program
 
 Pass `-g` to `build`, `object`, `ir` or `project` to emit source locations

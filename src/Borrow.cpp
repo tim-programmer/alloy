@@ -305,7 +305,8 @@ public:
         error(id, "global references are unsupported");
     for (Id id = 0; id < nodes.size(); ++id) {
       auto &n = nodes[id];
-      if (n.kind != "function" && n.kind != "prototype")
+      if (n.kind != "function" && n.kind != "prototype" &&
+          n.kind != "trait-check")
         continue;
       std::map<Text, Id> inputs;
       bool explicitOrigins = false;
@@ -341,6 +342,19 @@ public:
       return;
     for (Id id = 0; id < nodes.size(); ++id) {
       auto &n = nodes[id];
+      if (n.kind == "trait-check") {
+        auto target = a.declarations[id];
+        for (size_t i = 0; i < n.children.size(); ++i) {
+          auto param = n.children[i];
+          if (nodes[param].kind != "param" && nodes[param].kind != "mut-param")
+            break;
+          if (sources[id].contains(param) !=
+              sources[target].contains(nodes[target].children[i])) {
+            error(id, "trait method lifetime origins do not match");
+            break;
+          }
+        }
+      }
       if (n.kind != "function")
         continue;
       function = id;

@@ -352,6 +352,37 @@ class Parser {
       expect(";");
       return node(start, "register", key, {mode, address, t});
     }
+    if (eat("#trait")) {
+      auto key = name();
+      expect("{");
+      std::vector<Id> methods;
+      while (!eat("}")) {
+        auto p = pos;
+        auto method = name();
+        expect("::");
+        auto signature = function(p, method, true);
+        tree.nodes[signature].kind = "requirement";
+        methods.push_back(signature);
+      }
+      return node(start, "trait", key, std::move(methods));
+    }
+    if (eat("#impl")) {
+      auto key = name();
+      expect("for");
+      auto target = pos;
+      std::vector<Id> parts{node(target, "type", name())};
+      expect("{");
+      while (!eat("}")) {
+        auto p = pos;
+        auto method = name();
+        expect("=");
+        auto fn = pos;
+        auto binding = node(fn, "name", name());
+        expect(";");
+        parts.push_back(node(p, "method", method, {binding}));
+      }
+      return node(start, "impl", key, std::move(parts));
+    }
     if (eat("#generic")) {
       Guard guard(*this);
       expect("(");
@@ -360,11 +391,18 @@ class Parser {
         auto p = pos;
         auto key = name();
         expect(":");
-        if (!eat("type") && !eat("usize"))
-          fail("expected type or usize parameter");
-        parts.push_back(node(
-            p, tokens[pos - 1].text == "type" ? "type-param" : "size-param",
-            key));
+        if (eat("usize"))
+          parts.push_back(node(p, "size-param", key));
+        else {
+          std::vector<Id> bounds;
+          if (!eat("type")) {
+            do {
+              auto bound = pos;
+              bounds.push_back(node(bound, "bound", name()));
+            } while (eat("+"));
+          }
+          parts.push_back(node(p, "type-param", key, std::move(bounds)));
+        }
       } while (eat(","));
       expect(")");
       if (at() != "#opaque" && (current().kind != Kind::Name || at(1) != "::"))

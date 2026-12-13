@@ -59,6 +59,9 @@ try:
         assert change("main :: () { x := ")
         assert query("completion", 0, 17)
         assert not change(src)
+        assert not change("#trait Port { read :: (x:&Self) -> u32; }")
+        assert "Port" in {i["name"] for i in query("documentSymbol")}
+        assert "Port" in {i["label"] for i in query("completion", 0, 4)}
         assert not send("textDocument/didClose", {"textDocument": doc})
     send("shutdown", {}, True)
     send("exit", {})
