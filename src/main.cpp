@@ -9,11 +9,39 @@ int main(int argc, char **argv) {
   Text mode = argc > 1 ? argv[1] : "";
   Target target = Target::Host;
   int first = 2;
-  bool debug = false;
+  ProjectOptions options;
+  auto &debug = options.debug;
   while (first < argc) {
     Text option = argv[first];
     if (option == "-g") {
       debug = true;
+      ++first;
+      continue;
+    }
+    if (mode == "project" && option.starts_with("--board=")) {
+      if (!options.board.empty() || option != "--board=frdm-mcxn947") {
+        llvm::errs() << "expected a single --board=frdm-mcxn947\n";
+        return 2;
+      }
+      options.board = option.substr(8);
+      ++first;
+      continue;
+    }
+    if (mode == "project" && option == "--flash") {
+      options.flash = true;
+      ++first;
+      continue;
+    }
+    if (mode == "project" && option.starts_with("--probe=")) {
+      auto serial = option.substr(8);
+      if (!options.probe.empty() || serial.empty() ||
+          serial.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ"
+                                   "RSTUVWXYZ0123456789-_") != Text::npos ||
+          serial.front() == '-') {
+        llvm::errs() << "expected one probe serial number\n";
+        return 2;
+      }
+      options.probe = serial;
       ++first;
       continue;
     }
@@ -32,6 +60,18 @@ int main(int argc, char **argv) {
     }
     ++first;
   }
+  if (!options.board.empty()) {
+    if (target != Target::Host) {
+      llvm::errs() << "--board selects the target, omit --target\n";
+      return 2;
+    }
+    target = Target::CortexM33;
+  }
+  if ((options.flash && options.board.empty()) ||
+      (!options.flash && !options.probe.empty())) {
+    llvm::errs() << "--flash requires --board and --probe requires --flash\n";
+    return 2;
+  }
   bool writes = mode == "build" || mode == "object";
   bool cross = target != Target::Host;
   bool valid = false;
@@ -47,7 +87,8 @@ int main(int argc, char **argv) {
                                     mode == "parse" || mode == "ast"))));
   if (!valid) {
     llvm::errs()
-        << "usage: alloyc project [-g] [--target=TRIPLE] [build.alloy]\n"
+        << "usage: alloyc project [-g] [--target=TRIPLE | --board=frdm-mcxn947 "
+           "[--flash [--probe=SERIAL]]] [build.alloy]\n"
            "       alloyc {test|parse|ast|tokens} <file.alloy|->\n"
            "       alloyc ir [-g] [--target=TRIPLE] <file.alloy|->\n"
            "       alloyc {check|expand} [--target=TRIPLE] <file.alloy|->\n"
@@ -95,7 +136,7 @@ int main(int argc, char **argv) {
       if (diag.errors)
         return 1;
       if (mode == "project")
-        return project(tree, diag, target, path, argv[0], debug);
+        return project(tree, diag, target, path, argv[0], options);
       tree = expand(std::move(tree), diag, target);
       if (diag.errors)
         return 1;

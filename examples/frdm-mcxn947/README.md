@@ -1,4 +1,54 @@
-# FRDM-MCXN947 RAM diagnostic
+# FRDM-MCXN947 examples
+
+## Internal flash boot
+
+From the repository root, build the compiler and board examples. These
+commands leave the board untouched.
+
+```sh
+cmake --build build
+build/alloyc project --board=frdm-mcxn947
+```
+
+The [project](../../build.alloy) selects `blink-flash.bin` for programming.
+Look in `build/alloy/frdm-mcxn947/` for this file and its matching ELF.
+The other images, `blink.bin` and `diagnostic.bin`, are for RAM only.
+
+**Programming replaces the current boot application.** Save any firmware
+you need to restore first. Use a development board configured for plain
+unsigned internal flash boot on core 0 with core 1 idle. See the
+[NXP boot workflows](https://docs.mcuxpresso.nxp.com/secure/latest/06_processor_specific_workflow.html).
+Connect MCU-Link at J17, stop active debugger sessions and check the probe.
+
+```sh
+/opt/linkserver/LinkServer probes
+```
+
+With only the intended probe attached, program, verify and reset with
+
+```sh
+build/alloyc project --board=frdm-mcxn947 --flash
+```
+
+For multiple probes append `--probe=SERIAL` using the full MCU-Link serial
+number. The driver sets probe firmware updates to `none`, loads without
+requesting a mass erase or automatic reset, verifies the same bytes and
+then requests a wire reset. A failure stops the sequence. A failed write
+or verification can leave an incomplete image. There is no rollback.
+
+Check for the red LED toggling every 500 ms and `Alloy ready` followed by
+`tick` twice a second over MCU-Link UART at 115200 8N1. Power cycle with
+the debugger disconnected to confirm standalone boot.
+
+The [flash linker script](flash.ld) uses the first 128 KiB of the secure
+internal flash alias at `0x10000000` and 32 KiB of SRAM at `0x30000000`.
+The vector table occupies the start of flash. The reset handler at offset
+`0x400` installs VTOR, copies initialized data to SRAM, clears BSS and calls
+Alloy. The tests use a substitute for LinkServer. With the Python
+`unicorn` package installed, `tests/flash.py` also emulates startup through
+entry to `firmware`. This does not exercise the boot ROM or peripherals.
+
+## RAM diagnostic
 
 From the repository root, run
 

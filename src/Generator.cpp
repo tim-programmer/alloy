@@ -414,7 +414,7 @@ class Generator {
         {"replace", 3},   {"identifier", 1},   {"quote", 1},
         {"alloc", 1},     {"read_file", 1},    {"byte_array", 1},
         {"syntax", 1},    {"xml", 1},          {"xml_children", 2},
-        {"xml_child", 2}, {"xml_text", 2}};
+        {"xml_child", 2}, {"xml_text", 2},     {"board", 0}};
     return arities;
   }
   Value call(Id id) {
@@ -455,6 +455,8 @@ class Generator {
     if (auto fn = helpers.find(op); fn != helpers.end())
       return helper(id, fn->second, args);
     if (args.empty()) {
+      if (op == "board")
+        return string(id, plan ? plan->board : Text{});
       if (op == "declarations")
         return declarations;
       if (op == "pointer_bits")
@@ -792,7 +794,7 @@ class Generator {
         nodes[c.front()].kind != "name")
       fail(id, "expected a project action in alloyc project");
     auto action = nodes[c.front()].value;
-    if (plan->size() >= 256)
+    if (plan->steps.size() >= 256)
       fail(id, "project action limit exceeded");
     BuildStep step{action, nodes[id].span, {}};
     for (size_t i = 1; i < c.size(); ++i) {
@@ -803,7 +805,7 @@ class Generator {
       charge(id, s.size());
       step.args.push_back(s);
     }
-    plan->push_back(std::move(step));
+    plan->steps.push_back(std::move(step));
   }
   void block(Id id, Scope scope = {}) {
     if (depth >= 256)

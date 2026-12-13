@@ -1,6 +1,9 @@
 #include "Frontend.h"
+#include <cstdlib>
 #include <filesystem>
+#include <llvm/Support/Endian.h>
 #include <llvm/Support/FileSystem.h>
+#include <llvm/Support/MemoryBuffer.h>
 #include <llvm/Support/Program.h>
 #include <set>
 
@@ -34,7 +37,8 @@ struct Staging {
 class Project {
   Diagnostics &diag;
   Target target;
-  bool debug;
+  ProjectOptions options;
+  const BuildStep *flashStep = nullptr;
   fs::path root, output;
   std::string compiler;
   Staging staging;
@@ -74,10 +78,15 @@ class Project {
         fail(
             "build_object requires an embedded target, source and output name");
       declareOutput(args[1]);
-    } else if (op == "build_firmware") {
+    } else if (op == "build_firmware" || op == "build_flash") {
+      if (op == "build_flash") {
+        if (options.board.empty() || flashStep)
+          fail("build_flash requires --board and a single flash image");
+        flashStep = &step;
+      }
       if (host || args.size() != 4)
-        fail("build_firmware requires an embedded target, source, name, "
-             "assembly and linker script");
+        fail(std::string(op) + " requires an embedded target, source, name, "
+                               "assembly and linker script");
       declareOutput(args[1] + ".elf");
       declareOutput(args[1] + ".bin");
     } else
@@ -93,7 +102,7 @@ class Project {
         fail("expected .alloy source");
       if (i >= 2 && op == "build_exe" && ext != ".c" && ext != ".o")
         fail("expected C or object input");
-      if (i >= 2 && op == "build_firmware" &&
+      if (i >= 2 && (op == "build_firmware" || op == "build_flash") &&
           (i == 2 ? (ext != ".S" && ext != ".s") : ext != ".ld"))
         fail("expected startup assembly and .ld script");
       args[i] = fs::canonical(path).string();
@@ -101,7 +110,7 @@ class Project {
     }
   }
   void run(Args command) {
-    if (debug && command.front() == compiler &&
+    if (options.debug && command.front() == compiler &&
         (command[1] == "object" || command[1] == "build"))
       command.insert(command.begin() + 2, "-g");
     auto tool = llvm::sys::findProgramByName(command.front());
@@ -113,6 +122,50 @@ class Project {
                                   &message) != 0)
       fail("project step failed running " + command.front() + " " + message);
   }
+  void checkImage(const fs::path &path) {
+    constexpr uint32_t base = 0x10000000;
+    auto image = llvm::MemoryBuffer::getFile(path.string());
+    if (!image || (*image)->getBufferSize() <= 0x400 ||
+        (*image)->getBufferSize() > 128 * 1024)
+      fail("invalid FRDM-MCXN947 flash image size");
+    auto bytes = (*image)->getBuffer();
+    auto word = [&](unsigned index) {
+      return llvm::support::endian::read32le(bytes.data() + index * 4);
+    };
+    if (word(0) <= 0x30000000 || word(0) > 0x30008000 || (word(0) & 7))
+      fail("invalid FRDM-MCXN947 initial stack pointer");
+    for (unsigned i = 1; i < 172; ++i) {
+      auto address = word(i);
+      if (i == 8 || i == 9 || i == 10 || i == 13) {
+        if (address)
+          fail("expected plain unsigned FRDM-MCXN947 vectors");
+      } else if (!(address & 1) || address < base + 0x400 ||
+                 address >= base + bytes.size())
+        fail("invalid FRDM-MCXN947 flash vector " + std::to_string(i));
+    }
+  }
+
+  void program(const fs::path &image) {
+    auto overridePath = std::getenv("ALLOY_LINKSERVER");
+    std::string tool =
+        overridePath ? overridePath : "/opt/linkserver/LinkServer";
+    auto invoke = [&](std::string action, Args tail) {
+      Args cmd{tool, action, "--update-mode", "none"};
+      if (!options.probe.empty())
+        cmd.insert(cmd.end(), {"--probe", std::string(options.probe)});
+      cmd.push_back("MCXN947:FRDM-MCXN947");
+      cmd.insert(cmd.end(), tail.begin(), tail.end());
+      llvm::outs() << "LinkServer " << (tail.empty() ? action : tail.front())
+                   << "\n";
+      llvm::outs().flush();
+      run(cmd);
+    };
+    invoke("flash",
+           {"load", "--no-reset", "--addr", "0x10000000", image.string()});
+    invoke("flash", {"verify", "--addr", "0x10000000", image.string()});
+    invoke("reset", {});
+  }
+
   void execute(const BuildStep &step) {
     span = step.span;
     auto op = step.action;
@@ -150,7 +203,7 @@ class Project {
     auto base = (staging.path / args[1]).string();
     run({compiler, "object", triple, args[0], obj});
     Args assemble{"clang", triple};
-    if (debug)
+    if (options.debug)
       assemble.push_back("-g");
     if (target == Target::RV32IM)
       assemble.insert(assemble.end(), {"-march=rv32im", "-mabi=ilp32"});
@@ -167,21 +220,25 @@ class Project {
   }
 
 public:
-  Project(Diagnostics &diag, Target target, const char *argv0, bool debug)
-      : diag(diag), target(target), debug(debug),
+  Project(Diagnostics &diag, Target target, const char *argv0,
+          ProjectOptions options)
+      : diag(diag), target(target), options(options),
         compiler(llvm::sys::fs::getMainExecutable(
             argv0, reinterpret_cast<void *>(&project))) {}
-  int build(BuildPlan &plan, Text file, Text source) {
+  int build(std::vector<BuildStep> &plan, Text file, Text source) {
     span = source;
     try {
       if (plan.empty())
         fail("project has no actions for the selected target");
       root = fs::canonical(file).parent_path();
-      output = root / "build" / "alloy" / targetName(target);
+      output = root / "build" / "alloy" /
+               (options.board.empty() ? targetName(target) : options.board);
       if (fs::weakly_canonical(output) != output)
         fail("project output directory cannot use symlinks");
       for (auto &step : plan)
         validate(step);
+      if (options.flash && !flashStep)
+        fail("--flash requires a build_flash action");
       for (auto &path : outputs)
         if (inputs.contains(path))
           fail("project output overwrites an input");
@@ -196,10 +253,21 @@ public:
       // Publish only after all checks, tests and tool invocations succeeded.
       for (auto &step : plan)
         execute(step);
+      if (flashStep) {
+        span = flashStep->span;
+        auto image = staging.path / (flashStep->args[1] + ".bin");
+        checkImage(image);
+        // Keep a private copy so another build cannot replace the bytes
+        // between publication, programming and verification.
+        if (options.flash)
+          fs::copy_file(image, staging.path / ".work" / "flash.bin");
+      }
       for (auto &path : outputs) {
         fs::rename(staging.path / path.filename(), path);
         llvm::outs() << "built " << path.string() << "\n";
       }
+      if (options.flash)
+        program(staging.path / ".work" / "flash.bin");
       return 0;
     } catch (const fs::filesystem_error &error) {
       diag.error(span, error.what());
@@ -210,8 +278,8 @@ public:
 };
 } // namespace
 int project(Tree &tree, Diagnostics &diag, Target target, Text path,
-            const char *argv0, bool debug) {
-  BuildPlan plan;
+            const char *argv0, ProjectOptions options) {
+  BuildPlan plan{options.board, {}};
   runGenerators(tree, diag, target, &plan);
   if (diag.errors)
     return 1;
@@ -221,6 +289,7 @@ int project(Tree &tree, Diagnostics &diag, Target target, Text path,
                "project files accept only #run blocks and #meta helpers");
     return 1;
   }
-  return Project(diag, target, argv0, debug).build(plan, path, module.span);
+  return Project(diag, target, argv0, options)
+      .build(plan.steps, path, module.span);
 }
 } // namespace alloy

@@ -122,12 +122,19 @@ struct BuildStep {
   Text action, span;
   std::vector<std::string> args;
 };
-using BuildPlan = std::vector<BuildStep>;
+struct ProjectOptions {
+  Text board, probe;
+  bool debug = false, flash = false;
+};
+struct BuildPlan {
+  Text board;
+  std::vector<BuildStep> steps;
+};
 Text targetName(Target target);
 void runGenerators(Tree &tree, Diagnostics &diag, Target target,
                    BuildPlan *plan = nullptr);
 int project(Tree &tree, Diagnostics &diag, Target target, Text path,
-            const char *argv0, bool debug);
+            const char *argv0, ProjectOptions options);
 Tree expand(Tree tree, Diagnostics &diag, Target target);
 Tree loadImports(Tree tree, Text path, Target target, Diagnostics &diag);
 Analysis check(const Tree &tree, Diagnostics &diag, Target target);

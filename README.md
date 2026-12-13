@@ -22,6 +22,8 @@ ctest --test-dir build --output-on-failure
 To build the examples together, run `build/alloyc project`. See
 [project builds](docs/projects.md) for cross compilation and firmware images.
 
+For FRDM-MCXN947, see the [flash and RAM guide](examples/frdm-mcxn947/README.md).
+
 ## Write and run embedded tests
 
 Keep tests beside the functions they exercise. No test library or `main`
@@ -241,7 +243,7 @@ examples/frdm-mcxn947/blink.sh
 
 ## FRDM-MCXN947 diagnostic
 
-[Build the RAM-only image](examples/frdm-mcxn947/README.md) for core 0 with
+[Build the RAM-only image](examples/frdm-mcxn947/README.md#ram-diagnostic) for core 0 with
 `examples/frdm-mcxn947/build.sh`. It uses the Alloy object, a minimal startup
 file and a linker script. The regression suite verifies the ELF and vector
 table with LLD, llvm-nm and llvm-objcopy. No connected hardware is required.

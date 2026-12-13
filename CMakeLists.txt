@@ -38,6 +38,8 @@ if(BUILD_TESTING)
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/imports.py $<TARGET_FILE:alloyc>)
   add_test(NAME variants COMMAND Python3::Interpreter
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/variants.py $<TARGET_FILE:alloyc>)
+  add_test(NAME flash COMMAND Python3::Interpreter
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/flash.py $<TARGET_FILE:alloyc>)
   add_test(NAME debug COMMAND Python3::Interpreter
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug.py $<TARGET_FILE:alloyc>)
   add_test(NAME project COMMAND Python3::Interpreter

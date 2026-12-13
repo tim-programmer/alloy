@@ -5,9 +5,18 @@
 .section .vectors,"a",%progbits
 .word __stack_top
 .word Reset_Handler
+#ifdef ALLOY_FLASH_BOOT
+.rept 6
+.word Default_Handler
+.endr
+// Reserved entries in a plain unsigned MCXN947 image.
+.word 0, 0, 0
+.word Default_Handler, Default_Handler, 0, Default_Handler
+#else
 .rept 13
 .word Default_Handler
 .endr
+#endif
 // The linker inserts the compiler-generated SysTick vector here.
 .section .external_vectors,"a",%progbits
 .rept 156
@@ -32,6 +41,19 @@ Reset_Handler:
     str r1, [r0]
     dsb
     isb
+#ifdef ALLOY_FLASH_BOOT
+    // Copy the aligned data image before calling any Alloy code.
+    ldr r0, =__data_load
+    ldr r1, =__data_start
+    ldr r3, =__data_end
+3:
+    cmp r1, r3
+    bhs 4f
+    ldr r12, [r0], #4
+    str r12, [r1], #4
+    b 3b
+4:
+#endif
     ldr r0, =__bss_start
     ldr r1, =__bss_end
 1:
