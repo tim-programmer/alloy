@@ -1,0 +1,23 @@
+{
+  "format": 1,
+  "packages": [
+    {
+      "manifest_sha256": "75d66592f8ed19ad3dec7bfc4baf868938661150e12c7af44df1624fe938c5a7",
+      "name": "monitor",
+      "path": ".",
+      "version": "0.1.0"
+    },
+    {
+      "manifest_sha256": "db9f5285f30fc5104d9a8e3b8e872f06613daf608f319ebfeac9992140f0c0c4",
+      "name": "sensor",
+      "path": "../sensor",
+      "version": "1.0.0"
+    },
+    {
+      "manifest_sha256": "2bc1c7bccd8dd8ec96f0445dce620b0c2f955d2c8775307d2f3354063b7deb3c",
+      "name": "units",
+      "path": "../units",
+      "version": "1.2.0"
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "name": "monitor",
+  "version": "0.1.0",
+  "entry": "main.alloy",
+  "dependencies": {
+    "sensor": { "path": "../sensor", "version": "1.0.0" }
+  }
+}

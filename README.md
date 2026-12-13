@@ -26,6 +26,8 @@ For FRDM-MCXN947, see the [flash and RAM guide](examples/frdm-mcxn947/README.md)
 
 See [editor setup](docs/editor.md) for `alloyc lsp` and Neovim.
 
+[Local packages](docs/packages.md) use `alloy.json`, `alloy.lock` and named imports.
+
 ## Write and run embedded tests
 
 Keep tests beside the functions they exercise. No test library or `main`

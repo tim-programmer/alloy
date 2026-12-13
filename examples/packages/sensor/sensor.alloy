@@ -1,0 +1,5 @@
+#import "@units";
+
+sample_mv :: (reading: u16) -> u32 {
+    return millivolts(widen(u32, reading), 4095);
+}

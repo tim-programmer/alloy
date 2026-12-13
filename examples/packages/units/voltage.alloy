@@ -1,0 +1,3 @@
+millivolts :: (raw: u32, scale: u32) -> u32 {
+    return raw * 3300 / scale;
+}

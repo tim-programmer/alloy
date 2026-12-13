@@ -1,4 +1,5 @@
 #include "Frontend.h"
+#include "Packages.h"
 #include <clang-c/Index.h>
 #include <filesystem>
 #include <llvm/Support/MemoryBuffer.h>
@@ -137,6 +138,18 @@ class Loader {
   Target target;
   std::set<fs::path> active, loaded;
   Tree merged;
+  fs::path entryDir;
+  PackageImports packages;
+  fs::path dependency(fs::path dir, Text name) {
+    if (packages.empty())
+      packages = resolvePackages(entryDir, PackageMode::Import);
+    while (!packages.contains(dir) && dir.has_relative_path())
+      dir = dir.parent_path();
+    if (!packages.contains(dir) || !packages.at(dir).contains(name))
+      throw std::runtime_error("undeclared package dependency @" +
+                               std::string(name));
+    return packages.at(dir).find(name)->second;
+  }
   std::vector<Id> items;
   unsigned modules = 0;
   void visit(Tree tree, fs::path path) {
@@ -151,7 +164,16 @@ class Loader {
         return;
       }
       std::error_code ec;
-      auto file = fs::canonical(path.parent_path() / name, ec);
+      fs::path file;
+      if (n.kind == "import" && name.starts_with('@')) {
+        try {
+          file = dependency(path.parent_path(), name.substr(1));
+        } catch (const std::runtime_error &error) {
+          diag.error(n.span, error.what());
+          return;
+        }
+      } else
+        file = fs::canonical(path.parent_path() / name, ec);
       if (ec || !fs::is_regular_file(file, ec)) {
         diag.error(n.span, "cannot read import " + std::string(name));
         return;
@@ -219,6 +241,7 @@ public:
     auto span = tree.nodes[tree.root].span;
     std::error_code ec;
     auto file = fs::weakly_canonical(fs::absolute(path, ec), ec);
+    entryDir = file.parent_path();
     visit(std::move(tree), file);
     merged.root = merged.nodes.size();
     merged.nodes.push_back({"module", {}, span, std::move(items)});

@@ -1,0 +1,5 @@
+#import "@sensor";
+
+#test full_scale :: () {
+    #assert(sample_mv(4095) == 3300);
+}

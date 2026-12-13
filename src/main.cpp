@@ -1,4 +1,5 @@
 #include "Frontend.h"
+#include "Packages.h"
 #include <charconv>
 #include <filesystem>
 #include <llvm/Support/FileSystem.h>
@@ -10,6 +11,17 @@ int main(int argc, char **argv) {
   Text mode = argc > 1 ? argv[1] : "";
   Target target = Target::Host;
   int first = 2;
+  if (mode == "package") {
+    bool locked = first < argc && Text(argv[first]) == "--locked";
+    if (locked)
+      ++first;
+    if (argc > first + 1 ||
+        (first < argc && Text(argv[first]).starts_with("-"))) {
+      llvm::errs() << "usage: alloyc package [--locked] [directory]\n";
+      return 2;
+    }
+    return package(first < argc ? argv[first] : ".", locked);
+  }
   ProjectOptions options;
   auto &debug = options.debug;
   while (first < argc) {
@@ -134,6 +146,7 @@ int main(int argc, char **argv) {
         << "usage: alloyc project [-g] [-OLEVEL] [--size] [budgets] "
            "[--target=TRIPLE | --board=frdm-mcxn947 "
            "[--flash [--probe=SERIAL]]] [build.alloy]\n"
+           "       alloyc package [--locked] [directory]\n"
            "       alloyc lsp [--target=TRIPLE]\n"
            "       alloyc size [budgets] <firmware.elf>\n"
            "       alloyc {test|parse|ast|tokens} <file.alloy|->\n"
