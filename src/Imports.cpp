@@ -1,0 +1,226 @@
+#include "Frontend.h"
+#include <clang-c/Index.h>
+#include <filesystem>
+#include <llvm/Support/MemoryBuffer.h>
+#include <set>
+
+namespace alloy {
+namespace {
+namespace fs = std::filesystem;
+std::string str(CXString text) {
+  std::string out = clang_getCString(text) ? clang_getCString(text) : "";
+  clang_disposeString(text);
+  return out;
+}
+
+// Use the target C compiler's canonical widths even for typedefs.
+std::string cType(CXType input) {
+  auto t = clang_getCanonicalType(input);
+  if (clang_isVolatileQualifiedType(t))
+    return {};
+  switch (t.kind) {
+  case CXType_Void:
+    return "void";
+  case CXType_Bool:
+    return "bool";
+  case CXType_Float:
+    return "f32";
+  case CXType_Double:
+    return "f64";
+  case CXType_Pointer: {
+    auto pointee = clang_getPointeeType(t);
+    auto inner = cType(pointee);
+    if (inner.empty())
+      return {};
+    return (clang_isConstQualifiedType(pointee) ? "*" : "*mut ") + inner;
+  }
+  default:
+    break;
+  }
+  bool sign = t.kind >= CXType_Char_S && t.kind <= CXType_LongLong;
+  bool unsign = t.kind >= CXType_Char_U && t.kind <= CXType_ULongLong;
+  if (!sign && !unsign)
+    return {};
+  auto size = clang_Type_getSizeOf(t);
+  if (size != 1 && size != 2 && size != 4 && size != 8)
+    return {};
+  return (sign ? "i" : "u") + std::to_string(size * 8);
+}
+struct Bindings {
+  std::string code = "#foreign \"C\" {\n";
+  std::string error;
+  std::set<std::string> seen;
+  void add(CXCursor cursor) {
+    if (clang_getCursorKind(cursor) != CXCursor_FunctionDecl ||
+        !clang_Location_isFromMainFile(clang_getCursorLocation(cursor)) ||
+        clang_getCursorLinkage(cursor) != CXLinkage_External)
+      return;
+    auto name = str(clang_getCursorSpelling(cursor));
+    if (!seen.insert(name).second)
+      return;
+    auto type = clang_getCursorType(cursor);
+    auto result = cType(clang_getResultType(type));
+    if (type.kind != CXType_FunctionProto ||
+        clang_isFunctionTypeVariadic(type) ||
+        clang_getFunctionTypeCallingConv(type) != CXCallingConv_C ||
+        result.empty()) {
+      error = "unsupported C prototype for " + name;
+      return;
+    }
+    code += name + " :: (";
+    for (int i = 0; i < clang_Cursor_getNumArguments(cursor); ++i) {
+      auto arg =
+          cType(clang_getCursorType(clang_Cursor_getArgument(cursor, i)));
+      if (arg.empty()) {
+        error = "unsupported C parameter for " + name;
+        return;
+      }
+      if (i)
+        code += ", ";
+      code += "arg" + std::to_string(i) + ": " + arg;
+    }
+    code += ") -> " + result + ";\n";
+  }
+};
+std::unique_ptr<llvm::MemoryBuffer> header(const fs::path &path, Target target,
+                                           Text site, Diagnostics &diag) {
+  std::vector<const char *> args{"-x", "c", "-std=c17", "-ffreestanding"};
+  switch (target) {
+  case Target::CortexM33:
+    args.push_back("--target=thumbv8m.main-none-eabi");
+    break;
+  case Target::CortexM4:
+    args.push_back("--target=thumbv7em-none-eabi");
+    break;
+  case Target::RV32IM:
+    args.push_back("--target=riscv32-unknown-elf");
+    break;
+  default:
+    break;
+  }
+  auto index = clang_createIndex(0, 0);
+  auto unit = clang_parseTranslationUnit(index, path.string().c_str(),
+                                         args.data(), args.size(), nullptr, 0,
+                                         CXTranslationUnit_SkipFunctionBodies);
+  Bindings bindings;
+  if (!unit)
+    diag.error(site, "unable to parse C header " + path.string());
+  else {
+    for (unsigned i = 0; i < clang_getNumDiagnostics(unit); ++i) {
+      auto d = clang_getDiagnostic(unit, i);
+      if (clang_getDiagnosticSeverity(d) >= CXDiagnostic_Error)
+        diag.error(site, str(clang_formatDiagnostic(
+                             d, clang_defaultDiagnosticDisplayOptions())));
+      clang_disposeDiagnostic(d);
+    }
+    if (!diag.errors) {
+      clang_visitChildren(
+          clang_getTranslationUnitCursor(unit),
+          [](CXCursor c, CXCursor, CXClientData data) {
+            auto &b = *static_cast<Bindings *>(data);
+            b.add(c);
+            return b.error.empty() ? CXChildVisit_Continue : CXChildVisit_Break;
+          },
+          &bindings);
+      if (!bindings.error.empty())
+        diag.error(site, bindings.error);
+    }
+    clang_disposeTranslationUnit(unit);
+  }
+  clang_disposeIndex(index);
+  return llvm::MemoryBuffer::getMemBufferCopy(bindings.code + "}\n",
+                                              path.string() + " (C imports)");
+}
+
+class Loader {
+  Diagnostics &diag;
+  Target target;
+  std::set<fs::path> active, loaded;
+  Tree merged;
+  std::vector<Id> items;
+  void visit(Tree tree, fs::path path) {
+    active.insert(path);
+    for (Id id : tree.nodes[tree.root].children) {
+      auto &n = tree.nodes[id];
+      if (n.kind != "import" && n.kind != "c-import")
+        continue;
+      auto name = n.value.substr(1, n.value.size() - 2);
+      if (name.empty() || name.contains('\\') || name.contains('\0')) {
+        diag.error(n.span, "expected a plain import path");
+        return;
+      }
+      std::error_code ec;
+      auto file = fs::canonical(path.parent_path() / name, ec);
+      if (ec || !fs::is_regular_file(file, ec)) {
+        diag.error(n.span, "cannot read import " + std::string(name));
+        return;
+      }
+      if (active.contains(file)) {
+        diag.error(n.span, "cyclic import");
+        return;
+      }
+      if (loaded.contains(file))
+        continue;
+      if (active.size() >= 64) {
+        diag.error(n.span, "import nesting limit exceeded");
+        return;
+      }
+      std::unique_ptr<llvm::MemoryBuffer> buffer;
+      if (n.kind == "c-import")
+        buffer = header(file, target, n.span, diag);
+      else {
+        auto input = llvm::MemoryBuffer::getFile(file.string());
+        if (!input) {
+          diag.error(n.span, input.getError().message());
+          return;
+        }
+        buffer = std::move(*input);
+      }
+      if (diag.errors)
+        return;
+      Text input = buffer->getBuffer();
+      diag.source.AddNewSourceBuffer(
+          std::move(buffer), llvm::SMLoc::getFromPointer(n.span.data()));
+      auto tokens = lex(input, diag);
+      if (diag.errors)
+        return;
+      auto sub = parse(tokens, diag);
+      if (diag.errors)
+        return;
+      visit(std::move(sub), file);
+      if (diag.errors)
+        return;
+    }
+    active.erase(path);
+    loaded.insert(path);
+    // Preserve postorder node IDs within each module. Every span stays in
+    // its own SourceMgr buffer, so diagnostics point at the imported file.
+    Id base = merged.nodes.size();
+    for (Id child : tree.nodes[tree.root].children)
+      if (tree.nodes[child].kind != "import" &&
+          tree.nodes[child].kind != "c-import")
+        items.push_back(base + child);
+    for (auto &n : tree.nodes) {
+      for (auto &child : n.children)
+        child += base;
+      merged.nodes.push_back(std::move(n));
+    }
+  }
+
+public:
+  Loader(Diagnostics &diag, Target target) : diag(diag), target(target) {}
+  Tree load(Tree tree, Text path) {
+    auto span = tree.nodes[tree.root].span;
+    std::error_code ec;
+    auto file = fs::weakly_canonical(fs::absolute(path, ec), ec);
+    visit(std::move(tree), file);
+    merged.root = merged.nodes.size();
+    merged.nodes.push_back({"module", {}, span, std::move(items)});
+    return std::move(merged);
+  }
+};
+} // namespace
+Tree loadImports(Tree tree, Text path, Target target, Diagnostics &diag) {
+  return Loader(diag, target).load(std::move(tree), path);
+}
+} // namespace alloy

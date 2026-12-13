@@ -217,6 +217,14 @@ class Parser {
   }
   Id declaration() {
     size_t start = pos;
+    if (eat("#import") || eat("#c_import")) {
+      if (current().kind != Kind::String)
+        fail("expected quoted import path");
+      Text file = tokens[pos++].text;
+      expect(";");
+      return node(
+          start, tokens[start].text == "#import" ? "import" : "c-import", file);
+    }
     if (eat("#assert")) {
       expect("(");
       Id test = expression();

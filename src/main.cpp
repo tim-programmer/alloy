@@ -1,4 +1,5 @@
 #include "Frontend.h"
+#include <filesystem>
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/MemoryBuffer.h>
 
@@ -24,7 +25,7 @@ int main(int argc, char **argv) {
   }
   bool writes = mode == "build" || mode == "object";
   bool cross = target != Target::Host;
-  if (argc != first + 1 + writes ||
+  if ((mode == "build" ? argc < first + 2 : argc != first + 1 + writes) ||
       (cross && mode != "object" && mode != "ir" && mode != "check") ||
       (!cross && mode != "build" && mode != "test" && mode != "ir" &&
        mode != "check" && mode != "tokens" && mode != "parse" &&
@@ -33,7 +34,8 @@ int main(int argc, char **argv) {
         << "usage: alloyc {test|parse|ast|tokens} <file.alloy|->\n"
            "       alloyc {ir|check} [--target=TRIPLE] <file.alloy|->\n"
            "       alloyc object --target=TRIPLE <file.alloy|-> <output.o>\n"
-           "       alloyc build <file.alloy|-> <output>\n"
+           "       alloyc build <file.alloy|-> <output> [driver.c|driver.o "
+           "...]\n"
            "targets: thumbv7em-none-eabi, thumbv8m.main-none-eabi, "
            "riscv32-unknown-elf\n";
     return mode == "--help" && argc == 2 ? 0 : 2;
@@ -69,9 +71,24 @@ int main(int argc, char **argv) {
     if (mode == "ast")
       tree.dump();
     if (mode != "ast" && mode != "parse") {
+      tree = loadImports(std::move(tree), path, target, diag);
+      if (diag.errors)
+        return 1;
       auto analysis = check(tree, diag, target);
       if (diag.errors)
         return 1;
+      for (int i = first + 2; i < argc; ++i) {
+        std::filesystem::path extra = argv[i];
+        std::error_code ec;
+        if ((extra.extension() != ".c" && extra.extension() != ".o") ||
+            !std::filesystem::is_regular_file(extra, ec) ||
+            llvm::sys::fs::equivalent(argv[i], output)) {
+          llvm::errs() << "invalid C or object input: " << argv[i] << "\n";
+          return 2;
+        }
+        analysis.linkInputs.push_back(
+            std::filesystem::absolute(extra).string());
+      }
       if (mode != "check")
         return generate(tree, analysis, diag, mode, output);
     }

@@ -1,0 +1,9 @@
+#c_import "sensor.h";
+#import "../comptime.alloy";
+
+main :: () -> i32 {
+    mut adjusted := #unsafe calibrate(-5, 4);
+    #unsafe adjust(&mut adjusted);
+    if (answer() != 720) { return 1; }
+    return adjusted;
+}

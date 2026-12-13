@@ -185,7 +185,7 @@ the left operand is writable belongs to semantic analysis.
 
 The current parser limits recursive nesting to 256 active block, type and
 expression levels. The driver displays up to 20 errors per input. Compile-time
-execution is limited to the subset below. Code insertion and C header imports remain future work.
+execution is limited to the subset below. Code insertion remains future work.
 
 ## Aggregate values
 
@@ -301,3 +301,20 @@ The evaluator supports `f32` and `f64` through LLVM's floating-point
 operations with nearest-even rounding. It preserves the bit pattern when
 substituting the result. Numeric and boolean constants are checked at
 compile time, including arithmetic overflow.
+
+## Imports
+
+`#import "relative.alloy";` loads declarations and tests once per canonical
+file path. Cycles are errors. Source locations remain local to each module.
+`#c_import "driver.h";` reads external, non-variadic prototypes declared
+directly in that header. Included headers can supply typedefs. Parameter
+names are generated. Supported C types are fixed-width scalar equivalents,
+void and raw pointers with pointee constness. Unsupported prototypes are
+diagnosed. Macros, C data declarations, inline implementations and aggregate
+ABI bindings are outside this subset.
+
+Inside an unsafe C call a shared reference can be passed to a matching
+const pointer and an exclusive reference to a matching writable or const
+pointer. The caller must ensure the C code respects the reference lifetime
+and access rules. The [interop example](../examples/interop/main.alloy)
+exercises signed and unsigned narrow arguments and a writable C pointer.

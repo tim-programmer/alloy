@@ -119,6 +119,15 @@ class Backend {
     auto f =
         Function::Create(signature, Function::ExternalLinkage, name, module);
     functions[id] = f;
+    // All currently supported ABIs extend smaller-than-int arguments.
+    auto extension = [](Text t) {
+      return (t == "i8" || t == "i16") ? Attribute::SExt : Attribute::ZExt;
+    };
+    if (ret->isIntegerTy() && ret->getIntegerBitWidth() < 32)
+      f->addRetAttr(extension(a.types[id]));
+    for (unsigned i = 0; i < params.size(); ++i)
+      if (params[i]->isIntegerTy() && params[i]->getIntegerBitWidth() < 32)
+        f->addParamAttr(i, extension(a.types[n.children[i]]));
     if (!foreign)
       pending.push_back(id);
     return f;
@@ -485,7 +494,9 @@ class Backend {
       std::vector<Value *> args;
       for (size_t i = 1; i < c.size(); ++i)
         args.push_back(expr(c[i]));
-      return b.CreateCall(callee, args);
+      auto call = b.CreateCall(callee, args);
+      call->setAttributes(callee->getAttributes());
+      return call;
     }
     if (n.kind == "unary") {
       auto x = expr(c.front());
@@ -644,7 +655,10 @@ class Backend {
           args.append(
               {"--target=riscv32-unknown-elf", "-march=rv32im", "-mabi=ilp32"});
       }
-      args.append({path, "-o", StringRef(output)});
+      args.push_back(path);
+      for (auto &input : a.linkInputs)
+        args.push_back(input);
+      args.append({"-o", StringRef(output)});
       return sys::ExecuteAndWait(*tool, args) == 0 ? 0 : 1;
     }
     std::string error;

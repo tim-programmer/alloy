@@ -7,7 +7,7 @@ and [sample program](examples/demo.alloy).
 
 ## Build and test
 
-Use CMake 3.22+, Ninja, a C++23 toolchain, LLVM development files with
+Use CMake 3.22+, Ninja, a C++23 toolchain, LLVM and libclang development files with
 `llvm-config`, and Python 3 for the compiler regression suite. Use matching
 `lli` and `clang` executables on PATH for running Alloy tests and linking
 host binaries. Tested with LLVM 23 on x86-64 Linux.
@@ -163,3 +163,17 @@ See [slices.alloy](examples/slices.alloy) for checked byte strings and borrowed
 slices. Local structs, fixed arrays and references are supported.
 A successful check does not establish memory safety. Full lifetime
 analysis, complete C ABI validation and board support remain open.
+
+## Use Alloy modules and C drivers
+
+```sh
+build/alloyc build examples/interop/main.alloy build/sensor examples/interop/sensor.c
+./build/sensor
+```
+
+Use `#import "path.alloy";` or `#c_import "driver.h";` at module scope.
+Imports resolve relative to the importing file and share a declaration
+namespace. The compiler reads C prototypes with libclang. To supply their
+implementations, pass C sources or object files after the host output path.
+When cross-compiling, compile matching C objects separately and link them
+with the Alloy object. Imported C calls require `#unsafe`.

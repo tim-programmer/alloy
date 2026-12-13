@@ -75,6 +75,7 @@ struct Analysis {
   std::vector<Text> types;
   std::vector<Id> declarations;
   std::vector<Id> tests;
+  std::vector<std::string> linkInputs;
   std::map<Id, uint64_t> computed;
 };
 void checkBorrows(const Tree &tree, const Analysis &analysis,
@@ -83,6 +84,7 @@ void checkOwnership(const Tree &tree, const Analysis &analysis,
                     Diagnostics &diag);
 void reflect(const Tree &tree, Analysis &analysis, Diagnostics &diag);
 void evaluate(const Tree &tree, Analysis &analysis, Diagnostics &diag);
+Tree loadImports(Tree tree, Text path, Target target, Diagnostics &diag);
 Analysis check(const Tree &tree, Diagnostics &diag, Target target);
 int generate(const Tree &tree, const Analysis &analysis, Diagnostics &diag,
              Text mode, Text output);

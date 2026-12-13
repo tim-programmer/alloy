@@ -269,7 +269,14 @@ class Checker {
                     std::to_string(args.size() - 1));
     for (size_t i = 1; i < args.size(); ++i) {
       Type param = i <= sig.params.size() ? sig.params[i - 1] : 0;
-      match(args[i], param, expr(args[i], param).type);
+      auto actual = expr(args[i], param).type;
+      // Only the unsafe C boundary can erase a borrow to a raw pointer.
+      auto p = shapes[param], v = shapes[actual];
+      if (nodes[*decl].kind == "prototype" && pointer(p.name) &&
+          reference(v.name) && (p.name == "*" || v.name == "&mut") &&
+          p.element == v.element)
+        continue;
+      match(args[i], param, actual);
     }
     return {sig.result};
   }
