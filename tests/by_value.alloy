@@ -43,3 +43,41 @@ grid :: (n: i32) -> Grid { return Grid.{[row(n), Row.{2, [8; 100]}, row(n + 1)],
 #test soa :: () { mut g := grid(4); #assert(g.rows[0].b[99] == 4 && g.rows[1].b[50] == 8 && g.rows[1].a == 2 && g.rows[2].b[99] == 5 && g.on); g.rows[1] = row(11); #assert(g.rows[1].b[99] == 11 && g.rows[1].a == 7 && g.rows[0].b[99] == 4); }
 #test rebind :: () { mut b := make(1); b = Big.{[6; 400], b.tag + 1}; #assert(b.tag == 6 && b.data[399] == 6); }
 #test loop_slots :: () { mut i := 0; mut s := 0; while (i < 3) { b := make(i); s += b.data[399]; c := b; s += c.data[0]; i += 1; } #assert(s == 3); }
+
+// Moved locals are passed in place. The callee may overwrite their storage.
+spoil :: (mut a: [400]i32) -> i32 { old := a[399]; a = [-1; 400]; return old + a[0]; }
+flip :: (mut a: [400]i32) -> [400]i32 { mut r := [0; 400]; r[0] = a[399]; a[0] = 77; r[399] = a[0]; return r; }
+relay :: (a: [400]i32) -> i32 { return spoil(a); }
+spoil_big :: (mut b: Big, keep: i32) -> i32 { b.data[0] = 50; b.tag = 1; return b.data[0] + b.data[399] + keep; }
+fill :: (n: i32) -> [400]i32 { return [4; 400]; }
+#test moved_reassign :: () {
+  mut x := [0; 400]; x[399] = 8;
+  #assert(spoil(x) == 7);
+  x = [3; 400];
+  #assert(x[0] == 3 && x[399] == 3);
+  #assert(relay(x) == 2);
+  x = fill(1);
+  #assert(x[0] == 4 && x[399] == 4);
+}
+#test moved_into_self :: () {
+  mut x := [0; 400]; x[0] = 5; x[399] = 9;
+  x = flip(x);
+  #assert(x[0] == 9 && x[399] == 77 && x[1] == 0);
+  x = flip(flip(x));
+  #assert(x[0] == 77 && x[399] == 77);
+}
+#test moved_in_loop :: () {
+  mut i := 0; mut sum := 0; mut carried := [0; 400];
+  while (i < 3) {
+    mut fresh := [0; 400]; fresh[399] = i;
+    sum += spoil(fresh);
+    carried[399] = carried[399] + 1;
+    carried = flip(carried);
+    #assert(carried[399] == 77);
+    i += 1;
+  }
+  #assert(sum == 0 && carried[0] == 78);
+}
+#test moved_with_others :: () { b := make(6); #assert(spoil_big(b, make(2).data[399]) == 58); c := make(1); #assert(#unsafe spoil_big(c, 0) == 51); }
+#test moved_payload :: () { match (tryit(3)) { .Ok(v) => { #assert(spoil_big(v, 0) == 53); }, .Err(e) => { #assert(false); }, } }
+#test local_constant :: () { mut i := 0; while (i < 2) { T :: #run table(); #assert(bump(T) == 1); i += 1; } }

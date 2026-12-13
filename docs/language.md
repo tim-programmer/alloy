@@ -220,8 +220,9 @@ returns, local storage, field and index access, and reference parameters.
 Dynamic fixed-array indices are checked before access. See
 [packet.alloy](../examples/packet.alloy). Passing aggregates through the C
 ABI remains unsupported. Alloy functions pass and return values over
-256 bytes through hidden pointers to private copies, so each such argument
-uses stack space in the caller.
+256 bytes through hidden pointers. A moved local lends its own storage to
+the call. Other arguments, including globals and those of deferred calls,
+are copied to the caller's stack first.
 
 ## Array layout
 

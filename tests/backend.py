@@ -324,7 +324,27 @@ A :: -1 == -1;
 
     def test_large_values(self):
         source = Path(__file__).with_name("by_value.alloy").read_text()
-        self.assertIn("13 passed, 0 failed", self.invoke(source).stdout)
+        self.assertIn("19 passed, 0 failed", self.invoke(source).stdout)
+
+    def test_moved_arguments(self):
+        source = """
+TABLE :: [1; 400];
+take :: (mut a: [400]i32) { a[0] = 2; }
+make :: () -> [400]i32 { return [3; 400]; }
+"""
+        # Count 1600-byte stack slots in the caller.
+        for body, slots in [
+            ("x := make(); take(x);", 1),
+            ("x := make(); #unsafe take(#unsafe x);", 1),
+            ("take(make());", 1),
+            ("take(TABLE);", 1),
+            ("mut x := make(); defer take(x); x = [4; 400];", 2),
+        ]:
+            with self.subTest(body=body):
+                ir = self.invoke(source + "f :: () {" + body + "}", "ir").stdout
+                body_ir = ir.split("define void @f()")[1].split("\n}")[0]
+                self.assertEqual(body_ir.count("alloca [400 x i32]"), slots, body_ir)
+                self.assertNotIn("@alloy.data.TABLE)", body_ir)
 
     def test_large_value_code_size(self):
         source = """

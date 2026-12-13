@@ -162,7 +162,7 @@ class Backend {
            return t->isAggregateType();
          })))
       fail(id, "aggregate C ABI is not supported");
-    // Large values travel through hidden pointers. Arguments point to a copy
+    // Large values travel through hidden pointers. Arguments point to storage
     // that the callee owns, and results go to storage nothing else can reach.
     Type *indirect = large(ret) ? ret : nullptr;
     for (auto &param : params)
@@ -486,18 +486,34 @@ class Backend {
     std::vector<Value *> arguments;
   };
   std::vector<CapturedCall> deferred;
-  CapturedCall capture(Id id) {
+  // Naming a large local as an argument moves it, and ownership checking has
+  // rejected later uses, so the callee can take over its storage.
+  Value *movedLocal(Id id) const {
+    while (nodes[id].kind == "unary" && nodes[id].value == "#unsafe")
+      id = nodes[id].children.front();
+    if (nodes[id].kind != "name")
+      return nullptr;
+    auto local = locals.find(a.declarations[id]);
+    return local == locals.end() ? nullptr : local->second;
+  }
+  CapturedCall capture(Id id, bool later = false) {
     auto &c = nodes[id].children;
     CapturedCall call{declare(a.declarations[c.front()]), {}};
-    for (size_t i = 1; i < c.size(); ++i)
-      if (auto t = type(c[i]); large(t)) {
-        // Always copy. A deferred call runs after its moved argument may have
-        // been reassigned, and a mutable parameter may start as a constant.
-        auto slot = scratch(t);
-        into(c[i], slot);
-        call.arguments.push_back(slot);
-      } else
+    for (size_t i = 1; i < c.size(); ++i) {
+      auto t = type(c[i]);
+      if (!large(t)) {
         call.arguments.push_back(expr(c[i]));
+        continue;
+      }
+      // A deferred call may run after its moved argument was reassigned.
+      // Globals must be copied, since a mutable parameter could change them.
+      auto local = later ? nullptr : movedLocal(c[i]);
+      if (!local) {
+        local = scratch(t);
+        into(c[i], local);
+      }
+      call.arguments.push_back(local);
+    }
     return call;
   }
   // Functions with a large result need a destination that the callee cannot
@@ -1140,7 +1156,7 @@ class Backend {
     auto &n = nodes[id];
     auto &c = n.children;
     if (n.kind == "defer") {
-      deferred.push_back(capture(c.front()));
+      deferred.push_back(capture(c.front(), true));
     } else if (n.kind == "return" && resultSlot) {
       into(c.front(), resultSlot);
       cleanup(0);
