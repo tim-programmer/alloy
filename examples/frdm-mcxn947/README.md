@@ -136,7 +136,7 @@ and sent the startup and heartbeat messages over UART.
 [hal_echo.alloy](hal_echo.alloy) polls LPUART4, sends back each byte and
 toggles the red LED. It uses the [HAL](../../docs/hal.md) with registers
 generated from [mcxn947.svd](mcxn947.svd) instead of `board.alloy`. This
-image is not part of the default project and has not been run on a board.
+image is not part of the default project.
 
 ```sh
 build/alloyc test examples/frdm-mcxn947/hal.alloy
@@ -148,6 +148,20 @@ Load `build/alloy/thumbv8m.main-none-eabi/hal_echo.elf` as described
 `alloy_status` is 1 once the devices are open, 2 while echoing and 3 after a
 receive error. `0xBAD01` means that the greeting timed out, `0xBAD02` that
 the clocks or the UART did not respond.
+
+For a repeatable check, install pyserial, start a fresh LinkServer session
+and close any serial terminal. The script loads the image into RAM and checks
+the echoed bytes, LED pin, UART setup and error recovery. Reset the board
+afterwards to start its existing boot image.
+
+```sh
+python3 examples/frdm-mcxn947/check_hal_echo.py /dev/ttyACM0
+```
+
+On the FRDM-MCXN947 the RAM image echoed 64 KiB of continuous random data at
+115200 baud without loss, toggled the LED for each byte and recovered from
+framing errors. Read while sending. Otherwise the buffer of the serial port
+on the host fills after about 4 KiB and drops the rest of the echo.
 
 `mcxn947.svd` is an extract of NXP's device description under its
 [BSD license](mcxn947.svd.LICENSE), made with
