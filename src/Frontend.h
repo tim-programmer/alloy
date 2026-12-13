@@ -14,6 +14,7 @@ using Text = std::string_view;
 struct Diagnostics {
   llvm::SourceMgr &source;
   unsigned errors = 0;
+  const std::map<std::string, std::string> *documents = nullptr;
   void error(Text span, const llvm::Twine &message) {
     if (++errors > 20)
       return;
@@ -69,6 +70,7 @@ struct Shape {
   auto operator<=>(const Shape &) const = default;
 };
 enum class Target { Host, CortexM33, CortexM4, RV32IM };
+int languageServer(Target target);
 struct Variant {
   uint64_t tag;
   Id payload = 0;

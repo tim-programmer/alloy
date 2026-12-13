@@ -169,6 +169,9 @@ class Loader {
       std::unique_ptr<llvm::MemoryBuffer> buffer;
       if (n.kind == "c-import")
         buffer = header(file, target, n.span, diag);
+      else if (diag.documents && diag.documents->contains(file.string()))
+        buffer = llvm::MemoryBuffer::getMemBufferCopy(
+            diag.documents->at(file.string()), file.string());
       else {
         auto input = llvm::MemoryBuffer::getFile(file.string());
         if (!input) {

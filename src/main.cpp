@@ -113,6 +113,8 @@ int main(int argc, char **argv) {
   if (mode == "size" && first + 1 == argc && !debug &&
       options.optimization.empty() && target == Target::Host)
     return reportSize(argv[first], argv[first], options.budget) ? 0 : 1;
+  if (mode == "lsp" && argc == first && !debug && options.optimization.empty())
+    return languageServer(target);
   bool writes = mode == "build" || mode == "object";
   bool cross = target != Target::Host;
   bool valid = false;
@@ -132,6 +134,7 @@ int main(int argc, char **argv) {
         << "usage: alloyc project [-g] [-OLEVEL] [--size] [budgets] "
            "[--target=TRIPLE | --board=frdm-mcxn947 "
            "[--flash [--probe=SERIAL]]] [build.alloy]\n"
+           "       alloyc lsp [--target=TRIPLE]\n"
            "       alloyc size [budgets] <firmware.elf>\n"
            "       alloyc {test|parse|ast|tokens} <file.alloy|->\n"
            "       alloyc ir [-g] [--target=TRIPLE] <file.alloy|->\n"

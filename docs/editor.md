@@ -1,0 +1,33 @@
+# Alloy language server
+
+Run `alloyc lsp` over standard input and output. Pass a target such as
+`--target=thumbv8m.main-none-eabi` for target-dependent layout and checks.
+The server uses full document synchronization and UTF-16 positions.
+Open trusted projects only. Analysis expands generators and reads their
+inputs. Opening a build.alloy script collects its plan without executing
+the actions.
+
+## Neovim
+
+From this checkout start Neovim with
+
+```sh
+nvim --cmd "let g:alloyc='$PWD/build/alloyc'" --cmd 'luafile editors/neovim.lua' examples/math.alloy
+```
+
+Alternatively source [the setup file](../editors/neovim.lua) from your
+configuration. Set `vim.g.alloy_target` before loading it to cross-check
+embedded sources. Use K for hover, gd for definition and Ctrl-X Ctrl-O in
+insert mode for completion. Use `:lua vim.lsp.buf.document_symbol()` for
+a list of declarations.
+
+## Scope
+
+Clients can request hover and definitions for resolved names, completion
+of declarations and common keywords, and document symbols. The server
+checks the edited file on open and change, using unsaved buffers for
+existing Alloy imports. Changes to a dependency are reflected on the
+next request or edit to its importer. Diagnostics from dependencies show
+the originating location in the message. Incomplete code uses a fallback
+list of declaration names. Generated declarations and C imports may lack
+a navigable source location. Files must use local Unix file URIs.

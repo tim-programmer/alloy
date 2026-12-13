@@ -24,6 +24,8 @@ To build the examples together, run `build/alloyc project`. See
 
 For FRDM-MCXN947, see the [flash and RAM guide](examples/frdm-mcxn947/README.md).
 
+See [editor setup](docs/editor.md) for `alloyc lsp` and Neovim.
+
 ## Write and run embedded tests
 
 Keep tests beside the functions they exercise. No test library or `main`
