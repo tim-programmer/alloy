@@ -1,0 +1,21 @@
+square :: (x: i32) -> i32 {
+    return x * x;
+}
+
+#test square_negative :: () {
+    #assert(square(-3) == 9);
+}
+
+#test sum_squares :: () {
+    mut sum := 0;
+    mut i := 1;
+    while (i <= 3) {
+        sum += square(i);
+        i += 1;
+    }
+    #assert(sum == 14);
+}
+
+main :: () -> i32 {
+    return square(6) - 36;
+}

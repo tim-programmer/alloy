@@ -1,0 +1,433 @@
+#include "Frontend.h"
+#include <algorithm>
+#include <llvm/IR/IRBuilder.h>
+#include <llvm/IR/Module.h>
+#include <llvm/IR/Verifier.h>
+#include <llvm/Support/FileSystem.h>
+#include <llvm/Support/FileUtilities.h>
+#include <llvm/Support/Program.h>
+#include <map>
+
+namespace alloy {
+namespace {
+using namespace llvm;
+struct Unsupported {};
+class Backend {
+  LLVMContext context;
+  Module module{"alloy", context};
+  IRBuilder<> b{context};
+  const std::vector<Node> &nodes;
+  const Analysis &a;
+  Diagnostics &diag;
+  std::map<Id, Function *> functions;
+  std::map<Id, AllocaInst *> locals;
+  std::vector<Id> pending;
+  Function *fn = nullptr;
+  bool testing = false;
+  bool entry = false;
+
+  [[noreturn]] void fail(Id id, Text message) {
+    diag.error(nodes[id].span, StringRef(message));
+    throw Unsupported{};
+  }
+  Type *type(Id id) {
+    Text n = a.types[id];
+    if (n == "void")
+      return b.getVoidTy();
+    if (n == "bool")
+      return b.getInt1Ty();
+    if (n == "f32")
+      return b.getFloatTy();
+    if (n == "f64")
+      return b.getDoubleTy();
+    if (n == "i8" || n == "u8")
+      return b.getInt8Ty();
+    if (n == "i16" || n == "u16")
+      return b.getInt16Ty();
+    if (n == "i32" || n == "u32")
+      return b.getInt32Ty();
+    if (n == "i64" || n == "u64" || n == "usize" || n == "isize")
+      return b.getInt64Ty();
+    fail(id, "LLVM backend currently supports scalar types only");
+  }
+  Function *declare(Id id) {
+    if (functions.contains(id))
+      return functions.at(id);
+    auto &n = nodes[id];
+    std::vector<Type *> params;
+    for (auto p : n.children) {
+      if (nodes[p].kind != "param" && nodes[p].kind != "mut-param")
+        break;
+      params.push_back(type(p));
+    }
+    bool test =
+        nodes[id].kind == "function" && std::ranges::binary_search(a.tests, id);
+    bool main = !testing && n.value == "main" && n.kind == "function";
+    if (main &&
+        (!params.empty() || (a.types[id] != "i32" && a.types[id] != "void")))
+      fail(id, "host main must take no arguments and return i32 or void");
+    Type *ret = test || main ? b.getInt32Ty() : type(id);
+    auto signature = FunctionType::get(ret, params, false);
+    bool foreign = n.kind == "prototype";
+    std::string name = test ? "main" : std::string(n.value);
+    if (testing && !foreign && !test)
+      name = "alloy." + name;
+    if (testing && foreign && name == "main")
+      fail(id, "foreign main conflicts with test entry point");
+    auto f =
+        Function::Create(signature, Function::ExternalLinkage, name, module);
+    functions[id] = f;
+    if (!foreign)
+      pending.push_back(id);
+    return f;
+  }
+  BasicBlock *label(StringRef name) {
+    return BasicBlock::Create(context, name, fn);
+  }
+  // Only test modules contain this host-side failure path. Render the
+  // diagnostic here while the compiler still owns the original source.
+  void testFailure(Id id, StringRef reason) {
+    auto span = nodes[id].span;
+    auto start = SMLoc::getFromPointer(span.data());
+    auto end = SMLoc::getFromPointer(span.data() + span.size());
+    std::string text;
+    raw_string_ostream message(text);
+    diag.source.PrintMessage(message, start, SourceMgr::DK_Error, reason,
+                             {SMRange(start, end)}, {}, false);
+    auto write = module.getOrInsertFunction(
+        "write", b.getInt64Ty(), b.getInt32Ty(), b.getPtrTy(), b.getInt64Ty());
+    b.CreateCall(write, {b.getInt32(2), b.CreateGlobalString(text),
+                         b.getInt64(text.size())});
+    auto stop =
+        module.getOrInsertFunction("_Exit", b.getVoidTy(), b.getInt32Ty());
+    b.CreateCall(stop, {b.getInt32(1)});
+    b.CreateUnreachable();
+  }
+  void guard(Id id, Value *bad, StringRef reason) {
+    auto trap = label("trap"), next = label("ok");
+    b.CreateCondBr(bad, trap, next);
+    b.SetInsertPoint(trap);
+    if (testing)
+      testFailure(id, reason);
+    else {
+      b.CreateIntrinsic(Intrinsic::trap, ArrayRef<Type *>{}, {});
+      b.CreateUnreachable();
+    }
+    b.SetInsertPoint(next);
+  }
+  Value *binary(Id id, Text op, Value *x, Value *y, bool sign) {
+    if (x->getType()->isFloatingPointTy()) {
+      if (op == "+")
+        return b.CreateFAdd(x, y);
+      if (op == "-")
+        return b.CreateFSub(x, y);
+      if (op == "*")
+        return b.CreateFMul(x, y);
+      if (op == "/")
+        return b.CreateFDiv(x, y);
+      if (op == "==")
+        return b.CreateFCmpOEQ(x, y);
+      if (op == "!=")
+        return b.CreateFCmpUNE(x, y);
+      if (op == "<")
+        return b.CreateFCmpOLT(x, y);
+      if (op == ">")
+        return b.CreateFCmpOGT(x, y);
+      if (op == "<=")
+        return b.CreateFCmpOLE(x, y);
+      return b.CreateFCmpOGE(x, y);
+    }
+    if (op == "+" || op == "-" || op == "*") {
+      auto intr = op == "+"   ? (sign ? Intrinsic::sadd_with_overflow
+                                      : Intrinsic::uadd_with_overflow)
+                  : op == "-" ? (sign ? Intrinsic::ssub_with_overflow
+                                      : Intrinsic::usub_with_overflow)
+                              : (sign ? Intrinsic::smul_with_overflow
+                                      : Intrinsic::umul_with_overflow);
+      auto pair = b.CreateIntrinsic(intr, {x->getType()}, {x, y});
+      guard(id, b.CreateExtractValue(pair, 1), "integer overflow");
+      return b.CreateExtractValue(pair, 0);
+    }
+    if (op == "/" || op == "%") {
+      auto bad = b.CreateICmpEQ(y, Constant::getNullValue(y->getType()));
+      if (sign) {
+        auto min = ConstantInt::get(
+            context,
+            APInt::getSignedMinValue(x->getType()->getIntegerBitWidth()));
+        bad = b.CreateOr(
+            bad, b.CreateAnd(b.CreateICmpEQ(x, min),
+                             b.CreateICmpEQ(y, ConstantInt::getAllOnesValue(
+                                                   y->getType()))));
+      }
+      guard(id, bad, "invalid integer division or remainder");
+      if (op == "/")
+        return sign ? b.CreateSDiv(x, y) : b.CreateUDiv(x, y);
+      return sign ? b.CreateSRem(x, y) : b.CreateURem(x, y);
+    }
+    if (op == "==")
+      return b.CreateICmpEQ(x, y);
+    if (op == "!=")
+      return b.CreateICmpNE(x, y);
+    if (op == "<")
+      return sign ? b.CreateICmpSLT(x, y) : b.CreateICmpULT(x, y);
+    if (op == ">")
+      return sign ? b.CreateICmpSGT(x, y) : b.CreateICmpUGT(x, y);
+    if (op == "<=")
+      return sign ? b.CreateICmpSLE(x, y) : b.CreateICmpULE(x, y);
+    return sign ? b.CreateICmpSGE(x, y) : b.CreateICmpUGE(x, y);
+  }
+  Value *expr(Id id) {
+    auto &n = nodes[id];
+    auto &c = n.children;
+    Text op = n.value;
+    if (n.kind == "literal") {
+      auto t = type(id);
+      if (op == "true" || op == "false")
+        return b.getInt1(op == "true");
+      if (t->isFloatingPointTy()) {
+        if (op.ends_with('f'))
+          op.remove_suffix(1);
+        return ConstantFP::get(t, StringRef(op));
+      }
+      bool hex = op.starts_with("0x");
+      if (hex)
+        op.remove_prefix(2);
+      return ConstantInt::get(cast<IntegerType>(t), StringRef(op),
+                              hex ? 16 : 10);
+    }
+    if (n.kind == "name") {
+      Id decl = a.declarations[id];
+      if (!locals.contains(decl)) {
+        auto &global = nodes[decl];
+        if (global.kind != "constant" && global.kind != "binding")
+          fail(id, "mutable globals are not supported by the LLVM backend");
+        auto init = global.children.back();
+        if (nodes[init].kind != "literal")
+          fail(id, "only literal module initializers are supported by the LLVM "
+                   "backend");
+        return expr(init);
+      }
+      return b.CreateLoad(type(id), locals.at(decl));
+    }
+    if (n.kind == "call") {
+      auto callee = declare(a.declarations[c.front()]);
+      std::vector<Value *> args;
+      for (size_t i = 1; i < c.size(); ++i)
+        args.push_back(expr(c[i]));
+      return b.CreateCall(callee, args);
+    }
+    if (n.kind == "unary") {
+      auto x = expr(c.front());
+      if (op == "#unsafe")
+        return x;
+      if (op == "!")
+        return b.CreateNot(x);
+      if (op != "-")
+        fail(id, "reference and pointer operations are not lowered yet");
+      if (x->getType()->isFloatingPointTy())
+        return b.CreateFNeg(x);
+      if (nodes[c.front()].kind == "literal")
+        return b.CreateNeg(x);
+      return binary(id, "-", Constant::getNullValue(x->getType()), x, true);
+    }
+    if (n.kind != "binary")
+      fail(id, "unsupported LLVM expression");
+    auto x = expr(c[0]);
+    if (op == "&&" || op == "||") {
+      auto start = b.GetInsertBlock(), rhs = label("rhs"), end = label("merge");
+      bool either = op == "||";
+      b.CreateCondBr(x, either ? end : rhs, either ? rhs : end);
+      b.SetInsertPoint(rhs);
+      auto y = expr(c[1]);
+      auto from = b.GetInsertBlock();
+      b.CreateBr(end);
+      b.SetInsertPoint(end);
+      auto phi = b.CreatePHI(b.getInt1Ty(), 2);
+      phi->addIncoming(b.getInt1(either), start);
+      phi->addIncoming(y, from);
+      return phi;
+    }
+    return binary(id, op, x, expr(c[1]), a.types[c[0]].starts_with('i'));
+  }
+  void bind(Id id, Value *value) {
+    IRBuilder<> alloc(&fn->getEntryBlock(), fn->getEntryBlock().begin());
+    auto slot =
+        alloc.CreateAlloca(type(id), nullptr, StringRef(nodes[id].value));
+    locals[id] = slot;
+    b.CreateStore(value, slot);
+  }
+  void block(Id id) {
+    for (auto child : nodes[id].children) {
+      if (b.GetInsertBlock()->hasTerminator())
+        break;
+      statement(child);
+    }
+  }
+  void statement(Id id) {
+    auto &n = nodes[id];
+    auto &c = n.children;
+    if (n.kind == "return") {
+      if (!c.empty())
+        b.CreateRet(expr(c.front()));
+      else if (entry)
+        b.CreateRet(b.getInt32(0));
+      else
+        b.CreateRetVoid();
+    } else if (n.kind == "unsafe")
+      block(c.front());
+    else if (n.kind == "expr")
+      expr(c.front());
+    else if (n.kind == "assert") {
+      auto good = label("pass"), bad = label("fail");
+      b.CreateCondBr(expr(c.front()), good, bad);
+      b.SetInsertPoint(bad);
+      testFailure(id, "assertion failed");
+      b.SetInsertPoint(good);
+    } else if (n.kind == "if" || n.kind == "while") {
+      bool loop = n.kind == "while";
+      auto cond = label("cond"), yes = label("then"), end = label("end");
+      auto no = c.size() == 3 ? label("else") : end;
+      b.CreateBr(cond);
+      b.SetInsertPoint(cond);
+      b.CreateCondBr(expr(c[0]), yes, no);
+      b.SetInsertPoint(yes);
+      block(c[1]);
+      if (!b.GetInsertBlock()->hasTerminator())
+        b.CreateBr(loop ? cond : end);
+      if (no != end) {
+        b.SetInsertPoint(no);
+        block(c[2]);
+        if (!b.GetInsertBlock()->hasTerminator())
+          b.CreateBr(end);
+      }
+      b.SetInsertPoint(end);
+    } else if (n.kind == "assign") {
+      auto decl = a.declarations[c[0]];
+      if (nodes[c[0]].kind != "name" || !locals.contains(decl))
+        fail(id,
+             "only local scalar assignments are supported by the LLVM backend");
+      auto rhs = expr(c[1]);
+      if (n.value != "=")
+        rhs = binary(id, n.value.substr(0, 1), expr(c[0]), rhs,
+                     a.types[c[0]].starts_with('i'));
+      b.CreateStore(rhs, locals.at(decl));
+    } else
+      bind(id, expr(c.back()));
+  }
+  void lower(Id id) {
+    fn = functions.at(id);
+    entry = fn->getName() == "main";
+    locals.clear();
+    b.SetInsertPoint(label("entry"));
+    auto &parts = nodes[id].children;
+    for (auto &arg : fn->args())
+      bind(parts[arg.getArgNo()], &arg);
+    block(parts.back());
+    if (!b.GetInsertBlock()->hasTerminator()) {
+      if (a.types[id] != "void")
+        b.CreateUnreachable();
+      else if (entry)
+        b.CreateRet(b.getInt32(0));
+      else
+        b.CreateRetVoid();
+    }
+  }
+  int execute(Text output) {
+    auto tool = sys::findProgramByName(testing ? "lli" : "clang");
+    if (!tool) {
+      errs() << "cannot find " << (testing ? "lli" : "clang") << " on PATH\n";
+      return 2;
+    }
+    SmallString<128> path;
+    int fd;
+    if (auto ec = sys::fs::createTemporaryFile("alloy", "ll", fd, path)) {
+      errs() << ec.message() << "\n";
+      return 2;
+    }
+    FileRemover cleanup(path);
+    raw_fd_ostream stream(fd, true);
+    module.print(stream, nullptr);
+    stream.close();
+    if (stream.has_error()) {
+      errs() << stream.error().message() << "\n";
+      stream.clear_error();
+      return 2;
+    }
+    if (!testing)
+      return sys::ExecuteAndWait(*tool, {*tool, "-Wno-override-module", path,
+                                         "-o", StringRef(output)}) == 0
+                 ? 0
+                 : 1;
+    std::string error;
+    int status = sys::ExecuteAndWait(*tool, {*tool, path}, std::nullopt, {}, 10,
+                                     0, &error);
+    if (status == 0)
+      return 0;
+    if (status != 1)
+      errs() << "test execution failed (status " << status << ") " << error
+             << "\n";
+    return 1;
+  }
+
+public:
+  Backend(const Tree &tree, const Analysis &a, Diagnostics &diag)
+      : nodes(tree.nodes), a(a), diag(diag) {}
+  int run(const Tree &tree, Text mode, Text output, Id test = 0) {
+    testing = mode == "test";
+    try {
+      if (testing)
+        declare(test);
+      else {
+        for (Id id : nodes[tree.root].children) {
+          auto &n = nodes[id];
+          if (n.kind == "mut" || (n.kind == "binding" &&
+                                  nodes[n.children.back()].kind != "literal"))
+            fail(id, "LLVM module bindings must be immutable literals");
+          if (n.kind == "function")
+            declare(id);
+          if (n.kind == "unsafe" || n.kind == "foreign")
+            for (auto child : n.children)
+              declare(child);
+        }
+        if (mode == "build" && std::ranges::none_of(pending, [&](Id id) {
+              return nodes[id].value == "main";
+            })) {
+          errs() << "build requires a main function\n";
+          return 1;
+        }
+      }
+      // Calls enqueue helpers lazily so unused firmware and its external
+      // dependencies never enter the host test module.
+      for (size_t i = 0; i < pending.size(); ++i)
+        lower(pending[i]);
+    } catch (Unsupported &) {
+      return 1;
+    }
+    if (verifyModule(module, &errs()))
+      return 1;
+    if (mode == "ir") {
+      module.print(outs(), nullptr);
+      return 0;
+    }
+    return execute(output);
+  }
+};
+} // namespace
+int generate(const Tree &tree, const Analysis &analysis, Diagnostics &diag,
+             Text mode, Text output) {
+  if (mode != "test")
+    return Backend(tree, analysis, diag).run(tree, mode, output);
+  size_t failed = 0;
+  for (auto test : analysis.tests) {
+    int result = Backend(tree, analysis, diag).run(tree, mode, output, test);
+    if (result == 2)
+      return 2;
+    failed += result != 0;
+    outs() << (result ? "FAIL " : "PASS ") << tree.nodes[test].value << "\n";
+    outs().flush();
+  }
+  outs() << analysis.tests.size() - failed << " passed, " << failed
+         << " failed\n";
+  return failed ? 1 : 0;
+}
+} // namespace alloy

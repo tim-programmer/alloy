@@ -1,0 +1,327 @@
+#include "Frontend.h"
+
+namespace alloy {
+namespace {
+int precedence(Text op) {
+  if (op == "||")
+    return 1;
+  if (op == "&&")
+    return 2;
+  if (op == "==" || op == "!=")
+    return 3;
+  if (op == "<" || op == ">" || op == "<=" || op == ">=")
+    return 4;
+  if (op == "+" || op == "-")
+    return 5;
+  if (op == "*" || op == "/" || op == "%")
+    return 6;
+  return 0;
+}
+
+class Parser {
+  const std::vector<Token> &tokens;
+  Diagnostics &diag;
+  Tree tree;
+  size_t pos = 0;
+  unsigned depth = 0;
+  struct Guard {
+    Parser &p;
+    explicit Guard(Parser &p) : p(p) {
+      if (p.depth >= 256)
+        p.fail("nesting limit exceeded");
+      ++p.depth;
+    }
+    ~Guard() { --p.depth; }
+  };
+  struct ParseError {};
+  [[noreturn]] void fail(const llvm::Twine &message) {
+    diag.error(current().text, message);
+    throw ParseError{};
+  }
+  Token current() const { return tokens[pos]; }
+  Text at(size_t offset = 0) const {
+    return offset < tokens.size() - pos ? tokens[pos + offset].text : Text{};
+  }
+  bool eat(Text s) {
+    if (at() != s)
+      return false;
+    ++pos;
+    return true;
+  }
+  void expect(Text s) {
+    if (!eat(s))
+      fail(llvm::Twine("expected '") + llvm::StringRef(s) + "'");
+  }
+  Text name() {
+    if (current().kind != Kind::Name)
+      fail("expected identifier");
+    return tokens[pos++].text;
+  }
+  Id node(size_t start, Text kind, Text value = {},
+          std::vector<Id> children = {}) {
+    auto first = tokens[start].text.data();
+    auto last = pos == start
+                    ? first
+                    : tokens[pos - 1].text.data() + tokens[pos - 1].text.size();
+    tree.nodes.push_back(
+        {kind, value, Text(first, last - first), std::move(children)});
+    return tree.nodes.size() - 1;
+  }
+  Id type() {
+    Guard guard(*this);
+    size_t start = pos;
+    if (eat("&") || eat("*")) {
+      Text op = tokens[start].text;
+      if (eat("mut"))
+        op = op == "&" ? "&mut" : "*mut";
+      return node(start, "type", op, {type()});
+    }
+    if (eat("[")) {
+      if (eat("]")) {
+        Text op = eat("mut") ? "[]mut" : "[]";
+        return node(start, "type", op, {type()});
+      }
+      Id count = expression();
+      expect("]");
+      return node(start, "array", {}, {count, type()});
+    }
+    return node(start, "type", name());
+  }
+  Id expression(int min = 1) {
+    Guard guard(*this);
+    size_t start = pos;
+    auto t = current();
+    Id left;
+    if (eat("(")) {
+      left = expression();
+      expect(")");
+    } else if (eat("-") || eat("!") || eat("*") || eat("&") || eat("#unsafe")) {
+      Text op = t.text;
+      if (op == "&" && eat("mut"))
+        op = "&mut";
+      left = node(start, "unary", op, {expression(7)});
+    } else if (t.kind == Kind::Name) {
+      left = node(start, "name", name());
+    } else if (t.kind == Kind::Integer || t.kind == Kind::Float ||
+               t.kind == Kind::String || at() == "true" || at() == "false" ||
+               at() == "null") {
+      ++pos;
+      left = node(start, "literal", t.text);
+    } else
+      fail("expected expression");
+    while (true) {
+      if (eat("(")) {
+        std::vector<Id> args{left};
+        if (at() != ")")
+          do {
+            args.push_back(expression());
+          } while (eat(","));
+        expect(")");
+        left = node(start, "call", {}, std::move(args));
+      } else if (eat("[")) {
+        Id index = expression();
+        expect("]");
+        left = node(start, "index", {}, {left, index});
+      } else if (eat(".")) {
+        left = node(start, "member", name(), {left});
+      } else {
+        Text op = at();
+        int prec = precedence(op);
+        if (prec < min)
+          break;
+        ++pos;
+        left = node(start, "binary", op, {left, expression(prec + 1)});
+      }
+    }
+    return left;
+  }
+  Id function(size_t start, Text label, bool foreign) {
+    expect("(");
+    std::vector<Id> parts;
+    if (at() != ")")
+      do {
+        size_t p = pos;
+        bool mut = eat("mut");
+        Text param = name();
+        expect(":");
+        parts.push_back(node(p, mut ? "mut-param" : "param", param, {type()}));
+      } while (eat(","));
+    expect(")");
+    if (eat("->")) {
+      size_t result = pos;
+      parts.push_back(node(result, "result", {}, {type()}));
+    }
+    if (foreign)
+      expect(";");
+    else
+      parts.push_back(block());
+    return node(start, foreign ? "prototype" : "function", label,
+                std::move(parts));
+  }
+  Id declaration() {
+    size_t start = pos;
+    if (eat("#test")) {
+      Text label = name();
+      expect("::");
+      return node(start, "test", {}, {function(start, label, false)});
+    }
+    if (eat("#unsafe")) {
+      Text label = name();
+      expect("::");
+      return node(start, "unsafe", {}, {function(start, label, false)});
+    }
+    if (eat("#foreign")) {
+      expect("\"C\"");
+      expect("{");
+      std::vector<Id> items;
+      while (at() != "}" && !at().empty()) {
+        size_t p = pos;
+        Text label = name();
+        expect("::");
+        items.push_back(function(p, label, true));
+      }
+      expect("}");
+      return node(start, "foreign", "C", std::move(items));
+    }
+    bool mut = eat("mut");
+    Text label = name();
+    if (!mut && eat("::")) {
+      if (eat("struct")) {
+        expect("{");
+        std::vector<Id> fields;
+        while (at() != "}" && !at().empty()) {
+          size_t p = pos;
+          Text field = name();
+          expect(":");
+          Id ty = type();
+          expect(";");
+          fields.push_back(node(p, "field", field, {ty}));
+        }
+        expect("}");
+        return node(start, "struct", label, std::move(fields));
+      }
+      // A parameter list starts with (), (mut ...), or (name: ...).
+      if (at() == "(" && (at(1) == ")" || at(1) == "mut" || at(2) == ":"))
+        return function(start, label, false);
+      Id value = expression();
+      expect(";");
+      return node(start, "constant", label, {value});
+    }
+    std::vector<Id> parts;
+    bool constant = false;
+    if (!eat(":=")) {
+      expect(":");
+      parts.push_back(type());
+      constant = !mut && eat(":");
+      if (!constant)
+        expect("=");
+    }
+    parts.push_back(expression());
+    expect(";");
+    return node(start,
+                constant ? "constant"
+                : mut    ? "mut"
+                         : "binding",
+                label, std::move(parts));
+  }
+  Id statement() {
+    size_t start = pos;
+    if (at() == "mut" || (current().kind == Kind::Name &&
+                          (at(1) == ":" || at(1) == ":=" || at(1) == "::")))
+      return declaration();
+    if (eat("#assert")) {
+      expect("(");
+      Id condition = expression();
+      expect(")");
+      expect(";");
+      return node(start, "assert", {}, {condition});
+    }
+    if (eat("return")) {
+      std::vector<Id> values;
+      if (at() != ";")
+        values.push_back(expression());
+      expect(";");
+      return node(start, "return", {}, std::move(values));
+    }
+    if (at() == "#unsafe" && at(1) == "{") {
+      ++pos;
+      return node(start, "unsafe", {}, {block()});
+    }
+    if (eat("if") || eat("while")) {
+      Text keyword = tokens[start].text;
+      expect("(");
+      Id condition = expression();
+      expect(")");
+      std::vector<Id> parts{condition, block()};
+      if (keyword == "if" && eat("else"))
+        parts.push_back(block());
+      return node(start, keyword, {}, std::move(parts));
+    }
+    Id lhs = expression();
+    Text op = at();
+    if (eat("=") || eat("+=") || eat("-=") || eat("*=") || eat("/=")) {
+      Id rhs = expression();
+      expect(";");
+      return node(start, "assign", op, {lhs, rhs});
+    }
+    expect(";");
+    return node(start, "expr", {}, {lhs});
+  }
+  Id block() {
+    Guard guard(*this);
+    size_t start = pos;
+    expect("{");
+    return sequence(start, false);
+  }
+  Id sequence(size_t start, bool top) {
+    std::vector<Id> items;
+    while (!at().empty() && (top || at() != "}") && diag.errors < 20) {
+      try {
+        items.push_back(top ? declaration() : statement());
+      } catch (ParseError &) {
+        // Leave the enclosing block's closing brace for its owner.
+        while (!at().empty() && at() != "}" && !eat(";"))
+          ++pos;
+        if (top)
+          eat("}");
+      }
+    }
+    if (!top)
+      expect("}");
+    return node(start, top ? "module" : "block", {}, std::move(items));
+  }
+
+public:
+  Parser(const std::vector<Token> &tokens, Diagnostics &diag)
+      : tokens(tokens), diag(diag) {}
+  Tree run() {
+    tree.root = sequence(0, true);
+    return std::move(tree);
+  }
+};
+} // namespace
+Tree parse(const std::vector<Token> &tokens, Diagnostics &diag) {
+  return Parser(tokens, diag).run();
+}
+void Tree::dump() const {
+  // Use an explicit stack for long left-associative expressions.
+  std::vector<std::pair<Id, size_t>> stack{{root, 0}};
+  while (!stack.empty()) {
+    auto &[id, next] = stack.back();
+    const Node &n = nodes[id];
+    if (next == 0) {
+      llvm::outs() << "(" << n.kind;
+      if (!n.value.empty())
+        llvm::outs() << " " << n.value;
+    }
+    if (next < n.children.size()) {
+      llvm::outs() << " ";
+      stack.emplace_back(n.children[next++], 0);
+    } else {
+      llvm::outs() << ")";
+      stack.pop_back();
+    }
+  }
+  llvm::outs() << "\n";
+}
+} // namespace alloy

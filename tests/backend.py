@@ -1,0 +1,112 @@
+"""Exercise Alloy's embedded tests, LLVM IR and native host driver."""
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+compiler = sys.argv.pop(1)
+example = Path(__file__).resolve().parents[1] / "examples/math.alloy"
+
+
+class Backend(unittest.TestCase):
+    def invoke(self, source, mode="test", *args, status=0):
+        result = subprocess.run([compiler, mode, "-", *args], input=source,
+                                capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, status, result)
+        return result
+
+    def test_inline(self):
+        result = self.invoke(example.read_text())
+        self.assertEqual(result.stdout, "PASS square_negative\nPASS sum_squares\n2 passed, 0 failed\n")
+        self.assertEqual(result.stderr, "")
+
+    def test_continue_after_failure(self):
+        result = self.invoke("""#test bad :: () {
+    #assert(true);
+    #assert(2 * 3 == 5);
+}
+#test good :: () { #assert(true); }
+""", status=1)
+        self.assertIn(":3:5: error: assertion failed", result.stderr)
+        self.assertIn("FAIL bad\nPASS good\n1 passed, 1 failed", result.stdout)
+
+    def test_rules(self):
+        for source, message in [
+            ("#test f :: (a: int) {}", "zero-argument"),
+            ("#test f :: () -> bool { return true; }", "returning void"),
+            ("#test f :: () { #assert(1); }", "expected bool"),
+            ("#test f :: () { #assert(missing); }", "unknown name"),
+            ("#test f :: () {} #test f :: () {}", "duplicate declaration"),
+            ("#test f :: () {} g :: () { f(); }", "cannot be called"),
+            ("f :: () { #assert(true); }", "only supported inside"),
+            ("#test f :: () { x := 1; x = 2; }", "immutable"),
+            ('#foreign "C" { f :: (); } #test g :: () { f(); }', "requires #unsafe"),
+        ]:
+            with self.subTest(source=source):
+                self.assertIn(message, self.invoke(source, status=1).stderr)
+        self.assertIn("0 passed, 0 failed", self.invoke("x := 1;").stdout)
+
+    def test_reachability(self):
+        self.invoke("""
+        #foreign "C" { device_only :: (); }
+        main :: () { #unsafe { device_only(); } }
+        #test pure :: () { #assert(fib(8) == 21); }
+        fib :: (i: int) -> int {
+            if (i < 2) { return i; }
+            else { return fib(i - 1) + fib(i - 2); }
+        }
+        """)
+
+    def test_scalars(self):
+        self.invoke("""
+        #foreign "C" { abs :: (v: i32) -> i32; }
+        #test numbers :: () {
+            lo: i8 = -128;
+            hi: u64 = 0xffffffffffffffff;
+            #assert(lo < 0 && hi > 1);
+            #assert(hi / 2 == 9223372036854775807);
+            #assert(5 % 3 == 2);
+            #assert(2.0f * 0.5f == 1.0f);
+            #assert(#unsafe abs(-4) == 4);
+            #assert(true || 1 / 0 == 42);
+            #assert(!(false && 1 / 0 == 42));
+            x := 1;
+            if (true) { mut x := 2; x += 1; #assert(x == 3); }
+            #assert(x == 1);
+        }
+        """)
+
+    def test_arithmetic_failures(self):
+        result = self.invoke("""
+        inc :: (i: i8) -> i8 { return i + 1; }
+        #test overflow :: () { inc(127); }
+        #test divide :: () { x := 3 / 0; }
+        #test later :: () { #assert(inc(1) == 2); }
+        """, status=1)
+        self.assertIn("error: integer overflow", result.stderr)
+        self.assertIn("error: invalid integer division", result.stderr)
+        self.assertIn("PASS later", result.stdout)
+        self.assertIn("1 passed, 2 failed", result.stdout)
+
+    def test_ir(self):
+        result = self.invoke(example.read_text(), "ir")
+        self.assertIn("define i32 @square", result.stdout)
+        self.assertNotIn("square_negative", result.stdout)
+        self.assertNotIn("sum_squares", result.stdout)
+        result = self.invoke("f :: (p: &int) {}", "ir", status=1)
+        self.assertIn("scalar types", result.stderr)
+
+    def test_native(self):
+        with tempfile.TemporaryDirectory() as directory:
+            exe = Path(directory) / "sample program"
+            self.invoke('''#foreign "C" { abs :: (v: i32) -> i32; }
+                        main :: () -> int { return #unsafe abs(-42); }
+                        #test omitted :: () { #assert(false); }''', "build", exe)
+            self.assertEqual(subprocess.run([exe], timeout=5).returncode, 42)
+            self.invoke("main :: () {}", "build", exe)
+            self.assertEqual(subprocess.run([exe], timeout=5).returncode, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

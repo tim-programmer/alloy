@@ -1,0 +1,118 @@
+# Alloy
+
+Alloy is an experimental C-like language for embedded systems. The C++23 front end
+checks a single source file. The LLVM backend runs embedded tests and builds
+host executables for the scalar subset. See the [language draft](docs/language.md)
+and [sample program](examples/demo.alloy).
+
+## Build and test
+
+Use CMake 3.22+, Ninja, a C++23 toolchain, LLVM development files with
+`llvm-config`, and Python 3 for the compiler regression suite. Use matching
+`lli` and `clang` executables on PATH for running Alloy tests and linking
+host binaries. Tested with LLVM 23 on x86-64 Linux.
+Run from the project directory.
+
+```sh
+cmake -S . -B build -G Ninja -DLLVM_DIR="$(llvm-config --cmakedir)"
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+## Write and run embedded tests
+
+Keep tests beside the functions they exercise. No test library or `main`
+function is needed.
+
+```c
+square :: (x: i32) -> i32 {
+    return x * x;
+}
+
+#test square_negative :: () {
+    #assert(square(-3) == 9);
+}
+```
+
+Try the [complete example](examples/math.alloy) with two tests and a host entry point.
+
+```sh
+build/alloyc test examples/math.alloy
+build/alloyc ir examples/math.alloy > build/math.ll
+build/alloyc build examples/math.alloy build/math
+./build/math
+```
+
+The test command prints the following summary.
+
+```text
+PASS square_negative
+PASS sum_squares
+2 passed, 0 failed
+```
+
+The runner checks the whole file and starts a separate `lli` process for each
+test in source order. Each test has a ten-second timeout and only pulls in
+helpers it calls. Failures include the test name and, for assertions and
+checked arithmetic, a source diagnostic. Later tests still run. A failed
+suite exits with status 1. A file without tests reports zero tests and
+succeeds. Tests execute native code on your host, including any foreign
+calls. Run tests only from sources you trust.
+
+## Try the front end
+
+```sh
+build/alloyc check examples/demo.alloy
+build/alloyc parse examples/demo.alloy
+build/alloyc tokens examples/demo.alloy
+echo 'x := 32.0f; mut y: int = 12;' | build/alloyc ast -
+echo 'x := ;' | build/alloyc parse -
+```
+
+The last command deliberately produces a syntax error. All commands accept
+`-` for stdin. Use `parse` for syntax alone and `check` for syntax and semantic
+analysis. Both commands are silent on success. Token output includes zero-based
+byte offsets and an end marker. AST output uses parenthesized nodes.
+Exit codes are 0 for success, 1 for source errors and 2 for invocation or I/O
+errors. Diagnostics go to stderr with one-based line and column numbers.
+
+## Implementation
+
+- [Lexer](src/Lexer.cpp) retains literal spellings and skips comments.
+- [Parser](src/Parser.cpp) uses recursive descent for declarations and statements
+  and a precedence-based expression parser. It recovers at statement boundaries.
+- [Source diagnostics and AST](src/Frontend.h) use LLVM Support and a flat
+  vector of nodes linked by indices. Keep the source buffer alive for as long
+  as tokens or nodes reference its text.
+- [Semantic analysis](src/Sema.cpp) collects types and signatures, checks
+  module bindings, then visits function bodies with a stack of lexical scopes.
+  Types are interned within one invocation of the checker.
+- [LLVM backend](src/Backend.cpp) uses checked types and resolved names to
+  generate and verify LLVM IR. The `ir` and `build` commands exclude test
+  functions and their diagnostic code.
+- [Driver](src/main.cpp) owns the buffer and stops before parsing on lexical errors.
+
+Try a semantic diagnostic with a syntactically valid program.
+
+```sh
+echo 'main :: () { x := 1; x += 1; }' | build/alloyc check -
+```
+
+Declare `mut x := 1;` to allow the assignment. See
+[semantic tests](tests/semantics.py) for more examples.
+
+## Current backend limits
+
+Host builds support bool, integer and floating-point functions, scalar locals,
+immutable literal globals, branching, loops, recursion and direct calls.
+A host `main` takes no arguments and returns `i32` or `void`. The latter exits
+with status zero. The driver uses Clang for linking. Scalar C calls can use
+symbols available on the host, such as `abs`. The earlier `examples/demo.alloy`
+requires an external definition of `report` to link. Use `check` or `ir` with
+that example.
+
+The checker accepts more types than the backend. References, pointers,
+strings, arrays, slices and structs have no general LLVM lowering yet.
+A successful check does not establish memory safety. Move and lifetime
+analysis, borrow checking, full C ABI validation and cross-compilation remain
+open.

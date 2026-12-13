@@ -1,0 +1,565 @@
+#include "Frontend.h"
+#include <algorithm>
+#include <charconv>
+#include <cstdint>
+#include <llvm/Support/SaveAndRestore.h>
+#include <map>
+#include <optional>
+#include <string>
+
+namespace alloy {
+namespace {
+// Structural types share a stable index. Zero propagates prior errors.
+using Type = size_t;
+struct Shape {
+  Text name;
+  Type element = 0;
+  uint64_t length = 0;
+  auto operator<=>(const Shape &) const = default;
+};
+struct Value {
+  Type type = 0;
+  bool place = false;
+  bool writable = false;
+  bool constant = false;
+  // A shared access path cannot grant write access through an inner &mut.
+  bool shared = false;
+};
+struct Signature {
+  std::vector<Type> params;
+  Type result;
+  bool unsafe;
+};
+using Scope = std::map<Text, Id>;
+
+bool integer(Text n) {
+  constexpr Text names[] = {"i8",  "i16", "i32", "i64",   "u8",
+                            "u16", "u32", "u64", "isize", "usize"};
+  return std::ranges::find(names, n) != std::end(names);
+}
+bool floating(Text n) { return n == "f32" || n == "f64"; }
+bool numeric(Text n) { return integer(n) || floating(n); }
+bool pointer(Text n) { return n == "*" || n == "*mut"; }
+bool reference(Text n) { return n == "&" || n == "&mut"; }
+bool builtin(Text n) {
+  return numeric(n) || n == "int" || n == "uint" || n == "bool" || n == "void";
+}
+std::optional<uint64_t> magnitude(Text s) {
+  bool hex = s.starts_with("0x");
+  if (hex)
+    s.remove_prefix(2);
+  uint64_t number;
+  auto [end, ec] =
+      std::from_chars(s.data(), s.data() + s.size(), number, hex ? 16 : 10);
+  if (ec != std::errc{} || end != s.data() + s.size())
+    return {};
+  return number;
+}
+
+class Checker {
+  const std::vector<Node> &nodes;
+  Diagnostics &diag;
+  std::vector<Shape> shapes{{"<error>"}};
+  std::map<Shape, Type> ids;
+  std::vector<Scope> scopes{1};
+  std::vector<Value> values;
+  std::map<Id, Signature> functions;
+  std::map<Text, Scope> records;
+  std::map<Id, uint64_t> lengths;
+  // Only type resolution can see later module-level literal lengths.
+  std::map<Text, uint64_t> moduleLengths;
+  Type result = 0;
+  Analysis &analysis;
+  bool inTest = false;
+  bool unsafe = false;
+  unsigned depth = 0;
+
+  Type intern(Text name, Type element = 0, uint64_t length = 0) {
+    Shape shape{name, element, length};
+    auto [it, added] = ids.emplace(shape, shapes.size());
+    if (added)
+      shapes.push_back(shape);
+    return it->second;
+  }
+  std::string display(Type t) const {
+    std::string out;
+    while (shapes[t].element) {
+      auto s = shapes[t];
+      if (s.name == "[]<fixed>")
+        out += "[" + std::to_string(s.length) + "]";
+      else {
+        out += s.name;
+        if (s.name.ends_with("mut"))
+          out += " ";
+      }
+      t = s.element;
+    }
+    return out + std::string(shapes[t].name);
+  }
+  Value error(Id id, const std::string &msg) {
+    auto &n = nodes[id];
+    diag.error(n.kind == "name" ? n.value : n.span, msg);
+    return {};
+  }
+  void match(Id id, Type expected, Type actual) {
+    if (expected && actual && expected != actual)
+      error(id, "expected " + display(expected) + ", found " + display(actual));
+  }
+  void declare(Scope &scope, Id id) {
+    Text key = nodes[id].value;
+    if (!scope.emplace(key, id).second)
+      error(id, "duplicate declaration of '" + std::string(key) + "'");
+  }
+  std::optional<Id> lookup(Text key) const {
+    for (auto it = scopes.rbegin(); it != scopes.rend(); ++it)
+      if (auto found = it->find(key); found != it->end())
+        return found->second;
+    return {};
+  }
+  std::optional<uint64_t> length(Id id) {
+    auto &n = nodes[id];
+    if (n.kind == "literal")
+      return magnitude(n.value);
+    if (n.kind == "name") {
+      auto decl = lookup(n.value);
+      if (decl && lengths.contains(*decl))
+        return lengths.at(*decl);
+    }
+    return {};
+  }
+  Type type(Id id, bool allowVoid = false) {
+    auto &n = nodes[id];
+    Text name = n.value;
+    if (n.children.empty()) {
+      if (name == "int")
+        name = "i32";
+      if (name == "uint")
+        name = "u32";
+      if (name == "void" && !allowVoid)
+        return error(id, "void is not a value type").type;
+      if (!builtin(name) && !records.contains(name))
+        return error(id, "unknown type '" + std::string(name) + "'").type;
+      return intern(name);
+    }
+    Type element = type(n.children.back(), pointer(name));
+    if (!element)
+      return 0;
+    if (n.kind == "array") {
+      auto count = length(n.children.front());
+      auto &size = nodes[n.children.front()];
+      if (!count && size.kind == "name" && !lookup(size.value) &&
+          moduleLengths.contains(size.value))
+        count = moduleLengths.at(size.value);
+      if (!count)
+        return error(id, "array length requires an integer literal or literal "
+                         "constant")
+            .type;
+      return intern("[]<fixed>", element, *count);
+    }
+    return intern(name, element);
+  }
+  // Remove records with known-size fields first. Indirect fields (pointers,
+  // references and slices) do not require computing the pointee layout.
+  void checkLayouts() {
+    std::map<Text, size_t> pending;
+    std::map<Text, std::vector<Text>> dependents;
+    std::vector<Text> ready;
+    for (auto &[name, fields] : records) {
+      auto &count = pending[name];
+      for (auto &[key, field] : fields) {
+        auto shape = shapes[values[field].type];
+        while (shape.name == "[]<fixed>")
+          shape = shapes[shape.element];
+        if (records.contains(shape.name)) {
+          ++count;
+          dependents[shape.name].push_back(name);
+        }
+      }
+      if (!count)
+        ready.push_back(name);
+    }
+    while (!ready.empty()) {
+      auto name = ready.back();
+      ready.pop_back();
+      for (Text dependent : dependents[name])
+        if (!--pending[dependent])
+          ready.push_back(dependent);
+    }
+    for (auto &[name, count] : pending)
+      if (count)
+        diag.error(name, "struct has infinite size due to recursive fields");
+  }
+
+  void signature(Id id, bool restricted) {
+    auto &n = nodes[id];
+    declare(scopes.front(), id);
+    Signature sig{{}, intern("void"), restricted};
+    Scope params;
+    for (Id child : n.children) {
+      auto &p = nodes[child];
+      if (p.kind == "block")
+        break;
+      if (p.kind == "result") {
+        sig.result = type(p.children[0], true);
+        break;
+      }
+      declare(params, child);
+      Type t = type(p.children[0]);
+      values[child] = {t, true, p.kind == "mut-param"};
+      sig.params.push_back(t);
+    }
+    analysis.types[id] = shapes[sig.result].name;
+    functions.emplace(id, std::move(sig));
+  }
+
+  Value literal(Id id, Type hint, bool negative = false) {
+    Text s = nodes[id].value;
+    Text want = shapes[hint].name;
+    Type t;
+    if (s == "null") {
+      if (!pointer(want))
+        return error(id, "null requires a raw pointer type");
+      t = hint;
+    } else if (s == "true" || s == "false")
+      t = intern("bool");
+    else if (s.front() == '"')
+      t = intern("[]", intern("u8"));
+    else if (!s.starts_with("0x") && s.find_first_of(".eEf") != Text::npos)
+      t = intern(s.ends_with('f') || want == "f32" ? "f32" : "f64");
+    else {
+      Text target = integer(want) ? want : "i32";
+      auto number = magnitude(s);
+      unsigned bits = target.ends_with("8")    ? 8
+                      : target.ends_with("16") ? 16
+                      : target.ends_with("32") ? 32
+                                               : 64;
+      bool sign = target.front() == 'i';
+      uint64_t max = UINT64_MAX >> (64 - bits + sign);
+      if (!number || *number > max + (negative && sign))
+        return error(id,
+                     "integer literal out of range for " + std::string(target));
+      t = intern(target);
+    }
+    return {t, false, false, true};
+  }
+  Value call(Id id) {
+    auto &args = nodes[id].children;
+    auto &callee = nodes[args[0]];
+    if (callee.kind != "name")
+      return error(args[0], "expected a named function");
+    auto decl = lookup(callee.value);
+    if (!decl)
+      return error(args[0],
+                   "unknown function '" + std::string(callee.value) + "'");
+    if (!functions.contains(*decl))
+      return error(args[0], "value is not callable");
+    analysis.declarations[args[0]] = *decl;
+    if (std::ranges::binary_search(analysis.tests, *decl))
+      return error(args[0], "test functions cannot be called directly");
+    auto &sig = functions.at(*decl);
+    if (sig.unsafe && !unsafe)
+      error(args[0], "call requires #unsafe");
+    if (sig.params.size() != args.size() - 1)
+      error(id, "expected " + std::to_string(sig.params.size()) +
+                    (sig.params.size() == 1 ? " argument, found "
+                                            : " arguments, found ") +
+                    std::to_string(args.size() - 1));
+    for (size_t i = 1; i < args.size(); ++i) {
+      Type param = i <= sig.params.size() ? sig.params[i - 1] : 0;
+      match(args[i], param, expr(args[i], param).type);
+    }
+    return {sig.result};
+  }
+  void writable(Id id, Value v) {
+    if (!v.type)
+      return;
+    if (!v.place)
+      error(id, "expected an assignable location");
+    else if (!v.writable)
+      error(id, "cannot modify an immutable location");
+  }
+  Value unary(Id id, Type hint) {
+    auto &n = nodes[id];
+    Id arg = n.children[0];
+    Text op = n.value;
+    if (op == "#unsafe") {
+      llvm::SaveAndRestore guard(unsafe, true);
+      return expr(arg, hint);
+    }
+    Value v = op == "-" && nodes[arg].kind == "literal"
+                  ? literal(arg, hint, true)
+                  : expr(arg, op == "-" ? hint : 0);
+    analysis.types[arg] = shapes[v.type].name;
+    if (!v.type)
+      return {};
+    auto s = shapes[v.type];
+    if (op == "&" || op == "&mut") {
+      if (op == "&mut")
+        writable(arg, v);
+      else if (!v.place)
+        error(arg, "expected an addressable location");
+      return {intern(op, v.type)};
+    }
+    if (op == "*") {
+      if (!pointer(s.name) && !reference(s.name))
+        return error(id, "expected pointer or reference");
+      if (pointer(s.name) && !unsafe)
+        error(id, "raw pointer dereference requires #unsafe");
+      if (shapes[s.element].name == "void")
+        return error(id, "cannot dereference void pointer");
+      bool shared = reference(s.name) && (v.shared || s.name == "&");
+      return {s.element, true, s.name.ends_with("mut") && !shared, false,
+              shared};
+    }
+    if (op == "!")
+      match(arg, intern("bool"), v.type);
+    else if (!numeric(s.name) || s.name.starts_with('u'))
+      return error(id, "expected signed number");
+    return {v.type, false, false, v.constant};
+  }
+  Value binary(Id id, Type hint) {
+    auto &n = nodes[id];
+    Text op = n.value;
+    bool logic = op == "&&" || op == "||";
+    bool equality = op == "==" || op == "!=";
+    bool compare =
+        equality || op == "<" || op == ">" || op == "<=" || op == ">=";
+    Id a = n.children[0], b = n.children[1];
+    // Check the typed operand first so that 1 + byte and byte + 1 agree.
+    if (nodes[a].kind == "literal" &&
+        (nodes[b].kind != "literal" || nodes[a].value == "null"))
+      std::swap(a, b);
+    auto left = expr(a, compare ? 0 : hint);
+    auto right = expr(b, left.type);
+    if (!left.type || !right.type)
+      return {};
+    match(b, left.type, right.type);
+    Text t = shapes[left.type].name;
+    if (logic)
+      match(a, intern("bool"), left.type);
+    else if ((!numeric(t) && !(equality && (t == "bool" || pointer(t)))) ||
+             (op == "%" && !integer(t)))
+      return error(id, "invalid operands for '" + std::string(op) + "'");
+    return {compare || logic ? intern("bool") : left.type, false, false,
+            left.constant && right.constant};
+  }
+  Value access(Id id) {
+    auto &n = nodes[id];
+    Value base = expr(n.children[0]);
+    if (!base.type)
+      return {};
+    auto shape = shapes[base.type];
+    if (reference(shape.name)) {
+      bool shared = base.shared || shape.name == "&";
+      base = {shape.element, true, !shared, false, shared};
+      shape = shapes[base.type];
+    }
+    if (n.kind == "index") {
+      auto index = expr(n.children[1]);
+      if (index.type && !integer(shapes[index.type].name))
+        error(n.children[1], "expected integer index");
+      auto &indexNode = nodes[n.children[1]];
+      if (indexNode.kind == "unary" && indexNode.value == "-" &&
+          length(indexNode.children.front()).value_or(0) > 0)
+        error(n.children[1], "negative index");
+      if (shape.name == "[]<fixed>") {
+        auto offset = length(n.children[1]);
+        if (offset && *offset >= shape.length)
+          error(n.children[1], "array index out of bounds");
+        return {shape.element, base.place, base.writable, false, base.shared};
+      }
+      if (shape.name == "[]" || shape.name == "[]mut") {
+        bool shared = base.shared || shape.name == "[]";
+        return {shape.element, true, !shared, false, shared};
+      }
+      return error(id, "expected array or slice");
+    }
+    auto record = records.find(shape.name);
+    if (record == records.end() || !record->second.contains(n.value))
+      return error(id, "unknown field '" + std::string(n.value) + "'");
+    return {values[record->second.at(n.value)].type, base.place, base.writable,
+            false, base.shared};
+  }
+  Value expr(Id id, Type hint = 0) {
+    Value v = expression(id, hint);
+    analysis.types[id] = shapes[v.type].name;
+    return v;
+  }
+  Value expression(Id id, Type hint) {
+    if (depth >= 256)
+      return error(id, "expression nesting limit exceeded");
+    llvm::SaveAndRestore guard(depth, depth + 1);
+    auto &n = nodes[id];
+    if (n.kind == "literal")
+      return literal(id, hint);
+    if (n.kind == "name") {
+      auto decl = lookup(n.value);
+      if (!decl)
+        return error(id, "unknown name '" + std::string(n.value) + "'");
+      if (functions.contains(*decl) || nodes[*decl].kind == "struct")
+        return error(id, "expected a value");
+      if (nodes[*decl].kind == "mut" && scopes.front().contains(n.value) &&
+          scopes.front().at(n.value) == *decl && !unsafe)
+        error(id, "mutable global access requires #unsafe");
+      analysis.declarations[id] = *decl;
+      return values[*decl];
+    }
+    if (n.kind == "call")
+      return call(id);
+    if (n.kind == "unary")
+      return unary(id, hint);
+    if (n.kind == "binary")
+      return binary(id, hint);
+    return access(id);
+  }
+  void binding(Id id) {
+    auto &n = nodes[id];
+    Id init = n.children.back();
+    Type expected = n.children.size() == 2 ? type(n.children[0]) : 0;
+    Value v = expr(init, expected);
+    match(init, expected, v.type);
+    if (shapes[v.type].name == "void")
+      error(init, "cannot bind a void value");
+    bool constant = n.kind == "constant";
+    if (constant && v.type && !v.constant)
+      error(init, "expected constant initializer");
+    declare(scopes.back(), id);
+    values[id] = {expected ? expected : v.type, true, n.kind == "mut", constant,
+                  v.shared};
+    if (constant && integer(shapes[v.type].name))
+      if (auto count = length(init))
+        lengths[id] = *count;
+  }
+  bool statement(Id id) {
+    auto &n = nodes[id];
+    auto &c = n.children;
+    if (n.kind == "assert") {
+      if (!inTest)
+        error(id, "#assert is currently only supported inside #test functions");
+      Type boolean = intern("bool");
+      match(c[0], boolean, expr(c[0], boolean).type);
+      return false;
+    }
+    if (n.kind == "return") {
+      if (c.empty()) {
+        if (result && shapes[result].name != "void")
+          error(id, "missing return value");
+      } else {
+        Value v = expr(c[0], result);
+        if (shapes[result].name == "void")
+          error(id, "void function cannot return a value");
+        else
+          match(c[0], result, v.type);
+      }
+      return true;
+    }
+    if (n.kind == "if" || n.kind == "while") {
+      Type boolean = intern("bool");
+      match(c[0], boolean, expr(c[0], boolean).type);
+      bool thenReturns = block(c[1]);
+      return c.size() == 3 && block(c[2]) && thenReturns;
+    }
+    if (n.kind == "unsafe") {
+      llvm::SaveAndRestore guard(unsafe, true);
+      return block(c[0]);
+    }
+    if (n.kind == "assign") {
+      Value lhs = expr(c[0]);
+      writable(c[0], lhs);
+      match(c[1], lhs.type, expr(c[1], lhs.type).type);
+      if (n.value != "=" && lhs.type && !numeric(shapes[lhs.type].name))
+        error(id, "compound assignment requires numeric operands");
+    } else if (n.kind == "expr")
+      expr(c[0]);
+    else if (n.kind == "function" || n.kind == "struct")
+      error(id, "nested functions and types are unsupported");
+    else
+      binding(id);
+    return false;
+  }
+  bool block(Id id, bool nested = true) {
+    if (nested)
+      scopes.emplace_back();
+    bool returns = false;
+    for (Id child : nodes[id].children)
+      returns = statement(child) || returns;
+    if (nested)
+      scopes.pop_back();
+    return returns;
+  }
+
+public:
+  Checker(const Tree &tree, Diagnostics &diag, Analysis &analysis)
+      : nodes(tree.nodes), diag(diag), values(nodes.size()),
+        analysis(analysis) {}
+  void run(Id root) {
+    auto &items = nodes[root].children;
+    for (Id id : items) {
+      auto &n = nodes[id];
+      if (n.kind == "struct") {
+        if (builtin(n.value))
+          error(id, "cannot redefine primitive type");
+        declare(scopes.front(), id);
+        records.try_emplace(n.value);
+      } else if (n.kind == "constant" &&
+                 nodes[n.children.back()].kind == "literal") {
+        if (auto count = magnitude(nodes[n.children.back()].value))
+          moduleLengths.emplace(n.value, *count);
+      }
+    }
+    for (Id id : items) {
+      auto &n = nodes[id];
+      if (n.kind == "struct") {
+        auto &fields = records.at(n.value);
+        for (Id field : n.children) {
+          declare(fields, field);
+          values[field].type = type(nodes[field].children[0]);
+        }
+      } else if (n.kind == "function")
+        signature(id, false);
+      else if (n.kind == "test") {
+        Id fn = n.children.front();
+        analysis.tests.push_back(fn);
+        signature(fn, false);
+        if (!functions.at(fn).params.empty() || analysis.types[fn] != "void")
+          error(fn, "#test requires a zero-argument function returning void");
+      } else if (n.kind == "foreign" || n.kind == "unsafe")
+        for (Id fn : n.children)
+          signature(fn, true);
+    }
+    checkLayouts();
+    for (Id id : items) {
+      auto k = nodes[id].kind;
+      if (k == "binding" || k == "mut" || k == "constant")
+        binding(id);
+    }
+    for (auto &[id, sig] : functions) {
+      auto &fn = nodes[id];
+      if (fn.kind == "prototype")
+        continue;
+      scopes.emplace_back();
+      for (size_t i = 0; i < sig.params.size(); ++i) {
+        Id param = fn.children[i];
+        scopes.back().emplace(nodes[param].value, param);
+      }
+      inTest = std::ranges::binary_search(analysis.tests, id);
+      result = sig.result;
+      if (!block(fn.children.back(), false) && result &&
+          shapes[result].name != "void")
+        diag.error(fn.value, "not all paths return a value");
+      scopes.pop_back();
+    }
+    for (Id id = 0; id < values.size(); ++id)
+      if (values[id].type)
+        analysis.types[id] = shapes[values[id].type].name;
+  }
+};
+} // namespace
+Analysis check(const Tree &tree, Diagnostics &diag) {
+  Analysis analysis;
+  analysis.types.resize(tree.nodes.size());
+  analysis.declarations.resize(tree.nodes.size());
+  Checker(tree, diag, analysis).run(tree.root);
+  return analysis;
+}
+} // namespace alloy

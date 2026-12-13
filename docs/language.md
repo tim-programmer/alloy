@@ -1,0 +1,185 @@
+# Alloy language draft 0.1
+
+The `parse` command accepts the grammar below. The `check` command also
+applies the following preliminary static checks.
+
+## Bindings and safety
+
+```c
+x := 32.0f;           // inferred immutable binding
+y: int = 12;          // explicitly typed immutable binding
+mut count := 0;       // inferred mutable binding
+mut delta: int = 1;   // explicitly typed mutable binding
+LIMIT :: 256;         // compile-time constant
+WIDTH: usize : 8;     // explicitly typed constant
+```
+
+Bindings and parameters are immutable by default. Only a definition with
+`mut` permits reassignment. All bindings require an initializer. A mutable
+parameter permits changing the local parameter. An exclusive reference
+(`&mut T`) permits changing its referent independently of whether the
+reference binding can be reassigned. A shared reference (`&T`) permits reads.
+
+```c
+#foreign "C" {
+    send_byte :: (value: u8);
+    read_byte :: () -> u8;
+}
+
+echo :: () {
+    value := #unsafe read_byte();
+    #unsafe {
+        send_byte(value);
+    }
+}
+```
+
+C prototypes are implicitly unsafe. Calls to foreign or explicitly unsafe
+functions and raw pointer dereferences require an unsafe context. The prefix
+form covers one unary operand including its postfix operations. Use a block
+for multiple statements. A function marked `#unsafe` places obligations on
+its caller. Operations inside its body still require explicit unsafe contexts.
+Ownership and type rules continue to apply inside unsafe contexts.
+
+Direct access to a mutable global also requires `#unsafe`. Unsafe contexts
+preserve checks on types and mutability. The checker rejects assignments to
+immutable bindings and fields, writes through read-only pointers or shared
+references, and attempts to take a mutable reference to an immutable location.
+
+## Names and control flow
+
+Functions, foreign prototypes and structures are visible throughout the module.
+Module value initializers see previously declared values. Function bodies see
+all module bindings. Parameters and the outer function block share a scope.
+Each nested block creates a scope. A declaration can shadow an outer name,
+and its initializer sees the outer binding. Duplicates in one scope are errors.
+The checker currently requires function and structure definitions at module
+scope. Only direct calls to named functions are supported.
+
+A missing result annotation means `void`. Calls must match the declared arity
+and parameter types. Conditions must be `bool`. A non-void function must
+return a matching value on every path. Both branches of an `if` can establish
+this. The checker conservatively assumes a loop may execute zero times.
+
+## Provisional type rules
+
+- Integer types are `i8`, `i16`, `i32`, `i64`, their unsigned counterparts,
+  `isize` and `usize`. The aliases `int` and `uint` mean `i32` and `u32`.
+  Literal range checks currently use 64 bits for the size types pending
+  target selection. Integer literals default to `i32` and can take an expected
+  integer type from a declaration, return, call, assignment or binary operand.
+- Floats default to `f64`. An `f` suffix selects `f32`. An unsuffixed float can
+  also take an expected `f32` type. Typed numeric values require matching
+  types. There is no automatic widening or narrowing.
+- Strings have type `[]u8`. The literal `null` needs a raw pointer context.
+  A pointer to `void` is permitted but cannot be dereferenced.
+- The checker accepts literals, constants and supported unary and binary
+  operations on them as constant initializers. It does not evaluate general
+  constant expressions. Array sizes currently require an integer literal or
+  a constant with a known literal value.
+- Arrays and slices use integer indices. The checker catches negative literal
+  indices and known literal offsets beyond fixed array bounds. Field and
+  index access can implicitly dereference one reference. A structure cannot
+  recursively contain itself by value, even through a fixed array.
+
+## Embedded tests
+
+```c
+#test double_negative :: () {
+    x := -3;
+    #assert(-x == 3);
+}
+```
+
+At module scope, `#test` marks a named zero-argument function returning
+`void`. Its name must be unique. The compiler checks its body in all modes
+that perform semantic analysis. A test cannot be called directly. Only the
+test runner emits test bodies, and it does not run the program entry point.
+
+`#assert(expr);` currently belongs inside a test. It evaluates a boolean
+expression once at runtime. A false result fails that test immediately.
+Reaching the end of the body or executing `return;` succeeds. Ordinary
+mutability and `#unsafe` rules apply throughout the test.
+
+## Host execution
+
+The experimental LLVM backend evaluates logical `&&` and `||` with
+short-circuit semantics. Integer addition, subtraction, multiplication
+and negation check for overflow. Integer division and remainder check both
+a zero divisor and the signed minimum divided by negative one. A violation
+traps in ordinary programs and fails the current test in the runner.
+Floating-point operations use LLVM floating-point instructions.
+
+## Limits of checking
+
+The checker does not track moves, outstanding borrows, escaping references,
+thread safety or interrupt safety. It does not validate C ABI layouts or
+generate runtime bounds checks. Target-dependent layouts remain open. Passing `check` is insufficient to establish memory
+safety or compatibility with a particular C library.
+
+## Lexical rules
+
+- Case-sensitive ASCII identifiers start with a letter or underscore and
+  continue with letters, underscores or decimal digits. A directive starts
+  with an adjacent `#` and identifier.
+- Keywords are `mut return if else while true false null struct`. Type names
+  are ordinary identifiers.
+- Space, tab, CR, LF, line comments (`//`) and non-nesting block comments
+  (`/* ... */`) separate tokens. Two-character operators take priority, so
+  write `& &T` for nested shared references.
+- Integers use decimal digits or `0x` followed by hexadecimal digits.
+  Decimal floats use a fractional part, an exponent, an `f` suffix or a
+  combination, in that order. A decimal point requires digits on both sides.
+  Exponents use `e` or `E`, an optional sign and one or more digits.
+- Double-quoted strings occupy one line. Escapes are `\n`, `\r`, `\t`, `\0`,
+  `\\` and `\"`.
+
+## Grammar
+
+Braces denote repetition, brackets denote optional elements, and quotes
+denote literal tokens. The C ABI string token includes both double quotes.
+
+```ebnf
+module      = { declaration | foreign | "#unsafe" function | "#test" function } ;
+declaration = binding | constant | function | structure ;
+binding     = ["mut"] name (":=" | ":" type "=") expr ";" ;
+constant    = name ("::" | ":" type ":") expr ";" ;
+function    = signature block ;
+signature   = name "::" "(" [param {"," param}] ")" ["->" type] ;
+param       = ["mut"] name ":" type ;
+foreign     = "#foreign" '"C"' "{" {signature ";"} "}" ;
+structure   = name "::" "struct" "{" {name ":" type ";"} "}" ;
+type        = name | ("&" | "*") ["mut"] type
+            | "[" "]" ["mut"] type | "[" expr "]" type ;
+block       = "{" {statement} "}" ;
+statement   = declaration | "return" [expr] ";" | "#unsafe" block
+            | "#assert" "(" expr ")" ";"
+            | "if" "(" expr ")" block ["else" block]
+            | "while" "(" expr ")" block
+            | expr [("=" | "+=" | "-=" | "*=" | "/=") expr] ";" ;
+expr        = unary {binary unary} ;
+unary       = ("-" | "!" | "*" | "&" ["mut"] | "#unsafe") unary
+            | primary {postfix} ;
+primary     = name | integer | float | string | "true" | "false" | "null"
+            | "(" expr ")" ;
+postfix     = "(" [expr {"," expr}] ")" | "[" expr "]" | "." name ;
+```
+
+Binary operators associate left. Precedence increases down the table.
+
+| Level | Operators |
+|---|---|
+| 1 | `||` |
+| 2 | `&&` |
+| 3 | `==` `!=` |
+| 4 | `<` `<=` `>` `>=` |
+| 5 | `+` `-` |
+| 6 | `*` `/` `%` |
+
+Postfix operations bind more tightly than unary operators, which bind more
+tightly than binary operators. Assignment is a statement. Checking whether
+the left operand is writable belongs to semantic analysis.
+
+The current parser limits recursive nesting to 256 active block, type and
+expression levels. The driver displays up to 20 errors per input. Compile-time
+execution, reflection, code insertion and C header imports are future work.
