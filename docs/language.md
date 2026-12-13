@@ -65,8 +65,8 @@ this. The checker conservatively assumes a loop may execute zero times.
 
 - Integer types are `i8`, `i16`, `i32`, `i64`, their unsigned counterparts,
   `isize` and `usize`. The aliases `int` and `uint` mean `i32` and `u32`.
-  Literal range checks currently use 64 bits for the size types pending
-  target selection. Integer literals default to `i32` and can take an expected
+  The size types have the selected pointer width, 32 bits on the two
+  supported embedded targets. Integer literals default to `i32` and can take an expected
   integer type from a declaration, return, call, assignment or binary operand.
 - Floats default to `f64`. An `f` suffix selects `f32`. An unsuffixed float can
   also take an expected `f32` type. Typed numeric values require matching
@@ -113,8 +113,7 @@ Floating-point operations use LLVM floating-point instructions.
 ## Limits of checking
 
 The checker does not establish full reference safety,
-thread safety or interrupt safety. It does not validate C ABI layouts or
-generate runtime bounds checks. Target-dependent layouts remain open. Passing `check` is insufficient to establish memory
+thread safety or interrupt safety. C ABI layouts are not validated. The LLVM backend checks fixed-array indices at runtime. Passing `check` is insufficient to establish memory
 safety or compatibility with a particular C library.
 
 ## Lexical rules
@@ -161,6 +160,8 @@ expr        = unary {binary unary} ;
 unary       = ("#run" | "-" | "!" | "*" | "&" ["mut"] | "#unsafe") unary
             | primary {postfix} ;
 primary     = name | integer | float | string | "true" | "false" | "null"
+            | name "." "{" [expr {"," expr} [","]] "}"
+            | "[" [expr {"," expr} [","]] "]"
             | "(" expr ")" ;
 postfix     = "(" [expr {"," expr}] ")" | "[" expr "]" | "." name ;
 ```

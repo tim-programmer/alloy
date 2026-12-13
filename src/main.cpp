@@ -6,21 +6,44 @@ using namespace alloy;
 
 int main(int argc, char **argv) {
   Text mode = argc > 1 ? argv[1] : "";
-  if ((mode == "build" ? argc != 4 : argc != 3) ||
-      (mode != "test" && mode != "ir" && mode != "build" && mode != "check" &&
-       mode != "parse" && mode != "ast" && mode != "tokens")) {
+  Target target = Target::Host;
+  int first = 2;
+  if (argc > 2 && Text(argv[2]).starts_with("--target=")) {
+    Text name = Text(argv[2]).substr(9);
+    if (name == "thumbv7em-none-eabi")
+      target = Target::CortexM4;
+    else if (name == "riscv32-unknown-elf")
+      target = Target::RV32IM;
+    else {
+      llvm::errs() << "unknown target: " << name << "\n";
+      return 2;
+    }
+    ++first;
+  }
+  bool writes = mode == "build" || mode == "object";
+  bool cross = target != Target::Host;
+  if (argc != first + 1 + writes ||
+      (cross && mode != "object" && mode != "ir" && mode != "check") ||
+      (!cross && mode != "build" && mode != "test" && mode != "ir" &&
+       mode != "check" && mode != "tokens" && mode != "parse" &&
+       mode != "ast")) {
     llvm::errs()
-        << "usage: alloyc {test|ir|check|parse|ast|tokens} <file.alloy|->\n    "
-           "   alloyc build <file.alloy|-> <output>\n";
+        << "usage: alloyc {test|parse|ast|tokens} <file.alloy|->\n"
+           "       alloyc {ir|check} [--target=TRIPLE] <file.alloy|->\n"
+           "       alloyc object --target=TRIPLE <file.alloy|-> <output.o>\n"
+           "       alloyc build <file.alloy|-> <output>\n"
+           "targets: thumbv7em-none-eabi, riscv32-unknown-elf\n";
     return mode == "--help" && argc == 2 ? 0 : 2;
   }
-  if (mode == "build" && llvm::sys::fs::equivalent(argv[2], argv[3])) {
+  auto path = argv[first];
+  auto output = writes ? argv[first + 1] : "";
+  if (writes && llvm::sys::fs::equivalent(path, output)) {
     llvm::errs() << "output must differ from the input file\n";
     return 2;
   }
-  auto file = llvm::MemoryBuffer::getFileOrSTDIN(argv[2]);
+  auto file = llvm::MemoryBuffer::getFileOrSTDIN(path);
   if (!file) {
-    llvm::errs() << argv[2] << ": " << file.getError().message() << "\n";
+    llvm::errs() << path << ": " << file.getError().message() << "\n";
     return 2;
   }
   llvm::SourceMgr source;
@@ -43,12 +66,11 @@ int main(int argc, char **argv) {
     if (mode == "ast")
       tree.dump();
     if (mode != "ast" && mode != "parse") {
-      auto analysis = check(tree, diag);
+      auto analysis = check(tree, diag, target);
       if (diag.errors)
         return 1;
       if (mode != "check")
-        return generate(tree, analysis, diag, mode,
-                        mode == "build" ? argv[3] : "");
+        return generate(tree, analysis, diag, mode, output);
     }
   }
 }

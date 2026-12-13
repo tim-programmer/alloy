@@ -148,6 +148,8 @@ class Checker {
         return error(id, "array length requires an integer literal or literal "
                          "constant")
             .type;
+      if (analysis.pointerBits() == 32 && *count > UINT32_MAX)
+        return error(id, "array length exceeds target usize").type;
       return intern("[]<fixed>", element, *count);
     }
     return intern(name, element);
@@ -224,7 +226,8 @@ class Checker {
     else {
       Text target = integer(want) ? want : "i32";
       auto number = magnitude(s);
-      unsigned bits = target.ends_with("8")    ? 8
+      unsigned bits = target.ends_with("size") ? analysis.pointerBits()
+                      : target.ends_with("8")  ? 8
                       : target.ends_with("16") ? 16
                       : target.ends_with("32") ? 32
                                                : 64;
@@ -583,8 +586,9 @@ public:
   }
 };
 } // namespace
-Analysis check(const Tree &tree, Diagnostics &diag) {
+Analysis check(const Tree &tree, Diagnostics &diag, Target target) {
   Analysis analysis;
+  analysis.target = target;
   analysis.typeIds.resize(tree.nodes.size());
   analysis.types.resize(tree.nodes.size());
   analysis.declarations.resize(tree.nodes.size());

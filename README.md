@@ -2,7 +2,7 @@
 
 Alloy is an experimental C-like language for embedded systems. The C++23 front end
 checks a single source file. The LLVM backend runs embedded tests and builds
-host executables for the scalar subset. See the [language draft](docs/language.md)
+host executables and freestanding objects. See the [language draft](docs/language.md)
 and [sample program](examples/demo.alloy).
 
 ## Build and test
@@ -59,6 +59,29 @@ suite exits with status 1. A file without tests reports zero tests and
 succeeds. Tests execute native code on your host, including any foreign
 calls. Run tests only from sources you trust.
 
+## Cross-compile a module
+
+Use Clang built with ARM and RISC-V targets. The `object` command emits a
+relocatable ELF file without linking startup code, a C runtime or tests.
+No `main` function is required. Use a board-specific linker script, startup
+code and any required compiler support routines when linking firmware.
+
+```sh
+build/alloyc test examples/embedded.alloy
+build/alloyc object --target=thumbv7em-none-eabi examples/embedded.alloy build/m4.o
+build/alloyc object --target=riscv32-unknown-elf examples/embedded.alloy build/rv32.o
+llvm-objdump -d build/m4.o build/rv32.o
+```
+
+| Target | CPU or ISA | ABI |
+|---|---|---|
+| `thumbv7em-none-eabi` | Cortex-M4 Thumb | ARM EABI, soft float |
+| `riscv32-unknown-elf` | RV32IM | ILP32 |
+
+`check` and `ir` accept the same target option. The target controls the
+pointer layout and the widths of `usize` and `isize`, including inside
+`#run`. The `test` command always runs on the host.
+
 ## Try the front end
 
 ```sh
@@ -87,6 +110,11 @@ errors. Diagnostics go to stderr with one-based line and column numbers.
 - [Semantic analysis](src/Sema.cpp) collects types and signatures, checks
   module bindings, then visits function bodies with a stack of lexical scopes.
   Types are interned within one invocation of the checker.
+- [Move analysis](src/Ownership.cpp) joins ownership state across branches
+  and loops. [Borrow checking](src/Borrow.cpp) tracks whole-variable loans
+  and infers a single input lifetime for reference results.
+- [Compile-time evaluation](src/Comptime.cpp) interprets a bounded subset of
+  checked expressions and functions. Try [factorial](examples/comptime.alloy).
 - [LLVM backend](src/Backend.cpp) uses checked types and resolved names to
   generate and verify LLVM IR. The `ir` and `build` commands exclude test
   functions and their diagnostic code.
@@ -114,5 +142,4 @@ that example.
 The checker accepts more types than the backend. The remaining unsupported types include
 strings and slices. Local structs, fixed arrays and references are supported.
 A successful check does not establish memory safety. Full lifetime
-analysis, full C ABI validation and cross-compilation remain
-open.
+analysis, complete C ABI validation and board support remain open.

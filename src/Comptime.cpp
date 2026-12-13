@@ -30,7 +30,9 @@ class Evaluator {
       return 16;
     if (t == "i32" || t == "u32")
       return 32;
-    if (t == "i64" || t == "u64" || t == "isize" || t == "usize")
+    if (t == "isize" || t == "usize")
+      return a.pointerBits();
+    if (t == "i64" || t == "u64")
       return 64;
     fail(id, "#run supports integer and boolean values only");
   }

@@ -6,6 +6,7 @@
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/FileUtilities.h>
 #include <llvm/Support/Program.h>
+#include <llvm/TargetParser/Triple.h>
 #include <map>
 
 namespace alloy {
@@ -64,7 +65,9 @@ class Backend {
       return b.getInt16Ty();
     if (n == "i32" || n == "u32")
       return b.getInt32Ty();
-    if (n == "i64" || n == "u64" || n == "usize" || n == "isize")
+    if (n == "usize" || n == "isize")
+      return b.getIntNTy(a.pointerBits());
+    if (n == "i64" || n == "u64")
       return b.getInt64Ty();
     fail(id, "unsupported LLVM type");
   }
@@ -80,7 +83,8 @@ class Backend {
     }
     bool test =
         nodes[id].kind == "function" && std::ranges::binary_search(a.tests, id);
-    bool main = !testing && n.value == "main" && n.kind == "function";
+    bool main = a.target == Target::Host && !testing && n.value == "main" &&
+                n.kind == "function";
     if (main &&
         (!params.empty() || (a.types[id] != "i32" && a.types[id] != "void")))
       fail(id, "host main must take no arguments and return i32 or void");
@@ -392,7 +396,7 @@ class Backend {
   }
   void lower(Id id) {
     fn = functions.at(id);
-    entry = fn->getName() == "main";
+    entry = a.target == Target::Host && fn->getName() == "main";
     locals.clear();
     b.SetInsertPoint(label("entry"));
     auto &parts = nodes[id].children;
@@ -429,11 +433,20 @@ class Backend {
       stream.clear_error();
       return 2;
     }
-    if (!testing)
-      return sys::ExecuteAndWait(*tool, {*tool, "-Wno-override-module", path,
-                                         "-o", StringRef(output)}) == 0
-                 ? 0
-                 : 1;
+    if (!testing) {
+      SmallVector<StringRef> args{*tool, "-Wno-override-module"};
+      if (a.target != Target::Host) {
+        args.append({"-ffreestanding", "-c", "-O2", "-ffunction-sections"});
+        if (a.target == Target::CortexM4)
+          args.append({"--target=thumbv7em-none-eabi", "-mcpu=cortex-m4",
+                       "-mfloat-abi=soft"});
+        else
+          args.append(
+              {"--target=riscv32-unknown-elf", "-march=rv32im", "-mabi=ilp32"});
+      }
+      args.append({path, "-o", StringRef(output)});
+      return sys::ExecuteAndWait(*tool, args) == 0 ? 0 : 1;
+    }
     std::string error;
     int status = sys::ExecuteAndWait(*tool, {*tool, path}, std::nullopt, {}, 10,
                                      0, &error);
@@ -450,6 +463,16 @@ public:
       : nodes(tree.nodes), a(a), diag(diag) {}
   int run(const Tree &tree, Text mode, Text output, Id test = 0) {
     testing = mode == "test";
+    // Match the layouts used by Clang for our two freestanding ABIs before
+    // creating loads, stores and stack allocations.
+    if (a.target == Target::CortexM4) {
+      module.setTargetTriple(Triple("thumbv7em-unknown-none-eabi"));
+      module.setDataLayout(
+          "e-m:e-p:32:32-Fi8-i64:64-v128:64:128-a:0:32-n32-S64");
+    } else if (a.target == Target::RV32IM) {
+      module.setTargetTriple(Triple("riscv32-unknown-unknown-elf"));
+      module.setDataLayout("e-m:e-p:32:32-i64:64-n32-S128");
+    }
     try {
       if (testing)
         declare(test);

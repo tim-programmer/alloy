@@ -60,7 +60,12 @@ struct Shape {
   uint64_t length = 0;
   auto operator<=>(const Shape &) const = default;
 };
+enum class Target { Host, CortexM4, RV32IM };
 struct Analysis {
+  Target target = Target::Host;
+  unsigned pointerBits() const {
+    return target == Target::Host ? sizeof(void *) * 8 : 32;
+  }
   std::vector<Shape> shapes;
   std::vector<Id> typeIds;
   std::map<Text, Id> records;
@@ -74,7 +79,7 @@ void checkBorrows(const Tree &tree, const Analysis &analysis,
 void checkOwnership(const Tree &tree, const Analysis &analysis,
                     Diagnostics &diag);
 void evaluate(const Tree &tree, Analysis &analysis, Diagnostics &diag);
-Analysis check(const Tree &tree, Diagnostics &diag);
+Analysis check(const Tree &tree, Diagnostics &diag, Target target);
 int generate(const Tree &tree, const Analysis &analysis, Diagnostics &diag,
              Text mode, Text output);
 } // namespace alloy
