@@ -29,6 +29,51 @@ class Variants(unittest.TestCase):
                                check=True, timeout=15)
                 self.assertTrue(obj.read_bytes().startswith(b"\x7fELF"))
 
+    def test_patterns(self):
+        self.exercise("patterns.alloy")
+        self.compile("""
+#shared count: u32 = 0;
+Ticket :: struct { id:u32; }
+#impl Drop for Ticket { drop = release; }
+release :: (t:&mut Ticket) { atomic_add(count,t.id); }
+Pair :: struct { left: Ticket; right: Ticket; }
+#test drops :: () {
+    x:Option(Ticket) = .Some(Ticket.{1});
+    match(x) { .None => {}, _ => {} }
+    #assert(atomic_load(count)==1);
+    pair := Pair.{Ticket.{2},Ticket.{3}};
+    match(pair) { Pair.{a,_} => { #assert(a.id==2); } }
+    #assert(atomic_load(count)==6);
+    y:Option(Ticket) = .Some(Ticket.{4});
+    match(y) { .Some(_) => {}, .None => {} }
+    #assert(atomic_load(count)==10);
+}
+""", "test")
+        for pattern, reason in [
+            ("match(true){ true=>{} }", "missing false"),
+            ("match(x){ 1=>{} }", "non-exhaustive"),
+            ("match(x){ 1=>{},0x1=>{},_=>{} }", "duplicate"),
+            ("match(x){ -129=>{},_=>{} }", "out of range"),
+            ("match(x){ _=>{},1=>{} }", "unreachable"),
+            ("match(p){ P.{a,a}=>{} }", "duplicate"),
+            ("match(p){ P.{a}=>{} }", "field count"),
+            ("match(p){ P.{a,b}=>{} } p;", "moved value"),
+            ("match(p){ P.{a,b}=>{} } a;", "unknown name"),
+            ("match([1,2]){ [x]=>{} }", "length")
+        ]:
+            self.compile("P :: struct { a:int; b:int; } f :: (x:i8,p:P) {" +
+                         pattern + "}", error=reason)
+        self.compile("D :: struct { n:int; } #impl Drop for D { drop=done; }"
+                     "done :: (d:&mut D) {} f :: (d:D) { match(d){ D.{n}=>{} } }",
+                     error="implementing Drop")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "lib.alloy").write_text("#opaque T :: struct { x:int; }")
+            (root / "app.alloy").write_text('#import "lib.alloy"; f :: (t:T) { match(t) { T.{x}=>{} } }')
+            p = subprocess.run([compiler, "check", root / "app.alloy"], capture_output=True)
+            self.assertEqual(p.returncode, 1)
+            self.assertIn(b"opaque", p.stderr)
+
     def test_events(self):
         self.exercise("events.alloy")
         ir = self.compile((examples / "events.alloy").read_text(), "ir")

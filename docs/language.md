@@ -165,7 +165,8 @@ foreign     = "#foreign" '"C"' "{" {signature ";"} "}" ;
 structure   = {"#opaque" | "#reflect"} name "::" "struct" "{" {name ":" type ";"} "}" ;
 union       = name "::" "union" "{" variant {"," variant} [","] "}" ;
 variant     = name ["(" type ")"] ;
-arm         = "." name ["(" name ")"] "=>" (block | expr) ;
+arm         = ("." name ["(" pattern ")"] | pattern | ["-"] integer | "true" | "false") "=>" (block | expr) ;
+pattern     = name | name ".{" [pattern {"," pattern}] "}" | "[" [pattern {"," pattern}] "]" ;
 type        = name | ("&" | "*") ["mut"] type
             | "Option" "(" type ")" | "Result" "(" type "," type ")"
             | "[" "]" ["mut"] type | [layout] "[" expr "]" type ;
@@ -559,11 +560,21 @@ eight-bit tag and a shared, suitably aligned region for the largest payload.
 This is an internal Alloy layout. Borrowed payloads and by-value cycles
 are rejected. Like structs, tagged unions move on consumption.
 
-A `match` statement evaluates its input once, consuming a union or copying
-an enum. Name each variant exactly once, with a local binding for each
-payload. Each arm contains a block or a single expression with discarded
-result. Execution continues after the match unless the selected arm returns.
-See [events.alloy](../examples/events.alloy) for nested matches.
+A `match` statement evaluates its input once. It consumes a union, struct
+or array and copies a scalar. Cover every variant, both boolean values or
+every integer value, or finish with a catch-all `_`. Duplicate, out-of-range
+and unreachable arms are errors. Each arm contains a block or a single
+expression with discarded result.
+
+Positional struct and fixed-array patterns bind immutable locals in the
+arm. They work directly on aggregates and inside variant payloads.
+For example, `.Data(Reading.{_, [a, b]})` ignores the first field and binds
+two samples. Supply one pattern per field or element. Use `_` to discard
+a value while retaining its cleanup. Patterns cannot break open an opaque
+type outside its module, a struct with a custom destructor, a borrowed
+aggregate or a non-contiguous SoA array. Nested patterns are irrefutable.
+Use another match for a nested variant. See [patterns](../examples/patterns.alloy)
+and [events](../examples/events.alloy).
 
 ## Recoverable errors and optional values
 

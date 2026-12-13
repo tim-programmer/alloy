@@ -307,7 +307,8 @@ class BorrowChecker {
       auto &n = nodes[child];
       auto &c = n.children;
       if (n.kind == "match") {
-        visit(loans, c[0]);
+        if (visit(loans, c[0]))
+          error(child, "cannot match a struct containing references");
         for (size_t i = 1; i < c.size(); ++i)
           block(loans, nodes[c[i]].children.back());
       } else if (n.kind == "if" || n.kind == "while") {

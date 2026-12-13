@@ -941,45 +941,130 @@ class Checker {
       if (auto count = length(init))
         lengths[id] = *count;
   }
+  void pattern(Id id, Type t) {
+    auto &n = nodes[id];
+    values[id] = {t, true};
+    auto shape = shapes[t];
+    if (n.kind == "pattern") {
+      if (n.value != "_")
+        declare(scopes.back(), id);
+      return;
+    }
+    if (n.kind == "array-pattern") {
+      if (shape.name != "[]<fixed>" || shape.length != n.children.size() ||
+          shape.soa) {
+        error(id, "expected fixed array pattern with matching length and "
+                  "contiguous rows");
+        return;
+      }
+      for (auto part : n.children)
+        pattern(part, shape.element);
+      return;
+    }
+    if (shape.name != n.value || !analysis.records.contains(shape.name)) {
+      error(id, "record pattern type mismatch");
+      return;
+    }
+    if (hidden(id, n.value))
+      return;
+    if (analysis.destructors.contains(n.value)) {
+      error(id, "cannot destructure a struct implementing Drop");
+      return;
+    }
+    auto &fields = nodes[analysis.records.at(n.value)].children;
+    if (fields.size() != n.children.size()) {
+      error(id, "wrong field count in record pattern");
+      return;
+    }
+    for (size_t i = 0; i < fields.size(); ++i)
+      pattern(n.children[i], values[fields[i]].type);
+  }
   bool statement(Id id) {
     auto &n = nodes[id];
     auto &c = n.children;
     if (n.kind == "match") {
-      auto t = shapes[expr(c[0]).type].name;
+      auto subject = expr(c[0]).type;
+      auto t = shapes[subject].name;
+      bool aggregate = analysis.records.contains(t) || t == "[]<fixed>";
       std::map<Text, Variant> remaining;
+      std::set<uint64_t> seen;
+      unsigned bits = 0;
       if (analysis.sums.contains(t))
         remaining = analysis.sums.at(t);
       else if (variants.contains(t)) {
         for (auto &[name, tag] : variants.at(t))
           remaining[name] = {tag};
-      } else {
-        error(id, "match requires an enum or tagged union");
+      } else if (t == "bool")
+        remaining = {{"true", {1}}, {"false", {0}}};
+      else if (integer(t))
+        bits = t.ends_with("size") ? analysis.pointerBits()
+               : t.ends_with("8")  ? 8
+               : t.ends_with("16") ? 16
+               : t.ends_with("32") ? 32
+                                   : 64;
+      else if (!aggregate) {
+        error(
+            id,
+            "match requires an enum, union, boolean, integer, struct or array");
         return false;
       }
-      bool returns = true;
+      bool complete = false, returns = true;
+      if (c.size() == 1)
+        error(id, "match requires at least one arm");
       for (size_t i = 1; i < c.size(); ++i) {
         auto &arm = nodes[c[i]];
-        auto variant = remaining.extract(arm.value);
-        if (variant.empty()) {
-          error(c[i], "duplicate or unknown match arm");
+        auto kind = arm.kind;
+        if (complete) {
+          error(c[i], "unreachable or duplicate match arm");
           continue;
         }
-        auto v = variant.mapped();
-        analysis.cases[c[i]] = v;
-        scopes.emplace_back();
-        if (bool(v.payload) != (arm.children.size() == 2))
-          error(c[i], "wrong match payload count");
-        else if (v.payload) {
-          auto p = arm.children.front();
-          declare(scopes.back(), p);
-          values[p] = {v.payload, true};
+        Type payload = 0;
+        if (kind == "wildcard")
+          complete = true;
+        else if (aggregate && kind == "destructure") {
+          complete = true;
+          payload = subject;
+        } else if (bits && (kind == "literal-arm" || kind == "negative-arm")) {
+          bool neg = kind == "negative-arm";
+          auto mag = magnitude(arm.value);
+          uint64_t max = UINT64_MAX >> (64 - bits + t.starts_with('i'));
+          if (!mag || (neg && t.starts_with('u')) ||
+              *mag > max + uint64_t(neg)) {
+            error(c[i], "integer pattern out of range");
+            continue;
+          }
+          uint64_t tag = neg ? 0 - *mag : *mag;
+          if (!seen.insert(tag).second)
+            error(c[i], "duplicate integer pattern");
+          analysis.cases[c[i]] = {tag};
+          complete = bits < 64 && seen.size() == (uint64_t(1) << bits);
+        } else {
+          auto variant = remaining.extract(arm.value);
+          if (variant.empty() ||
+              (t == "bool" ? kind != "literal-arm" : kind != "arm")) {
+            error(c[i], "duplicate or unknown match arm");
+            continue;
+          }
+          analysis.cases[c[i]] = variant.mapped();
+          payload = variant.mapped().payload;
+          complete = remaining.empty();
         }
+        scopes.emplace_back();
+        if (bool(payload) != (arm.children.size() == 2))
+          error(c[i], "wrong match payload count");
+        else if (payload)
+          pattern(arm.children.front(), payload);
         returns = block(arm.children.back(), false) && returns;
         scopes.pop_back();
       }
-      if (!remaining.empty())
-        error(id, "non-exhaustive match, missing ." +
-                      std::string(remaining.begin()->first));
+      if (!complete && c.size() > 1) {
+        if (remaining.empty())
+          error(id, "non-exhaustive match, add a final _ arm");
+        else
+          error(id, "non-exhaustive match, missing " +
+                        std::string(t == "bool" ? "" : ".") +
+                        std::string(remaining.begin()->first));
+      }
       return returns;
     }
     if (n.kind == "assert") {

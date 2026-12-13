@@ -1317,6 +1317,16 @@ class Backend {
     scope = outer;
     b.SetCurrentDebugLocation(previous);
   }
+  void bindPattern(Id id, Value *value) {
+    auto &n = nodes[id];
+    if (n.kind == "pattern") {
+      if (n.value != "_" || owns(id))
+        bind(id, value);
+      return;
+    }
+    for (unsigned i = 0; i < n.children.size(); ++i)
+      bindPattern(n.children[i], b.CreateExtractValue(value, i));
+  }
   void statement(Id id) {
     auto &n = nodes[id];
     auto &c = n.children;
@@ -1355,6 +1365,21 @@ class Backend {
       testFailure(id, "assertion failed");
       b.SetInsertPoint(good);
     } else if (n.kind == "match") {
+      if (a.records.contains(a.types[c[0]]) || a.types[c[0]] == "[]<fixed>") {
+        auto first = deferred.size();
+        auto &arm = nodes[c[1]];
+        auto value = expr(c[0]);
+        if (arm.kind == "wildcard") {
+          if (owns(c[0])) {
+            auto slot = scratch(type(c[0]));
+            store(value, slot);
+            protect(c[0], slot);
+          }
+        } else
+          bindPattern(arm.children.front(), value);
+        block(arm.children.back(), first);
+        return;
+      }
       Held value{};
       Value *tag;
       if (a.sums.contains(a.types[c[0]])) {
@@ -1368,16 +1393,23 @@ class Backend {
       b.CreateIntrinsic(Intrinsic::trap, {});
       b.CreateUnreachable();
       for (size_t i = 1; i < c.size(); ++i) {
-        auto v = a.cases.at(c[i]);
         auto &arm = nodes[c[i]];
-        auto target = label(StringRef(arm.value));
-        dispatch->addCase(
-            ConstantInt::get(cast<IntegerType>(tag->getType()), v.tag), target);
+        auto target = label("arm");
         b.SetInsertPoint(target);
         auto first = deferred.size();
-        if (v.payload) {
-          auto p = arm.children.front();
-          bind(p, unpack(value, type(p)));
+        if (arm.kind == "wildcard") {
+          dispatch->setDefaultDest(target);
+          if (owns(c[0]))
+            protect(c[0], value.slot);
+        } else {
+          auto v = a.cases.at(c[i]);
+          dispatch->addCase(
+              ConstantInt::get(cast<IntegerType>(tag->getType()), v.tag),
+              target);
+          if (v.payload) {
+            auto p = arm.children.front();
+            bindPattern(p, unpack(value, type(p)));
+          }
         }
         block(arm.children.back(), first);
         if (!b.GetInsertBlock()->hasTerminator())

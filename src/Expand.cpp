@@ -208,7 +208,7 @@ class Expander {
             fail(id, "incorrect use of generic parameter");
           return clone(actual, depth + 1, false);
         }
-        if (n.kind == "construct") {
+        if (n.kind == "construct" || n.kind == "record-pattern") {
           if (size || !nodes[actual].children.empty())
             fail(id, "constructor needs a named type");
           n.value = nodes[actual].value;

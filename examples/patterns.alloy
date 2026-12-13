@@ -1,0 +1,29 @@
+Reading :: struct { channel: u8; samples: [2]u16; }
+Event :: union { Data(Reading), Idle, Fault }
+
+total :: (event: Event) -> u32 {
+    match (event) {
+        .Data(Reading.{_, [a, b]}) => {
+            return widen(u32, a) + widen(u32, b);
+        },
+        _ => { return 0; },
+    }
+}
+
+classify :: (status: int) -> bool {
+    match (status) {
+        -1 => { return false; },
+        0 => { return true; },
+        _ => { return false; },
+    }
+}
+
+#test patterns :: () {
+    #assert(total(.Data(Reading.{1, [20, 22]})) == 42);
+    #assert(total(.Idle) == 0);
+    match (classify(-1)) {
+        true => { #assert(false); },
+        false => {},
+    }
+    match ([1, 2]) { [x, y] => { #assert(x + y == 3); } }
+}

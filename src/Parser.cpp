@@ -584,6 +584,25 @@ class Parser {
                          : "binding",
                 label, std::move(parts));
   }
+  Id pattern() {
+    Guard guard(*this);
+    auto p = pos;
+    bool array = eat("[");
+    Text key = array ? Text{} : name();
+    if (!array && !eat("."))
+      return node(p, "pattern", key);
+    if (!array)
+      expect("{");
+    Text end = array ? "]" : "}";
+    std::vector<Id> parts;
+    if (at() != end)
+      do {
+        parts.push_back(pattern());
+      } while (eat(",") && at() != end);
+    expect(end);
+    return node(p, array ? "array-pattern" : "record-pattern", key,
+                std::move(parts));
+  }
   Id statement() {
     size_t start = pos;
     if (!generating && eat("#for")) {
@@ -655,14 +674,28 @@ class Parser {
       expect("{");
       while (at() != "}") {
         auto p = pos;
-        expect(".");
-        auto tag = name();
+        Text kind = "arm", tag;
         std::vector<Id> parts;
-        if (eat("(")) {
-          auto v = pos;
-          auto binding = name();
-          parts.push_back(node(v, "pattern", binding));
-          expect(")");
+        if (eat(".")) {
+          tag = name();
+          if (eat("(")) {
+            parts.push_back(pattern());
+            expect(")");
+          }
+        } else if (eat("_"))
+          kind = "wildcard";
+        else if (at() == "true" || at() == "false" ||
+                 current().kind == Kind::Integer || at() == "-") {
+          kind = "literal-arm";
+          if (eat("-")) {
+            kind = "negative-arm";
+            if (current().kind != Kind::Integer)
+              fail("expected integer pattern");
+          }
+          tag = tokens[pos++].text;
+        } else {
+          kind = "destructure";
+          parts.push_back(pattern());
         }
         expect("=>");
         if (at() == "{")
@@ -673,7 +706,7 @@ class Parser {
           auto stmt = node(v, "expr", {}, {value});
           parts.push_back(node(v, "block", {}, {stmt}));
         }
-        arms.push_back(node(p, "arm", tag, std::move(parts)));
+        arms.push_back(node(p, kind, tag, std::move(parts)));
         if (!eat(",") && at() != "}")
           fail("expected ',' between match arms");
       }

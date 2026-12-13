@@ -77,6 +77,11 @@ class Ownership {
       left.moved.insert(right.moved.begin(), right.moved.end());
     return left;
   }
+  void bindPattern(State &s, Id id) {
+    s.moved.erase(id);
+    for (auto part : nodes[id].children)
+      bindPattern(s, part);
+  }
   void block(State &s, Id id) {
     for (Id child : nodes[id].children) {
       if (s.returns)
@@ -90,7 +95,7 @@ class Ownership {
           auto branch = s;
           auto &arm = nodes[c[i]].children;
           if (arm.size() == 2)
-            branch.moved.erase(arm.front());
+            bindPattern(branch, arm.front());
           block(branch, arm.back());
           merged = join(merged, branch);
         }
