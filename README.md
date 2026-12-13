@@ -111,8 +111,8 @@ symbols available on the host, such as `abs`. The earlier `examples/demo.alloy`
 requires an external definition of `report` to link. Use `check` or `ir` with
 that example.
 
-The checker accepts more types than the backend. References, pointers,
-strings, arrays, slices and structs have no general LLVM lowering yet.
+The checker accepts more types than the backend. The remaining unsupported types include
+strings and slices. Local structs, fixed arrays and references are supported.
 A successful check does not establish memory safety. Move and lifetime
 analysis, borrow checking, full C ABI validation and cross-compilation remain
 open.

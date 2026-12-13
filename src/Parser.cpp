@@ -92,7 +92,21 @@ class Parser {
     size_t start = pos;
     auto t = current();
     Id left;
-    if (eat("(")) {
+    if (at() == "[" || (t.kind == Kind::Name && at(1) == "." && at(2) == "{")) {
+      bool array = eat("[");
+      if (!array)
+        pos += 3;
+      Text end = array ? "]" : "}";
+      std::vector<Id> parts;
+      while (at() != end) {
+        parts.push_back(expression());
+        if (!eat(","))
+          break;
+      }
+      expect(end);
+      left = node(start, array ? "elements" : "construct",
+                  array ? Text{} : t.text, std::move(parts));
+    } else if (eat("(")) {
       left = expression();
       expect(")");
     } else if (eat("-") || eat("!") || eat("*") || eat("&") || eat("#unsafe")) {

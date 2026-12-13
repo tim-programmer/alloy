@@ -183,3 +183,13 @@ the left operand is writable belongs to semantic analysis.
 The current parser limits recursive nesting to 256 active block, type and
 expression levels. The driver displays up to 20 errors per input. Compile-time
 execution, reflection, code insertion and C header imports are future work.
+
+## Aggregate values
+
+Use positional field order for struct literals (`Point.{1, 2}`) and brackets
+for fixed arrays (`[1, 2]`). Initializers must supply every element. The
+expected element type flows into literals. LLVM supports value parameters,
+returns, local storage, field and index access, and reference parameters.
+Dynamic fixed-array indices are checked before access. See
+[packet.alloy](../examples/packet.alloy). Passing aggregates through the C
+ABI and lowering dynamically sized slices remain unsupported.

@@ -1,6 +1,8 @@
 #pragma once
+#include <cstdint>
 #include <llvm/Support/SourceMgr.h>
 #include <llvm/Support/raw_ostream.h>
+#include <map>
 #include <string_view>
 #include <vector>
 
@@ -52,7 +54,16 @@ struct Tree {
 Tree parse(const std::vector<Token> &tokens, Diagnostics &diag);
 // Indexed by syntax node. Functions carry their result type, names their
 // resolved declaration, and scalar expressions their canonical type.
+struct Shape {
+  Text name;
+  Id element = 0;
+  uint64_t length = 0;
+  auto operator<=>(const Shape &) const = default;
+};
 struct Analysis {
+  std::vector<Shape> shapes;
+  std::vector<Id> typeIds;
+  std::map<Text, Id> records;
   std::vector<Text> types;
   std::vector<Id> declarations;
   std::vector<Id> tests;

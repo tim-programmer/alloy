@@ -89,13 +89,19 @@ class Backend(unittest.TestCase):
         self.assertIn("PASS later", result.stdout)
         self.assertIn("1 passed, 2 failed", result.stdout)
 
+    def test_aggregate(self):
+        self.invoke(example.with_name("packet.alloy").read_text())
+        result = self.invoke("#test bounds :: () { a := [1, 2]; i := 2; a[i]; }", status=1)
+        self.assertIn("array index out of bounds", result.stderr)
+        self.invoke("f :: () { a: [2]int = [1]; }", "check", status=1)
+
     def test_ir(self):
         result = self.invoke(example.read_text(), "ir")
         self.assertIn("define i32 @square", result.stdout)
         self.assertNotIn("square_negative", result.stdout)
         self.assertNotIn("sum_squares", result.stdout)
-        result = self.invoke("f :: (p: &int) {}", "ir", status=1)
-        self.assertIn("scalar types", result.stderr)
+        result = self.invoke("f :: (p: []int) {}", "ir", status=1)
+        self.assertIn("unsupported LLVM type", result.stderr)
 
     def test_native(self):
         with tempfile.TemporaryDirectory() as directory:

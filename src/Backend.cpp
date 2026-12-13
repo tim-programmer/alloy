@@ -30,8 +30,26 @@ class Backend {
     diag.error(nodes[id].span, StringRef(message));
     throw Unsupported{};
   }
-  Type *type(Id id) {
-    Text n = a.types[id];
+  std::map<Text, StructType *> records;
+  Type *type(Id id) { return lowerType(id, a.typeIds[id]); }
+  Type *lowerType(Id id, Id index) {
+    auto shape = a.shapes[index];
+    Text n = shape.name;
+    if (n == "&" || n == "&mut" || n == "*" || n == "*mut")
+      return b.getPtrTy();
+    if (n == "[]<fixed>")
+      return ArrayType::get(lowerType(id, shape.element), shape.length);
+    if (a.records.contains(n)) {
+      if (records.contains(n))
+        return records.at(n);
+      auto record = StructType::create(context, StringRef(n));
+      records[n] = record;
+      std::vector<Type *> fields;
+      for (Id field : nodes[a.records.at(n)].children)
+        fields.push_back(type(field));
+      record->setBody(fields);
+      return record;
+    }
     if (n == "void")
       return b.getVoidTy();
     if (n == "bool")
@@ -48,7 +66,7 @@ class Backend {
       return b.getInt32Ty();
     if (n == "i64" || n == "u64" || n == "usize" || n == "isize")
       return b.getInt64Ty();
-    fail(id, "LLVM backend currently supports scalar types only");
+    fail(id, "unsupported LLVM type");
   }
   Function *declare(Id id) {
     if (functions.contains(id))
@@ -69,6 +87,11 @@ class Backend {
     Type *ret = test || main ? b.getInt32Ty() : type(id);
     auto signature = FunctionType::get(ret, params, false);
     bool foreign = n.kind == "prototype";
+    if (foreign &&
+        (ret->isAggregateType() || std::ranges::any_of(params, [](Type *t) {
+           return t->isAggregateType();
+         })))
+      fail(id, "aggregate C ABI is not supported");
     std::string name = test ? "main" : std::string(n.value);
     if (testing && !foreign && !test)
       name = "alloy." + name;
@@ -176,12 +199,66 @@ class Backend {
       return sign ? b.CreateICmpSLE(x, y) : b.CreateICmpULE(x, y);
     return sign ? b.CreateICmpSGE(x, y) : b.CreateICmpUGE(x, y);
   }
+  Value *address(Id id) {
+    auto &n = nodes[id];
+    auto &c = n.children;
+    if (n.kind == "name" && locals.contains(a.declarations[id]))
+      return locals.at(a.declarations[id]);
+    if (n.kind == "unary" && n.value == "*")
+      return expr(c[0]);
+    if (n.kind == "unary" && n.value == "#unsafe")
+      return address(c[0]);
+    if (n.kind == "index" || n.kind == "member") {
+      Id baseType = a.typeIds[c[0]];
+      Value *base;
+      if (a.types[c[0]] == "&" || a.types[c[0]] == "&mut") {
+        baseType = a.shapes[baseType].element;
+        base = expr(c[0]);
+      } else
+        base = address(c[0]);
+      auto shape = a.shapes[baseType];
+      auto layout = lowerType(id, baseType);
+      if (n.kind == "member") {
+        auto &fields = nodes[a.records.at(shape.name)].children;
+        size_t i = 0;
+        while (nodes[fields[i]].value != n.value)
+          ++i;
+        return b.CreateStructGEP(layout, base, i);
+      }
+      auto index = b.CreateIntCast(expr(c[1]), b.getInt64Ty(),
+                                   a.types[c[1]].starts_with('i'));
+      guard(id, b.CreateICmpUGE(index, b.getInt64(shape.length)),
+            "array index out of bounds");
+      return b.CreateGEP(layout, base, {b.getInt32(0), index});
+    }
+    // Materialize aggregate temporaries for indexing or field reads.
+    if (n.kind == "name")
+      fail(id, "global storage is not supported");
+    auto temp = expr(id);
+    IRBuilder<> alloc(&fn->getEntryBlock(), fn->getEntryBlock().begin());
+    auto slot = alloc.CreateAlloca(type(id));
+    b.CreateStore(temp, slot);
+    return slot;
+  }
   Value *expr(Id id) {
     auto &n = nodes[id];
     auto &c = n.children;
     Text op = n.value;
+    if (n.kind == "index" || n.kind == "member" ||
+        (n.kind == "unary" && op == "*"))
+      return b.CreateLoad(type(id), address(id));
+    if (n.kind == "unary" && (op == "&" || op == "&mut"))
+      return address(c[0]);
+    if (n.kind == "elements" || n.kind == "construct") {
+      Value *aggregate = Constant::getNullValue(type(id));
+      for (unsigned i = 0; i < c.size(); ++i)
+        aggregate = b.CreateInsertValue(aggregate, expr(c[i]), i);
+      return aggregate;
+    }
     if (n.kind == "literal") {
       auto t = type(id);
+      if (op == "null")
+        return Constant::getNullValue(t);
       if (op == "true" || op == "false")
         return b.getInt1(op == "true");
       if (t->isFloatingPointTy()) {
@@ -302,15 +379,12 @@ class Backend {
       }
       b.SetInsertPoint(end);
     } else if (n.kind == "assign") {
-      auto decl = a.declarations[c[0]];
-      if (nodes[c[0]].kind != "name" || !locals.contains(decl))
-        fail(id,
-             "only local scalar assignments are supported by the LLVM backend");
+      auto dest = address(c[0]);
       auto rhs = expr(c[1]);
       if (n.value != "=")
-        rhs = binary(id, n.value.substr(0, 1), expr(c[0]), rhs,
-                     a.types[c[0]].starts_with('i'));
-      b.CreateStore(rhs, locals.at(decl));
+        rhs = binary(id, n.value.substr(0, 1), b.CreateLoad(type(c[0]), dest),
+                     rhs, a.types[c[0]].starts_with('i'));
+      b.CreateStore(rhs, dest);
     } else
       bind(id, expr(c.back()));
   }

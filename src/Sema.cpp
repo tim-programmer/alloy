@@ -11,12 +11,6 @@ namespace alloy {
 namespace {
 // Structural types share a stable index. Zero propagates prior errors.
 using Type = size_t;
-struct Shape {
-  Text name;
-  Type element = 0;
-  uint64_t length = 0;
-  auto operator<=>(const Shape &) const = default;
-};
 struct Value {
   Type type = 0;
   bool place = false;
@@ -208,6 +202,7 @@ class Checker {
       values[child] = {t, true, p.kind == "mut-param"};
       sig.params.push_back(t);
     }
+    values[id].type = sig.result;
     analysis.types[id] = shapes[sig.result].name;
     functions.emplace(id, std::move(sig));
   }
@@ -289,6 +284,7 @@ class Checker {
     Value v = op == "-" && nodes[arg].kind == "literal"
                   ? literal(arg, hint, true)
                   : expr(arg, op == "-" ? hint : 0);
+    analysis.typeIds[arg] = v.type;
     analysis.types[arg] = shapes[v.type].name;
     if (!v.type)
       return {};
@@ -382,6 +378,7 @@ class Checker {
   }
   Value expr(Id id, Type hint = 0) {
     Value v = expression(id, hint);
+    analysis.typeIds[id] = v.type;
     analysis.types[id] = shapes[v.type].name;
     return v;
   }
@@ -403,6 +400,31 @@ class Checker {
         error(id, "mutable global access requires #unsafe");
       analysis.declarations[id] = *decl;
       return values[*decl];
+    }
+    if (n.kind == "construct") {
+      if (!analysis.records.contains(n.value))
+        return error(id, "unknown struct type");
+      auto &fields = nodes[analysis.records.at(n.value)].children;
+      if (fields.size() != n.children.size())
+        return error(id, "wrong number of struct fields");
+      for (size_t i = 0; i < fields.size(); ++i) {
+        auto t = values[fields[i]].type;
+        match(n.children[i], t, expr(n.children[i], t).type);
+      }
+      return {intern(n.value)};
+    }
+    if (n.kind == "elements") {
+      Type element =
+          shapes[hint].name == "[]<fixed>" ? shapes[hint].element : 0;
+      for (auto item : n.children) {
+        auto t = expr(item, element).type;
+        if (!element)
+          element = t;
+        match(item, element, t);
+      }
+      if (!element || shapes[element].name == "void")
+        return error(id, "array needs a non-void element type");
+      return {intern("[]<fixed>", element, n.children.size())};
     }
     if (n.kind == "call")
       return call(id);
@@ -501,6 +523,7 @@ public:
           error(id, "cannot redefine primitive type");
         declare(scopes.front(), id);
         records.try_emplace(n.value);
+        analysis.records[n.value] = id;
       } else if (n.kind == "constant" &&
                  nodes[n.children.back()].kind == "literal") {
         if (auto count = magnitude(nodes[n.children.back()].value))
@@ -550,13 +573,17 @@ public:
       scopes.pop_back();
     }
     for (Id id = 0; id < values.size(); ++id)
-      if (values[id].type)
+      if (values[id].type) {
         analysis.types[id] = shapes[values[id].type].name;
+        analysis.typeIds[id] = values[id].type;
+      }
+    analysis.shapes = std::move(shapes);
   }
 };
 } // namespace
 Analysis check(const Tree &tree, Diagnostics &diag) {
   Analysis analysis;
+  analysis.typeIds.resize(tree.nodes.size());
   analysis.types.resize(tree.nodes.size());
   analysis.declarations.resize(tree.nodes.size());
   Checker(tree, diag, analysis).run(tree.root);

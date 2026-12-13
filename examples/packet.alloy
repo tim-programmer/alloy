@@ -1,0 +1,16 @@
+Packet :: struct {
+    sequence: u32;
+    data: [3]u8;
+}
+
+update :: (p: &mut Packet, index: usize) {
+    p.sequence += 1;
+    p.data[index] = 42;
+}
+
+#test update_packet :: () {
+    mut p := Packet.{0, [1, 2, 3]};
+    update(&mut p, 1);
+    #assert(p.sequence == 1);
+    #assert(p.data[1] == 42);
+}
