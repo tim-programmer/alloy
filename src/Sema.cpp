@@ -332,6 +332,54 @@ class Checker {
     }
     return {t, false, false, true};
   }
+  void deviceRegister(Id id) {
+    auto &c = nodes[id].children;
+    declare(scopes.front(), id);
+    auto access = nodes[c[0]].value;
+    if (access != "ro" && access != "wo" && access != "rw")
+      error(c[0], "expected ro, wo or rw");
+    auto address = magnitude(nodes[c[1]].value);
+    auto t = type(c[2]);
+    auto width = shapes[t].name;
+    unsigned bytes = width == "u8"    ? 1
+                     : width == "u16" ? 2
+                     : width == "u32" ? 4
+                                      : 0;
+    if (!bytes) {
+      error(c[2], "register requires u8, u16 or u32");
+      return;
+    }
+    if (!address || !*address || *address > UINT32_MAX || *address % bytes) {
+      error(c[1], "expected a nonzero aligned 32-bit register address");
+      return;
+    }
+    values[id].type = t;
+    analysis.registers[id] = {*address, access};
+  }
+  Value hardware(Id id) {
+    auto &n = nodes[id];
+    auto &c = n.children;
+    bool store = n.value == "reg_store";
+    if (c.size() != (store ? 2u : 1u))
+      return error(id, "wrong register argument count");
+    auto decl = lookup(nodes[c.front()].value);
+    if (nodes[c.front()].kind != "name" || !decl ||
+        !analysis.registers.contains(*decl))
+      return error(id, "expected a register name");
+    if (!unsafe)
+      error(id, "register access requires #unsafe");
+    auto mode = analysis.registers.at(*decl).access;
+    if (store && mode == "ro")
+      error(id, "cannot write a read-only register");
+    if (!store && mode == "wo")
+      error(id, "cannot read a write-only register");
+    analysis.declarations[c[0]] = *decl;
+    auto t = values[*decl].type;
+    if (!store)
+      return {t};
+    match(c[1], t, expr(c[1], t).type);
+    return {intern("void")};
+  }
   Value call(Id id) {
     auto &args = nodes[id].children;
     auto &callee = nodes[args[0]];
@@ -601,6 +649,8 @@ class Checker {
       auto decl = lookup(n.value);
       if (!decl)
         return error(id, "unknown name '" + std::string(n.value) + "'");
+      if (nodes[*decl].kind == "register")
+        return error(id, "use reg_load or reg_store for a register");
       if (functions.contains(*decl) || nodes[*decl].kind == "struct" ||
           nodes[*decl].kind == "enum" || nodes[*decl].kind == "union")
         return error(id, "expected a value");
@@ -610,6 +660,8 @@ class Checker {
       analysis.declarations[id] = *decl;
       return values[*decl];
     }
+    if (n.kind == "hardware")
+      return hardware(id);
     if (n.kind == "volatile") {
       if (!unsafe)
         error(id, "volatile access requires #unsafe");
@@ -863,7 +915,9 @@ public:
           declare(fields, field);
           values[field].type = type(nodes[field].children[0]);
         }
-      } else if (n.kind == "function")
+      } else if (n.kind == "register")
+        deviceRegister(id);
+      else if (n.kind == "function")
         signature(id, false);
       else if (n.kind == "test") {
         Id fn = n.children.front();

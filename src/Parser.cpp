@@ -194,7 +194,11 @@ class Parser {
         expect(")");
         auto callee = tree.nodes[left].value;
         if (tree.nodes[left].kind == "name" &&
-            (callee == "volatile_load" || callee == "volatile_store")) {
+            (callee == "reg_load" || callee == "reg_store")) {
+          args.erase(args.begin());
+          left = node(start, "hardware", callee, std::move(args));
+        } else if (tree.nodes[left].kind == "name" &&
+                   (callee == "volatile_load" || callee == "volatile_store")) {
           args.erase(args.begin());
           left = node(start, "volatile", callee, std::move(args));
         } else
@@ -260,6 +264,23 @@ class Parser {
   }
   Id declaration() {
     size_t start = pos;
+    if (eat("#register")) {
+      expect("(");
+      auto p = pos;
+      auto access = name();
+      auto mode = node(p, "access", access);
+      expect(",");
+      if (current().kind != Kind::Integer)
+        fail("expected register address");
+      auto v = pos++;
+      auto address = node(v, "literal", tokens[v].text);
+      expect(")");
+      auto key = name();
+      expect(":");
+      auto t = type();
+      expect(";");
+      return node(start, "register", key, {mode, address, t});
+    }
     if (eat("#generic")) {
       Guard guard(*this);
       expect("(");

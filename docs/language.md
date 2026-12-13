@@ -451,3 +451,16 @@ These types follow the same move and payload restrictions as tagged unions.
 They support nesting and generic type parameters. Union construction,
 matching and propagation are currently runtime operations outside the
 `#run` interpreter. See [results.alloy](../examples/results.alloy).
+
+## Memory-mapped registers
+
+Declare a register at module scope with `#register(rw, 0x40001000) CONTROL: u32;`.
+The mode is `ro`, `wo` or `rw`. The address must be a nonzero, naturally
+aligned 32-bit integer literal. Supported widths are `u8`, `u16` and `u32`.
+Use `reg_load(CONTROL)` and `reg_store(CONTROL, value)` inside `#unsafe`.
+Each operation emits one volatile LLVM access. A read followed by a write
+is not atomic. Check the device manual for side effects and reserved bits.
+
+Host tests use a fresh zeroed word per exact address. They model neither
+overlapping addresses nor peripheral side effects. Host program builds
+reject register operations. See [registers.alloy](../examples/registers.alloy).

@@ -66,7 +66,12 @@ struct Variant {
   uint64_t tag;
   Id payload = 0;
 };
+struct Register {
+  uint64_t address;
+  Text access;
+};
 struct Analysis {
+  std::map<Id, Register> registers;
   // Interned type names outlive the checker. Values point to the first use
   // for diagnostics, since the generated spelling has no source location.
   std::map<std::string, Id, std::less<>> applied;

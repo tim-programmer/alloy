@@ -1,0 +1,20 @@
+// Fictional peripheral, for compiler tests only.
+#register(rw, 0x40001000) CONTROL: u32;
+#register(wo, 0x40001004) COMMAND: u16;
+#register(ro, 0x40001004) STATUS: u16;
+
+enable :: () {
+    #unsafe {
+        reg_store(CONTROL, reg_load(CONTROL) | 1);
+        reg_store(COMMAND, 7);
+    }
+}
+
+#test register_model :: () {
+    #unsafe {
+        reg_store(CONTROL, 4);
+        enable();
+        #assert(reg_load(CONTROL) == 5);
+        #assert(reg_load(STATUS) == 7);
+    }
+}

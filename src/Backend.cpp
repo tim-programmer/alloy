@@ -491,6 +491,29 @@ class Backend {
     b.CreateStore(sum, slot);
     return b.CreateLoad(payload, b.CreateStructGEP(sum->getType(), slot, 2));
   }
+  std::map<uint64_t, GlobalVariable *> mocks;
+  Value *registerAccess(Id id) {
+    auto &c = nodes[id].children;
+    auto decl = a.declarations[c.front()];
+    auto address = a.registers.at(decl).address;
+    auto t = type(decl);
+    Value *ptr;
+    if (testing) {
+      auto &mock = mocks[address];
+      if (!mock)
+        mock = new GlobalVariable(module, b.getInt32Ty(), false,
+                                  GlobalValue::InternalLinkage, b.getInt32(0),
+                                  "alloy.mock");
+      ptr = mock;
+    } else {
+      if (a.target == Target::Host)
+        fail(id, "register access needs an embedded target or test mode");
+      ptr = ConstantExpr::getIntToPtr(b.getInt32(address), b.getPtrTy());
+    }
+    if (c.size() == 1)
+      return b.CreateLoad(t, ptr, true);
+    return b.CreateStore(expr(c[1]), ptr, true);
+  }
   Value *expr(Id id) {
     if (auto it = a.propagatedErrors.find(id); it != a.propagatedErrors.end()) {
       auto value = expr(nodes[id].children.front());
@@ -595,6 +618,8 @@ class Backend {
       }
       return b.CreateLoad(type(id), locals.at(decl));
     }
+    if (n.kind == "hardware")
+      return registerAccess(id);
     if (n.kind == "volatile") {
       auto addr = expr(c[0]);
       if (op == "volatile_load")
