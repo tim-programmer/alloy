@@ -204,6 +204,18 @@ implementations, pass C sources or object files after the host output path.
 When cross-compiling, compile matching C objects separately and link them
 with the Alloy object. Imported C calls require `#unsafe`.
 
+## Embedded peripherals and library
+
+See [registers](examples/registers.alloy), [interrupts](examples/interrupts.alloy)
+and [standard library examples](examples/standard.alloy). The
+[FRDM-MCXN947 blink demo](examples/frdm-mcxn947/README.md#systick-red-led-and-uart-demo)
+uses these features in a RAM image with UART output and a SysTick handler.
+
+```sh
+build/alloyc test examples/frdm-mcxn947/model.alloy
+examples/frdm-mcxn947/blink.sh
+```
+
 ## FRDM-MCXN947 diagnostic
 
 [Build the RAM-only image](examples/frdm-mcxn947/README.md) for core 0 with

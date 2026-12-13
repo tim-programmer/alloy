@@ -1,0 +1,35 @@
+#import "blink.alloy";
+
+// Test-only aliases for status injection and observation of write-only ports.
+#register(wo, 0x50044010) CLOCK_MODEL: u32;
+#register(wo, 0x500B4014) TX_MODEL: u32;
+#register(ro, 0x500B401C) TX_LAST: u32;
+#register(ro, 0x5009604C) LED_LAST: u32;
+
+#test board_setup :: () {
+    #unsafe {
+        #assert(!configure_clock());
+        reg_store(CLOCK_MODEL, 0x02000000);
+        #assert(configure_clock());
+        configure_pins();
+        #assert((reg_load(GPIO_DIRECTION) & RED) != 0);
+        #assert(configure_uart());
+        #assert(!uart_write("A"));
+        reg_store(TX_MODEL, 0x800000);
+        #assert(uart_write("Alloy"));
+        #assert(reg_load(TX_LAST) == 121);
+        #assert(start_timer());
+        #assert(reg_load(TICK_LOAD) == 11999);
+    }
+}
+
+#test heartbeat :: () {
+    mut last: u32 = 0;
+    atomic_store(milliseconds, 499);
+    #assert(!poll_led(&mut last));
+    tick();
+    #assert(poll_led(&mut last));
+    #assert(last == 500);
+    #assert(!poll_led(&mut last));
+    #unsafe { #assert(reg_load(LED_LAST) == RED); }
+}

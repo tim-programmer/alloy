@@ -27,6 +27,31 @@ class Embedded(unittest.TestCase):
         subprocess.run([compiler, "test", path], check=True, timeout=15)
         return path.read_text()
 
+    def test_board(self):
+        board = root / "examples/frdm-mcxn947"
+        self.example("frdm-mcxn947/model.alloy")
+        with tempfile.TemporaryDirectory() as tmp:
+            output = subprocess.check_output([board / "blink.sh", compiler, tmp],
+                                             text=True, timeout=20)
+            symbols = {name: int(address, 16) for address, _, name in
+                       (line.split() for line in output.splitlines())}
+            elf = Path(tmp) / "blink.elf"
+            self.assertEqual(subprocess.check_output(["llvm-nm", "-u", elf]), b"")
+            image = (Path(tmp) / "blink.bin").read_bytes()
+            vectors = [int.from_bytes(image[n:n+4], "little") for n in range(0, 172*4, 4)]
+            self.assertEqual(symbols["__vectors"], 0x30000000)
+            self.assertEqual(vectors[0], 0x30008000)
+            self.assertEqual(vectors[1], symbols["Reset_Handler"] | 1)
+            self.assertEqual(vectors[15], symbols["SysTick_Handler"] | 1)
+            self.assertEqual(symbols["alloy.vector.15"], 0x3000003C)
+            for slot in [*range(2, 15), *range(16, 172)]:
+                self.assertEqual(vectors[slot], symbols["Default_Handler"] | 1)
+            self.assertLessEqual(len(image), symbols["__bss_start"] - 0x30000000)
+            self.assertLessEqual(symbols["__bss_start"], symbols["alloy.shared.milliseconds"])
+            self.assertLess(symbols["alloy_status"], symbols["__bss_end"])
+            self.assertLessEqual(symbols["__bss_end"], 0x30007000)
+            self.assertIn(b"Alloy ready", image)
+
     def test_standard_library(self):
         self.example("standard.alloy")
         with tempfile.TemporaryDirectory() as tmp:

@@ -1,0 +1,152 @@
+#import "../../std/time.alloy";
+
+// MCXN947 core 0, secure peripheral aliases.
+#register(wo, 0x50000220) CLOCK_SET0: u32;
+#register(wo, 0x50000224) CLOCK_SET1: u32;
+#register(wo, 0x50000228) CLOCK_SET2: u32;
+#register(wo, 0x50000140) RESET_CLEAR0: u32;
+#register(wo, 0x50000144) RESET_CLEAR1: u32;
+#register(rw, 0x50044014) CLOCK_SELECT: u32;
+#register(ro, 0x50044010) CLOCK_STATUS: u32;
+#register(rw, 0x50000380) AHB_DIV: u32;
+#register(rw, 0x500002C0) FC4_CLOCK: u32;
+#register(rw, 0x50000860) FC4_DIV: u32;
+
+#register(rw, 0x501160A8) PORT0_10: u32;
+#register(rw, 0x501170A0) PORT1_8: u32;
+#register(rw, 0x501170A4) PORT1_9: u32;
+#register(wo, 0x50096044) GPIO_SET: u32;
+#register(wo, 0x5009604C) GPIO_TOGGLE: u32;
+#register(rw, 0x50096054) GPIO_DIRECTION: u32;
+
+#register(rw, 0x500B4FF8) FC4_MODE: u32;
+#register(rw, 0x500B4010) UART_BAUD: u32;
+#register(ro, 0x500B4014) UART_STATUS: u32;
+#register(rw, 0x500B4018) UART_CONTROL: u32;
+#register(wo, 0x500B401C) UART_DATA: u32;
+
+#register(rw, 0xE000E010) TICK_CONTROL: u32;
+#register(rw, 0xE000E014) TICK_LOAD: u32;
+#register(rw, 0xE000E018) TICK_VALUE: u32;
+
+#foreign "C" {
+    enable_interrupts :: ();
+    wait_interrupt :: ();
+}
+
+RED: u32 : 0x400;
+#shared milliseconds: u32 = 0;
+
+tick :: () { atomic_add(milliseconds, 1); }
+#interrupt(15) SysTick_Handler :: () { tick(); }
+
+configure_clock :: () -> bool {
+    #unsafe {
+        reg_store(CLOCK_SET2, 0x04000000);
+        // Switch to the 12 MHz SIRC before selecting divide-by-one.
+        reg_store(CLOCK_SELECT, (reg_load(CLOCK_SELECT) & 0xF0FFFFFF) | 0x02000000);
+        mut attempts := 100000;
+        while ((reg_load(CLOCK_STATUS) & 0x0F000000) != 0x02000000) {
+            if (attempts == 0) { return false; }
+            attempts -= 1;
+        }
+        reg_store(AHB_DIV, 0);
+        attempts = 100000;
+        while ((reg_load(AHB_DIV) & 0x800000FF) != 0) {
+            if (attempts == 0) { return false; }
+            attempts -= 1;
+        }
+    }
+    return true;
+}
+
+configure_pins :: () {
+    #unsafe {
+        // PORT0, PORT1, GPIO0 and LP_FLEXCOMM4.
+        reg_store(CLOCK_SET0, 0x86000);
+        reg_store(RESET_CLEAR0, 0x86000);
+        reg_store(GPIO_SET, RED);
+        reg_store(PORT0_10, 0);
+        reg_store(GPIO_DIRECTION, reg_load(GPIO_DIRECTION) | RED);
+        reg_store(PORT1_8, 0x1200);
+        reg_store(PORT1_9, 0x1200);
+    }
+}
+
+configure_uart :: () -> bool {
+    #unsafe {
+        reg_store(FC4_DIV, 0);
+        reg_store(FC4_CLOCK, 2);
+        reg_store(CLOCK_SET1, 0x8000);
+        reg_store(RESET_CLEAR1, 0x8000);
+        reg_store(FC4_MODE, 1);
+        if ((reg_load(FC4_MODE) & 7) != 1) { return false; }
+        reg_store(UART_CONTROL, 0);
+        // OSR = 13, SBR = 8 gives 115385 baud from 12 MHz.
+        reg_store(UART_BAUD, 0x0C000008);
+        reg_store(UART_CONTROL, 0x80000);
+    }
+    return true;
+}
+
+uart_write :: (data: []u8) -> bool {
+    mut i: usize = 0;
+    while (i < data.len) {
+        mut attempts := 100000;
+        #unsafe {
+            while ((reg_load(UART_STATUS) & 0x800000) == 0) {
+                if (attempts == 0) { return false; }
+                attempts -= 1;
+            }
+            reg_store(UART_DATA, widen(u32, data[i]));
+        }
+        i += 1;
+    }
+    return true;
+}
+
+start_timer :: () -> bool {
+    match (systick_reload(12000000, 1000)) {
+        .None => { return false; },
+        .Some(reload) => {
+            #unsafe {
+                reg_store(TICK_LOAD, reload);
+                reg_store(TICK_VALUE, 0);
+                reg_store(TICK_CONTROL, 7);
+            }
+            return true;
+        },
+    }
+}
+
+poll_led :: (last: &mut u32) -> bool {
+    now := atomic_load(milliseconds);
+    if (ticks_since(now, *last) < 500) { return false; }
+    *last = now;
+    #unsafe reg_store(GPIO_TOGGLE, RED);
+    return true;
+}
+
+firmware :: (status: &mut u32) {
+    #unsafe {
+        volatile_store(&mut *status, 1);
+        if (!configure_clock()) { return; }
+        configure_pins();
+        volatile_store(&mut *status, 2);
+        if (!configure_uart() || !uart_write("Alloy ready\r\n")) { return; }
+        volatile_store(&mut *status, 3);
+        if (!start_timer()) { return; }
+        mut last: u32 = 0;
+        enable_interrupts();
+        while (true) {
+            wait_interrupt();
+            if (poll_led(&mut last)) {
+                volatile_store(&mut *status, last);
+                if (!uart_write("tick\r\n")) {
+                    volatile_store(&mut *status, 4);
+                    return;
+                }
+            }
+        }
+    }
+}

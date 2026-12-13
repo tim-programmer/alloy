@@ -140,6 +140,9 @@ denote literal tokens. The C ABI string token includes both double quotes.
 
 ```ebnf
 module      = { declaration | foreign | "#unsafe" function | "#test" function
+            | "#interrupt" "(" integer ")" function
+            | "#shared" name ":" "u32" "=" integer ";"
+            | "#register" "(" ("ro" | "wo" | "rw") "," integer ")" name ":" type ";"
             | ("#import" | "#c_import") string ";" | "#assert" "(" expr ")" ";"
             | enumeration | generic | insertion } ;
 enumeration = name "::" "enum" [name] "{" member {"," member} [","] "}" ;
@@ -174,6 +177,7 @@ expr        = unary {binary unary} ;
 unary       = ("#run" | "~" | "-" | "!" | "*" | "&" ["mut"] | "#unsafe") unary
             | primary {postfix} ;
 primary     = name | integer | float | string | "true" | "false" | "null"
+            | "widen" "(" type "," expr ")"
             | "." name ["(" expr ")"]
             | name "." "{" [expr {"," expr} [","]] "}"
             | [layout] "[" [expr {"," expr} [","]] "]"

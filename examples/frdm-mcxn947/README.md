@@ -27,3 +27,75 @@ The expected value is `0x414C4C59`. The diagnostic writes 21 first, reads
 it back through a volatile load, sums a slice and compares the result
 with a compile-time constant. A mismatch produces `0xBAD`. The host test
 uses a local word in place of the linker-allocated result location.
+
+## SysTick, red LED and UART demo
+
+Build the separate [blink image](blink.alloy) and run its host model from
+the repository root.
+
+```sh
+examples/frdm-mcxn947/blink.sh
+build/alloyc test examples/frdm-mcxn947/model.alloy
+llvm-size build/frdm-mcxn947/blink.elf
+llvm-nm -u build/frdm-mcxn947/blink.elf
+```
+
+The ELF is linked for the same 32 KiB secure RAM window. The assembly
+entry sets the stack, installs VTOR, clears BSS and calls Alloy. Assembly
+also supplies the interrupt-enable and wait instructions. Alloy switches
+to the 12 MHz internal oscillator, configures GPIO0 pin 10 and FLEXCOMM4
+on P1_8/P1_9, and starts SysTick at 1 kHz. The handler increments a shared
+atomic word. The foreground loop toggles the active-low red LED every
+500 ms and sends a line over LPUART4. No heap, C runtime or SDK binary
+is linked. Embedded foreign functions must never unwind across Alloy calls.
+
+The model checks register values, timeouts and the tick-to-foreground
+handoff. It does not emulate the actual peripherals. For an optional
+cross-check of the secure register addresses, install Arm GCC and use
+the NXP MCXN and CMSIS Core headers.
+
+```sh
+python3 examples/frdm-mcxn947/check_sdk.py /path/to/mcux-devices-mcx/MCXN /path/to/CMSIS/Core/Include
+```
+
+The addresses and masks are based on the MCXN947 core 0 device headers,
+the SDK clock and reset drivers, and the FRDM-MCXN947 board definitions
+and hello_world pin mux. The board demo still needs physical validation.
+
+### Load into RAM with LinkServer
+
+Use a board available for exclusive debugging. These commands reset the
+device, replace SRAM contents and change clocks, pin functions and interrupt
+state. They assume a privileged secure reset on core 0 with the other core
+idle and the pins available. The image disappears on power loss. No flash
+programming is needed.
+
+Connect MCU-Link at J17 and open its serial port at 115200 baud, 8N1,
+without flow control, as described in the
+[NXP board setup](https://mcuxpresso.nxp.com/mcuxsdk/latest/examples/freertos_examples/freertos_hello/readme.html).
+With only the intended probe connected, start the server in one terminal.
+
+```sh
+/opt/linkserver/LinkServer probes
+/opt/linkserver/LinkServer gdbserver --update-mode none --core cm33_core0 --gdb-port 3333 MCXN947:FRDM-MCXN947
+```
+
+In another terminal, run the following from the repository root.
+
+```sh
+arm-none-eabi-gdb -nx -x examples/frdm-mcxn947/blink.gdb
+```
+
+Expect `Alloy ready` once and `tick` twice a second. Interrupt GDB with
+Ctrl-C to inspect `alloy_status`. After the first toggle it holds the latest
+toggle time in milliseconds, wrapping at 32 bits. Resume with `continue`.
+
+| Status if stuck | Stage to inspect |
+|---|---|
+| 1 | Clock selection and divider |
+| 2 | UART selection or initial transmission |
+| 3 | Timer startup, vector table or interrupt delivery |
+| 4 | UART timeout during heartbeat |
+
+A reset starts the board's existing boot image. Reload the ELF to run
+the RAM demo again.

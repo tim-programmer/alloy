@@ -144,6 +144,9 @@ class Backend {
     auto f =
         Function::Create(signature, Function::ExternalLinkage, name, module);
     functions[id] = f;
+    // Embedded ABI boundaries never unwind, including foreign drivers.
+    if (a.target != Target::Host)
+      f->setDoesNotThrow();
     // Prevent loop idiom recognition from introducing a hosted memset.
     if (!foreign && a.target != Target::Host)
       f->addFnAttr("no-builtins");
