@@ -525,6 +525,13 @@ class Checker {
       return error(id, "expected signed number");
     return {v.type, false, false, v.constant};
   }
+  // Literals, including negated or complemented ones, adopt an expected type.
+  bool adaptable(Id id) const {
+    while (nodes[id].kind == "unary" &&
+           (nodes[id].value == "-" || nodes[id].value == "~"))
+      id = nodes[id].children[0];
+    return nodes[id].kind == "literal";
+  }
   Value binary(Id id, Type hint) {
     auto &n = nodes[id];
     Text op = n.value;
@@ -534,8 +541,9 @@ class Checker {
         equality || op == "<" || op == ">" || op == "<=" || op == ">=";
     Id a = n.children[0], b = n.children[1];
     // Check the typed operand first so that 1 + byte and byte + 1 agree.
-    if (nodes[a].kind == "literal" &&
-        (nodes[b].kind != "literal" || nodes[a].value == "null"))
+    if ((adaptable(a) && !adaptable(b)) ||
+        (nodes[a].kind == "literal" &&
+         (nodes[b].kind != "literal" || nodes[a].value == "null")))
       std::swap(a, b);
     auto left = expr(a, compare ? 0 : hint);
     auto right = expr(b, left.type);

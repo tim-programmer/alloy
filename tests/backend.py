@@ -277,6 +277,51 @@ check :: (n: u32) -> bool {
                     self.assertNotIn(b"memset", obj.read_bytes())
                     self.assertNotIn(b"memcpy", obj.read_bytes())
 
+    def test_negative_literal_first(self):
+        self.invoke("""
+A :: -1 == -1;
+#test literals :: () {
+    x: i64 = -1;
+    y: u8 = 15;
+    f: f32 = -1.5;
+    #assert(-1 == x && x == -1 && -2 < x);
+    #assert(-1 + x == -2 && -9223372036854775808 < x);
+    #assert((~15 & y) == 0 && (~240 & y) == 15);
+    #assert(-1.5 == f && 1.5 == -(-1.5f));
+    #assert(A);
+}""")
+        for body, reason in [("x: i8 = 1; -129 == x;", "out of range for i8"),
+                             ("x: u8 = 1; -1 == x;", "signed number")]:
+            with self.subTest(body=body):
+                self.assertIn(reason, self.invoke("f :: () {" + body + "}", "check", status=1).stderr)
+
+    def test_oversized_layouts(self):
+        arm = "--target=thumbv8m.main-none-eabi"
+        huge = "[0x2000000000000001]u64"
+        host = [
+            f"#assert(size_of({huge}) == 8);",
+            "#assert(size_of([4294967296][4294967296]u8) == 0);",
+            f"S :: struct {{ a: {huge}; }} #assert(size_of(S) == 8);",
+            f"#assert(size_of(Option({huge})) == 16);",
+            "P :: struct { x: u64; } #assert(size_of(#soa [0x2000000000000001]P) == 8);",
+        ]
+        small = ["#assert(size_of([4294967295]u16) == 0);",
+                 "S :: struct { a: [4294967295]u8; b: u8; } #assert(size_of(S) == 0);",
+                 "#assert(size_of([4294967295][4294967295][4294967295]u8) == 0);"]
+        for flags, sources in [([], host), ([arm], small)]:
+            for source in sources:
+                with self.subTest(source=source):
+                    result = subprocess.run([compiler, "check", *flags, "-"], input=source,
+                                            capture_output=True, text=True, timeout=10)
+                    self.assertEqual(result.returncode, 1, result)
+                    self.assertIn("layout exceeds target usize", result.stderr)
+        # Locals need the same limit even when nothing asks for their size.
+        self.assertIn("layout exceeds", self.invoke(
+            f"f :: (p: &{huge}) -> u64 {{ return p[0]; }}", "ir", status=1).stderr)
+        self.invoke("#assert(size_of([4294967296]u8) == 4294967296);", "check")
+        subprocess.run([compiler, "check", arm, "-"], check=True, text=True, timeout=10,
+                       input="#assert(size_of([4294967295]u8) == 4294967295);")
+
     def test_large_values(self):
         source = Path(__file__).with_name("by_value.alloy").read_text()
         self.assertIn("13 passed, 0 failed", self.invoke(source).stdout)

@@ -43,6 +43,27 @@ class Backend {
   }
   std::map<Text, StructType *> records;
   Type *type(Id id) { return lowerType(id, a.typeIds[id]); }
+  // LLVM measures types in 64-bit bit counts that wrap silently. Parts are
+  // checked before any type containing them, so only this level can overflow.
+  Type *sized(Id id, Type *t) {
+    constexpr uint64_t measurable = uint64_t(1) << 60;
+    auto &layout = module.getDataLayout();
+    uint64_t total = 0;
+    if (auto array = dyn_cast<ArrayType>(t)) {
+      uint64_t element = layout.getTypeAllocSize(array->getElementType());
+      if (__builtin_mul_overflow(element, array->getNumElements(), &total))
+        total = UINT64_MAX;
+    } else
+      for (auto field : cast<StructType>(t)->elements()) {
+        total += layout.getTypeAllocSize(field);
+        if (total > measurable)
+          break;
+      }
+    if (total > measurable ||
+        (a.pointerBits() == 32 && layout.getTypeAllocSize(t) > UINT32_MAX))
+      fail(id, "layout exceeds target usize");
+    return t;
+  }
   Type *lowerType(Id id, Id index) {
     auto shape = a.shapes[index];
     Text n = shape.name;
@@ -57,11 +78,12 @@ class Backend {
       auto row = cast<StructType>(lowerType(id, shape.element));
       SmallVector<Type *> columns;
       for (auto field : row->elements())
-        columns.push_back(ArrayType::get(field, shape.length));
-      return StructType::get(context, columns);
+        columns.push_back(sized(id, ArrayType::get(field, shape.length)));
+      return sized(id, StructType::get(context, columns));
     }
     if (n == "[]<fixed>")
-      return ArrayType::get(lowerType(id, shape.element), shape.length);
+      return sized(id,
+                   ArrayType::get(lowerType(id, shape.element), shape.length));
     if (a.sums.contains(n)) {
       if (records.contains(n))
         return records.at(n);
@@ -83,7 +105,7 @@ class Backend {
                               ArrayType::get(b.getInt8Ty(), size)},
                              StringRef(n));
       records[n] = record;
-      return record;
+      return sized(id, record);
     }
     if (a.records.contains(n)) {
       if (records.contains(n))
@@ -94,7 +116,7 @@ class Backend {
       for (Id field : nodes[a.records.at(n)].children)
         fields.push_back(type(field));
       record->setBody(fields);
-      return record;
+      return sized(id, record);
     }
     if (n == "void")
       return b.getVoidTy();
@@ -1342,8 +1364,6 @@ public:
       auto t = lowerType(root, i);
       result.layouts[i].size = layout.getTypeAllocSize(t);
       result.layouts[i].alignment = layout.getABITypeAlign(t).value();
-      if (a.pointerBits() == 32 && result.layouts[i].size > UINT32_MAX)
-        fail(root, "layout exceeds target usize");
       if (a.records.contains(name)) {
         auto record = layout.getStructLayout(cast<StructType>(t));
         unsigned index = 0;
@@ -1373,8 +1393,6 @@ public:
         value = layout.getStructLayout(cast<StructType>(ty))
                     ->getElementOffset(field);
       }
-      if (a.pointerBits() == 32 && value > UINT32_MAX)
-        fail(id, "layout exceeds target usize");
       result.computed[id] = value;
     }
   }
