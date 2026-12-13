@@ -249,6 +249,8 @@ class Evaluator {
         return eval(frame, nodes[decl].children.back());
       fail(id, "#run cannot capture runtime values");
     }
+    if (n.kind == "dyn" || a.dynamicCalls.contains(id))
+      fail(id, "dynamic dispatch requires runtime execution");
     if (n.kind == "call") {
       auto &fn = nodes[a.declarations[c[0]]];
       if (restricted.contains(a.declarations[c[0]]))

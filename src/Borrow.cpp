@@ -50,7 +50,8 @@ class BorrowChecker {
   Id function = 0;
 
   bool ref(Id id) const {
-    return a.types[id] == "&" || a.types[id] == "&mut" || a.types[id] == "[]" ||
+    return dynamicRef(a.types[id]) || a.types[id] == "&" ||
+           a.types[id] == "&mut" || a.types[id] == "[]" ||
            a.types[id] == "[]mut";
   }
   void error(Id id, Text msg) {
@@ -197,6 +198,17 @@ class BorrowChecker {
         visit(loans, c.back());
       return {};
     }
+    if (n.kind == "dyn")
+      return visit(loans, c[0]);
+    if (a.dynamicCalls.contains(id)) {
+      Loans live = loans;
+      auto receiver = nodes[c[0]].children[0];
+      if (auto loan = visit(live, receiver))
+        live[receiver] = *loan;
+      for (size_t i = 1; i < c.size(); ++i)
+        visit(live, c[i]);
+      return {};
+    }
     if (n.kind == "metadata") {
       visit(loans, c[1]);
       if (ref(id))
@@ -211,12 +223,13 @@ class BorrowChecker {
       auto decl = a.declarations[id];
       auto t = a.types[id];
       bool moving = a.records.contains(t) || a.sums.contains(t) ||
-                    t == "[]<fixed>" || t == "&mut" || t == "[]mut";
+                    t == "[]<fixed>" || t == "&mut dyn" || t == "&mut" ||
+                    t == "[]mut";
       conflict(loans, id, decl, write || moving);
       if (loans.contains(decl))
         return loans.at(decl);
       if (ref(id)) {
-        return Loan{{decl}, t == "&mut" || t == "[]mut"};
+        return Loan{{decl}, t == "&mut dyn" || t == "&mut" || t == "[]mut"};
       }
       return {};
     }
@@ -286,7 +299,9 @@ class BorrowChecker {
         auto param = nodes[target].children[i - 1];
         if (sources[target].contains(param)) {
           if (!result)
-            result = Loan{{}, a.types[id] == "&mut" || a.types[id] == "[]mut"};
+            result = Loan{{},
+                          a.types[id] == "&mut dyn" || a.types[id] == "&mut" ||
+                              a.types[id] == "[]mut"};
           result->roots.insert(loan->roots.begin(), loan->roots.end());
         }
       }

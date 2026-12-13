@@ -94,3 +94,54 @@ invoke("""
 #generic(T:type,N:usize) length :: (a:&[N]T) -> usize { return N; }
 #test size :: () { a := [1,2]; #assert(length(&a)==2); }
 """, "test")
+
+dispatch_file = sample.with_name("dispatch.alloy")
+dispatch = dispatch_file.read_text()
+assert "PASS runtime_dispatch" in invoke(dispatch, "test")
+ir = invoke(dispatch, "ir")
+assert ir.count("private constant [2 x ptr]") == 2
+assert "call void %" in ir and "call i32 %" in ir
+assert "vtable" not in invoke(dispatch.split("demo ::")[0], "ir")
+invoke(dispatch + """
+view :: (a:&Ticks) -> &dyn Counter from(a) { return dyn(Counter,a); }
+#test view_counter :: () {
+    mut v:=Ticks.{3};
+    obj:=view(&v);
+    #assert(obj.read()==3);
+    v.value=5;
+}
+""", "test")
+for body, error in [
+    ("c:=dyn(Counter,&a); c.add(2);", "mutable trait object"),
+    ("c:=dyn(Counter,&a); a.value=0; c.read();", "active borrow"),
+    ("c:=dyn(Counter,&mut a); d:=c; c.read();", "moved value"),
+    ("dyn(Counter,&mut a).add(a.value);", "active borrow"),
+    ("dyn(Counter,&a).bad();", "unknown trait object method"),
+    ("dyn(Counter,&a).read(1);", "number of method arguments"),
+    ("dyn(Counter,a);", "borrowed value"),
+    ("dyn(Counter,&a.value);", "does not implement"),
+    ("defer dyn(Counter,&mut a).add(1);", "direct call"),
+]:
+    invoke(dispatch + "bad :: () { mut a:=Ticks.{1};" + body + "}", error=error)
+invoke(dispatch + "bad :: () -> &dyn Counter { a:=Ticks.{1}; return dyn(Counter,&a); }",
+       error="reference")
+invoke(dispatch + '#foreign "C" { bad :: (c:&dyn Counter); }', error="C ABI")
+for method in ["f :: (x:Self);", "f :: (x:&Self,y:Self);", "f :: (x:&Self)->&Self;",
+               "f :: ();", "type Item; f :: (x:&Self);"]:
+    invoke("#trait Bad {" + method + "} bad :: (x:&dyn Bad) {}", error="object-safe")
+invoke("""
+#trait Step {
+    step :: (x:&Self, delta:i8) -> i8 {return delta;}
+}
+#impl Step for u32 {}
+#test default_dispatch :: () {
+    v:u32=3;
+    #assert(dyn(Step,&v).step(-2)==-2);
+}
+""", "test")
+with tempfile.TemporaryDirectory() as tmp:
+    obj = Path(tmp) / "dispatch.o"
+    for target in ("thumbv8m.main-none-eabi", "thumbv7em-none-eabi", "riscv32-unknown-elf"):
+        subprocess.run([compiler, "object", "-g", "-Oz", "--target=" + target,
+                        dispatch_file, obj], check=True, timeout=15)
+        assert not subprocess.check_output(["llvm-nm", "-u", obj])

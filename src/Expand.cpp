@@ -128,6 +128,32 @@ class Expander {
       }
     }
   }
+  // Preserve signatures only for traits requested as objects. Slots and
+  // concrete checks both use the sorted method map for a stable ABI.
+  Id interface(Id id) {
+    auto &n = nodes[id];
+    Node iface{"interface", n.value, n.span, {}};
+    if (!associated[n.value].empty())
+      return push(std::move(iface));
+    for (auto &[name, method] : traits.at(n.value)) {
+      auto slot = nodes[method];
+      slot.kind = "slot";
+      if (!slot.children.empty() && nodes[slot.children.back()].kind == "block")
+        slot.children.pop_back();
+      // Keep the original type syntax so Self outside the receiver can
+      // never be mistaken for a scalar in an integer implementation.
+      for (auto &c : slot.children)
+        c = copySignature(c);
+      iface.children.push_back(push(std::move(slot)));
+    }
+    return push(std::move(iface));
+  }
+  Id copySignature(Id id) {
+    Node n = nodes[id];
+    for (auto &c : n.children)
+      c = copySignature(c);
+    return push(std::move(n));
+  }
   // Keep concrete signatures for semantic and lifetime checks, even when
   // no generic has yet requested this implementation.
   Id implementation(Id id, std::vector<Id> &expanded) {
@@ -358,9 +384,15 @@ public:
           fail(i, "local shadows generic parameter or template name");
       }
     }
+    std::set<Text> requested;
+    for (auto &node : nodes)
+      if (node.kind == "dyn" || dynamicRef(node.kind))
+        requested.insert(node.value);
     std::vector<Id> expanded;
     for (auto id : items) {
       auto &n = nodes[id];
+      if (n.kind == "trait" && requested.contains(n.value))
+        expanded.push_back(interface(id));
       if (n.kind == "generic" || n.kind == "trait")
         continue;
       if (n.kind == "impl") {
@@ -404,7 +436,8 @@ class Inference {
       bind(a, args, p.children.back(), s.element);
     } else if (p.kind == "type") {
       if (p.children.empty()) {
-        if (actual && !s.element && !a.applied.contains(s.name))
+        if (actual && !dynamicRef(s.name) && !s.element &&
+            !a.applied.contains(s.name))
           args.types.emplace(p.value, s.name);
       } else if (p.value == s.name && s.element)
         bind(a, args, p.children.front(), s.element);

@@ -111,8 +111,8 @@ class Checker {
   unsigned depth = 0;
 
   Type intern(Text name, Type element = 0, uint64_t length = 0,
-              bool soa = false) {
-    Shape shape{name, element, length, soa};
+              bool soa = false, Text trait = {}) {
+    Shape shape{name, element, length, soa, trait};
     auto [it, added] = ids.emplace(shape, shapes.size());
     if (added)
       shapes.push_back(shape);
@@ -133,7 +133,10 @@ class Checker {
       }
       t = s.element;
     }
-    return out + std::string(shapes[t].name);
+    out += shapes[t].name;
+    if (dynamicRef(shapes[t].name))
+      out += " " + std::string(shapes[t].trait);
+    return out;
   }
   Value error(Id id, const std::string &msg) {
     auto &n = nodes[id];
@@ -166,9 +169,46 @@ class Checker {
     }
     return {};
   }
+  std::map<Text, Id> interfaces;
+  bool objectSafe(Id id) {
+    if (!interfaces.contains(nodes[id].value))
+      return false;
+    auto &slots = nodes[interfaces.at(nodes[id].value)].children;
+    if (slots.empty())
+      return false;
+    for (auto slot : slots) {
+      auto &parts = nodes[slot].children;
+      if (parts.empty())
+        return false;
+      for (size_t i = 0; i < parts.size(); ++i) {
+        auto &p = nodes[parts[i]];
+        if (p.kind != "param" && p.kind != "mut-param" && p.kind != "result")
+          return false;
+        auto &t = nodes[p.children.front()];
+        if (t.kind != "type")
+          return false;
+        if (i == 0) {
+          if (p.kind == "result" || !reference(t.value))
+            return false;
+          auto &receiver = nodes[t.children.front()];
+          if (receiver.kind != "type" || receiver.value != "Self")
+            return false;
+        } else if (!builtin(t.value) || !t.children.empty())
+          return false;
+      }
+    }
+    return true;
+  }
+  Type objectType(Id id, Text kind) {
+    if (!objectSafe(id))
+      return error(id, "unknown or non-object-safe trait").type;
+    return intern(kind, 0, 0, false, nodes[id].value);
+  }
   Type type(Id id, bool allowVoid = false) {
     auto &n = nodes[id];
     Text name = n.value;
+    if (dynamicRef(n.kind))
+      return objectType(id, n.kind);
     if (n.kind == "sum-type") {
       bool option = name == "Option";
       Type success = type(n.children[0]);
@@ -250,8 +290,8 @@ class Checker {
         auto shape = shapes[field];
         while (shape.name == "[]<fixed>")
           shape = shapes[shape.element];
-        if (reference(shape.name) || shape.name == "[]" ||
-            shape.name == "[]mut")
+        if (dynamicRef(shape.name) || reference(shape.name) ||
+            shape.name == "[]" || shape.name == "[]mut")
           borrowed.insert(name);
         if (layouts.contains(shape.name)) {
           ++count;
@@ -298,6 +338,11 @@ class Checker {
       values[child] = {t, true, p.kind == "mut-param"};
       sig.params.push_back(t);
     }
+    if (n.kind == "prototype") {
+      auto dyn = [&](Type t) { return dynamicRef(shapes[t].name); };
+      if (dyn(sig.result) || std::ranges::any_of(sig.params, dyn))
+        error(id, "trait objects cannot cross the C ABI");
+    }
     values[id].type = sig.result;
     analysis.types[id] = shapes[sig.result].name;
     return sig;
@@ -337,7 +382,7 @@ class Checker {
   }
   void implementation(Id id) {
     auto &parts = nodes[id].children;
-    type(parts.front());
+    auto concrete = type(parts.front());
     for (size_t i = 1; i < parts.size(); ++i) {
       auto check = parts[i];
       if (nodes[check].kind == "associated-def") {
@@ -360,6 +405,9 @@ class Checker {
         error(check, "trait method signature mismatch for '" +
                          std::string(nodes[check].value) + "'");
       analysis.declarations[check] = *target;
+      if (interfaces.contains(nodes[id].value))
+        analysis.vtables[{nodes[id].value, shapes[concrete].name}].push_back(
+            *target);
     }
   }
 
@@ -488,9 +536,42 @@ class Checker {
     match(c[1], t, expr(c[1], t).type);
     return {intern("void")};
   }
+  Value dynamicCall(Id id) {
+    auto &args = nodes[id].children;
+    auto &member = nodes[args[0]];
+    auto obj = shapes[expr(member.children[0]).type];
+    if (!dynamicRef(obj.name))
+      return error(id, "expected a named function or trait object");
+    unsigned index = 0;
+    for (auto slot : nodes[interfaces.at(obj.trait)].children) {
+      auto &method = nodes[slot];
+      if (method.value != member.value) {
+        ++index;
+        continue;
+      }
+      auto &params = method.children;
+      if (nodes[nodes[params[0]].children[0]].value == "&mut" &&
+          obj.name == "&dyn")
+        return error(id, "method requires a mutable trait object");
+      analysis.dynamicCalls[id] = index;
+      analysis.declarations[args[0]] = slot;
+      bool result = nodes[params.back()].kind == "result";
+      if (args.size() != params.size() - result)
+        return error(id, "wrong number of method arguments");
+      for (size_t i = 1; i < args.size(); ++i) {
+        auto param = type(nodes[params[i]].children[0]);
+        match(args[i], param, expr(args[i], param).type);
+      }
+      return {result ? type(nodes[params.back()].children[0], true)
+                     : intern("void")};
+    }
+    return error(id, "unknown trait object method");
+  }
   Value call(Id id) {
     auto &args = nodes[id].children;
     auto &callee = nodes[args[0]];
+    if (callee.kind == "member")
+      return dynamicCall(id);
     if (callee.kind != "name" && callee.kind != "trait-target")
       return error(args[0], "expected a named function");
     // Trait mappings are module declarations. A same-named local in the
@@ -920,6 +1001,19 @@ class Checker {
       bool soa = n.value.empty() ? shapes[hint].soa : n.value == "#soa";
       return {intern("[]<fixed>", element, n.children.size(), soa)};
     }
+    if (n.kind == "dyn") {
+      auto input = shapes[expr(n.children[0]).type];
+      if (!reference(input.name))
+        return error(id, "dyn requires a borrowed value");
+      auto t = objectType(id, input.name == "&" ? "&dyn" : "&mut dyn");
+      if (!t)
+        return {};
+      Analysis::Table key{n.value, shapes[input.element].name};
+      if (!analysis.vtables.contains(key))
+        return error(id, "type does not implement requested trait");
+      analysis.objects[id] = key;
+      return {t};
+    }
     if (n.kind == "trait-target")
       return error(id, "trait method must be called");
     if (n.kind == "call")
@@ -1083,7 +1177,8 @@ class Checker {
     }
     if (n.kind == "defer") {
       auto v = expr(c[0]);
-      if (nodes[c[0]].kind != "call" || shapes[v.type].name != "void")
+      if (analysis.dynamicCalls.contains(c[0]) || nodes[c[0]].kind != "call" ||
+          shapes[v.type].name != "void")
         error(id, "defer requires a direct call returning void");
       return false;
     }
@@ -1149,6 +1244,9 @@ public:
         analysis(analysis) {}
   void run(Id root, bool inspect = false) {
     auto &items = nodes[root].children;
+    for (auto id : items)
+      if (nodes[id].kind == "interface")
+        interfaces[nodes[id].value] = id;
     for (Id id : items) {
       auto &n = nodes[id];
       if (n.kind == "union") {

@@ -64,11 +64,15 @@ struct Tree {
 Tree parse(const std::vector<Token> &tokens, Diagnostics &diag);
 // Indexed by syntax node. Functions carry their result type, names their
 // resolved declaration, and scalar expressions their canonical type.
+inline bool dynamicRef(Text name) {
+  return name == "&dyn" || name == "&mut dyn";
+}
 struct Shape {
   Text name;
   Id element = 0;
   uint64_t length = 0;
   bool soa = false;
+  Text trait = {};
   auto operator<=>(const Shape &) const = default;
 };
 enum class Target { Host, CortexM33, CortexM4, RV32IM };
@@ -102,6 +106,11 @@ struct Analysis {
   std::map<Text, std::map<Text, Variant>> sums;
   // Constructor expressions and match arms use the same resolved tag.
   std::map<Id, Variant> cases;
+  // A conversion selects a table. A method call selects a slot in it.
+  using Table = std::pair<Text, Text>;
+  std::map<Table, std::vector<Id>> vtables;
+  std::map<Id, Table> objects;
+  std::map<Id, unsigned> dynamicCalls;
   Target target = Target::Host;
   unsigned pointerBits() const {
     return target == Target::Host ? sizeof(void *) * 8 : 32;

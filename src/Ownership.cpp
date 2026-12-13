@@ -22,7 +22,7 @@ class Ownership {
   bool affine(Id id) const {
     Text t = a.types[id];
     return a.records.contains(t) || a.sums.contains(t) || t == "[]<fixed>" ||
-           t == "&mut" || t == "[]mut";
+           t == "&mut dyn" || t == "&mut" || t == "[]mut";
   }
   enum Use { Read, Consume, Replace };
   void use(State &s, Id id, Use mode = Consume) {
@@ -33,6 +33,8 @@ class Ownership {
         use(s, c.back());
       return;
     }
+    if (a.dynamicCalls.contains(id))
+      use(s, nodes[c[0]].children.front(), Read);
     if (n.kind == "query")
       return;
     if (n.kind == "name") {

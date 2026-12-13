@@ -70,6 +70,8 @@ class Backend {
     Text n = shape.name;
     if (a.enumWidths.contains(n))
       return b.getIntNTy(a.enumWidths.at(n));
+    if (dynamicRef(n))
+      return StructType::get(context, {b.getPtrTy(), b.getPtrTy()});
     if (n == "&" || n == "&mut" || n == "*" || n == "*mut")
       return b.getPtrTy();
     if (n == "[]" || n == "[]mut")
@@ -139,6 +141,9 @@ class Backend {
       return b.getInt64Ty();
     fail(id, "unsupported LLVM type");
   }
+  static Attribute::AttrKind extension(Text t) {
+    return (t == "i8" || t == "i16") ? Attribute::SExt : Attribute::ZExt;
+  }
   Function *declare(Id id) {
     if (functions.contains(id))
       return functions.at(id);
@@ -197,9 +202,7 @@ class Backend {
     if (!foreign && a.target != Target::Host)
       f->addFnAttr("no-builtins");
     // All currently supported ABIs extend smaller-than-int arguments.
-    auto extension = [](Text t) {
-      return (t == "i8" || t == "i16") ? Attribute::SExt : Attribute::ZExt;
-    };
+
     if (ret->isIntegerTy() && ret->getIntegerBitWidth() < 32)
       f->addRetAttr(extension(a.types[id]));
     unsigned hidden = indirect ? 1 : 0;
@@ -979,7 +982,51 @@ class Backend {
                            {b.getInt32(0), index, b.getInt32(column)});
     return b.CreateLoad(type(id), ptr);
   }
+  std::map<Analysis::Table, GlobalVariable *> tables;
+  Value *object(Id id) {
+    auto key = a.objects.at(id);
+    auto &table = tables[key];
+    if (!table) {
+      SmallVector<Constant *> entries;
+      for (auto fn : a.vtables.at(key))
+        entries.push_back(declare(fn));
+      auto ty = ArrayType::get(b.getPtrTy(), entries.size());
+      table = new GlobalVariable(module, ty, true, GlobalValue::PrivateLinkage,
+                                 ConstantArray::get(ty, entries),
+                                 "alloy.vtable." + std::string(key.first) +
+                                     "." + std::string(key.second));
+    }
+    auto data = expr(nodes[id].children[0]);
+    auto obj = b.CreateInsertValue(PoisonValue::get(type(id)), data, 0);
+    return b.CreateInsertValue(obj, table, 1);
+  }
+  Value *dynamicCall(Id id) {
+    auto &args = nodes[id].children;
+    auto receiver = expr(nodes[args[0]].children[0]);
+    auto table = b.CreateExtractValue(receiver, 1);
+    auto slot =
+        b.CreateGEP(b.getPtrTy(), table, b.getInt32(a.dynamicCalls.at(id)));
+    auto fn = b.CreateLoad(b.getPtrTy(), slot);
+    SmallVector<Value *> values{b.CreateExtractValue(receiver, 0)};
+    SmallVector<Type *> params{b.getPtrTy()};
+    for (size_t i = 1; i < args.size(); ++i) {
+      values.push_back(expr(args[i]));
+      params.push_back(type(args[i]));
+    }
+    auto ret = type(id);
+    auto call = b.CreateCall(FunctionType::get(ret, params, false), fn, values);
+    if (ret->isIntegerTy() && ret->getIntegerBitWidth() < 32)
+      call->addRetAttr(extension(a.types[id]));
+    for (unsigned i = 1; i < params.size(); ++i)
+      if (params[i]->isIntegerTy() && params[i]->getIntegerBitWidth() < 32)
+        call->addParamAttr(i, extension(a.types[args[i]]));
+    return call;
+  }
   Value *expr(Id id) {
+    if (a.objects.contains(id))
+      return object(id);
+    if (a.dynamicCalls.contains(id))
+      return dynamicCall(id);
     if (nodes[id].kind == "metadata")
       return readMetadata(id);
     if (auto it = a.propagatedErrors.find(id); it != a.propagatedErrors.end()) {
@@ -1214,7 +1261,14 @@ class Backend {
       SmallVector<Metadata *> members;
       auto decl = a.records.contains(name) ? a.records.at(name) : id;
       auto p = position(decl);
-      if (name == "[]" || name == "[]mut") {
+      if (dynamicRef(name)) {
+        auto bits = a.pointerBits();
+        auto ptr = di->createPointerType(nullptr, bits);
+        for (auto field : {"data", "vtable"})
+          members.push_back(di->createMemberType(
+              p.file, field, p.file, p.line, bits, align, bits * members.size(),
+              DINode::FlagZero, ptr));
+      } else if (name == "[]" || name == "[]mut") {
         auto bits = a.pointerBits();
         auto data = di->createPointerType(debugType(id, shape.element), bits);
         auto length =

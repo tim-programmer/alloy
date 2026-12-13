@@ -1,0 +1,31 @@
+#trait Counter {
+    read :: (self: &Self) -> u32;
+    add :: (self: &mut Self, delta: u32);
+}
+
+Ticks :: struct { value: u32; }
+ticks_read :: (t: &Ticks) -> u32 { return t.value; }
+ticks_add :: (t: &mut Ticks, n: u32) { t.value = t.value + n; }
+#impl Counter for Ticks { read = ticks_read; add = ticks_add; }
+
+Pairs :: struct { value: u32; }
+pairs_read :: (p: &Pairs) -> u32 { return p.value; }
+pairs_add :: (p: &mut Pairs, n: u32) { p.value = p.value + n * 2; }
+#impl Counter for Pairs { add = pairs_add; read = pairs_read; }
+
+advance :: (c: &mut dyn Counter) -> u32 {
+    c.add(2);
+    return c.read();
+}
+
+read_counter :: (c: &dyn Counter) -> u32 { return c.read(); }
+
+demo :: () -> u32 {
+    mut a := Ticks.{0};
+    mut b := Pairs.{0};
+    x := advance(dyn(Counter, &mut a));
+    y := advance(dyn(Counter, &mut b));
+    return x + y + read_counter(dyn(Counter, &a));
+}
+
+#test runtime_dispatch :: () { #assert(demo() == 8); }

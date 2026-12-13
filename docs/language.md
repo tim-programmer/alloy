@@ -151,8 +151,8 @@ enumeration = name "::" "enum" [name] "{" member {"," member} [","] "}" ;
 member      = name ["=" integer] ;
 generic     = "#generic" "(" formal {"," formal} ")" (structure | function) ;
 formal      = name ":" ("type" | "usize" | name {"+" name}) ;
-trait       = "#trait" name "{" {signature ";"} "}" ;
-implementation = "#impl" name "for" name "{" {name "=" name ";"} "}" ;
+trait       = "#trait" name "{" {signature (";" | block) | "type" name ";"} "}" ;
+implementation = "#impl" name "for" name "{" {name "=" name ";" | "type" name "=" type ";"} "}" ;
 insertion   = "#insert" name "(" argument {"," argument} ")" "as" name ";" ;
 argument    = type | integer ;
 declaration = binding | constant | function | structure | union ;
@@ -167,7 +167,7 @@ union       = name "::" "union" "{" variant {"," variant} [","] "}" ;
 variant     = name ["(" type ")"] ;
 arm         = ("." name ["(" pattern ")"] | pattern | ["-"] integer | "true" | "false") "=>" (block | expr) ;
 pattern     = name | name ".{" [pattern {"," pattern}] "}" | "[" [pattern {"," pattern}] "]" ;
-type        = name | ("&" | "*") ["mut"] type
+type        = name ["." name] | ("&" | "*") ["mut"] type | "&" ["mut"] "dyn" name
             | "Option" "(" type ")" | "Result" "(" type "," type ")"
             | "[" "]" ["mut"] type | [layout] "[" expr "]" type ;
 layout      = "#aos" | "#soa" ;
@@ -182,7 +182,7 @@ expr        = unary {binary unary} ;
 unary       = ("#run" | "~" | "-" | "!" | "*" | "&" ["mut"] | "#unsafe") unary
             | primary {postfix} ;
 primary     = name | integer | float | string | "true" | "false" | "null"
-            | "widen" "(" type "," expr ")"
+            | "widen" "(" type "," expr ")" | "dyn" "(" name "," expr ")"
             | "." name ["(" expr ")"]
             | name "." "{" [expr {"," expr} [","]] "}"
             | [layout] "[" [expr {"," expr} [","]] "]"
@@ -475,6 +475,40 @@ of `#generic(T:type, N:usize) length :: (a:&[N]T) -> usize { return N; }`.
 Use `#insert` for generic structs, compound type arguments bound directly
 to a parameter, or parameters that appear only in the result. Inference
 is limited to 32 expansion rounds and 1024 specializations per module.
+
+## Borrowed trait objects
+
+Use dynamic dispatch when a function needs to work with different devices
+at runtime. The [counter example](../examples/dispatch.alloy) passes two
+implementations of `Counter` to the same function.
+
+```alloy
+advance :: (c: &mut dyn Counter) -> u32 {
+    c.add(2);
+    return c.read();
+}
+
+mut ticks := Ticks.{0};
+value := advance(dyn(Counter, &mut ticks));
+```
+
+`dyn(Counter, &ticks)` creates a shared `&dyn Counter`. A shared object
+can call methods taking `&Self`. An exclusive `&mut dyn Counter` can also
+call methods taking `&mut Self`. Calling a method borrows the receiver.
+Passing the exclusive object by value moves it. The original borrow
+must remain valid for the object's lifetime, including across returns.
+
+An object occupies two pointers, one to the borrowed value and one to a
+read-only table of functions shared by each trait and concrete type pair.
+The compiler emits a table when it lowers a conversion. No heap or runtime
+initialization is required. Static calls through generic bounds stay direct.
+
+Object-safe traits must have at least one method and no associated types.
+Every method takes a borrowed `Self` first. Other parameters and results
+are limited to primitive numbers and booleans. A method can also return
+`void`. Default implementations are allowed. Dynamic calls are runtime
+operations and cannot be deferred directly. Trait objects cannot be passed
+directly across the C ABI.
 
 ## Enumerations and bit operations
 

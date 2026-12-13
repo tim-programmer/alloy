@@ -93,6 +93,11 @@ class Parser {
       Text op = tokens[start].text;
       if (eat("mut"))
         op = op == "&" ? "&mut" : "*mut";
+      if (op.starts_with("&") && at() == "dyn" &&
+          current().kind == Kind::Name && tokens[pos + 1].kind == Kind::Name) {
+        ++pos;
+        return node(start, op == "&" ? "&dyn" : "&mut dyn", name());
+      }
       return node(start, "type", op, {type()});
     }
     Text layout = arrayLayout();
@@ -129,9 +134,16 @@ class Parser {
     Text layout = arrayLayout();
     auto t = current();
     Id left;
-    if (!generating && layout.empty() && at(1) == "(" &&
-        (at() == "field_name" || at() == "field_type" ||
-         at() == "field_offset")) {
+    if (!generating && layout.empty() && at() == "dyn" && at(1) == "(") {
+      pos += 2;
+      auto trait = name();
+      expect(",");
+      auto input = expression();
+      expect(")");
+      left = node(start, "dyn", trait, {input});
+    } else if (!generating && layout.empty() && at(1) == "(" &&
+               (at() == "field_name" || at() == "field_type" ||
+                at() == "field_offset")) {
       pos += 2;
       auto ty = type();
       expect(",");

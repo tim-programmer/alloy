@@ -268,6 +268,12 @@ Constrain generics with [traits](docs/language.md#traits-and-static-dispatch).
 Run `build/alloyc test examples/traits.alloy` for a counter that implements
 two traits. Inspect the direct calls with `build/alloyc ir examples/traits.alloy`.
 
+Try [nested patterns](examples/patterns.alloy) and [generic inference with
+associated types and default methods](examples/associated.alloy). For
+[borrowed trait objects](docs/language.md#borrowed-trait-objects), run
+`build/alloyc test examples/dispatch.alloy` or inspect the vtables with
+`build/alloyc ir examples/dispatch.alloy`.
+
 Use the built-in [Drop trait](docs/language.md#automatic-resource-destruction)
 to release owned resources on normal scope exit, return and `?` propagation.
 Try `build/alloyc test examples/drop.alloy` for a move-only device lease.
