@@ -1265,6 +1265,10 @@ class Backend {
   }
   void lower(Id id) {
     fn = functions.at(id);
+    if (a.optimization == "-Os" || a.optimization == "-Oz")
+      fn->addFnAttr(Attribute::OptimizeForSize);
+    if (a.optimization == "-Oz")
+      fn->addFnAttr(Attribute::MinSize);
     entry = a.target == Target::Host && fn->getName() == "main";
     locals.clear();
     unsigned hidden = fn->hasStructRetAttr() ? 1 : 0;
@@ -1316,9 +1320,12 @@ class Backend {
       SmallVector<StringRef> args{*tool, "-Wno-override-module"};
       if (a.debug)
         args.push_back("-g");
+      if (!a.optimization.empty())
+        args.push_back(StringRef(a.optimization));
+      else if (a.target != Target::Host)
+        args.push_back(a.debug ? "-O0" : "-O2");
       if (a.target != Target::Host) {
-        args.append({"-ffreestanding", "-c", a.debug ? "-O0" : "-O2",
-                     "-ffunction-sections"});
+        args.append({"-ffreestanding", "-c", "-ffunction-sections"});
         if (a.target == Target::CortexM33)
           args.append({"--target=thumbv8m.main-none-eabi", "-mcpu=cortex-m33",
                        "-mfloat-abi=soft"});
@@ -1458,8 +1465,9 @@ public:
                              DEBUG_METADATA_VERSION);
         module.addModuleFlag(Module::Warning, "Dwarf Version", 4);
         di = std::make_unique<DIBuilder>(module);
-        di->createCompileUnit(dwarf::DW_LANG_C11, sourceFile(1), "Alloy", false,
-                              "", 0);
+        di->createCompileUnit(
+            dwarf::DW_LANG_C11, sourceFile(1), "Alloy",
+            !a.optimization.empty() && a.optimization != "-O0", "", 0);
       }
       for (size_t i = 0; i < pending.size(); ++i)
         lower(pending[i]);

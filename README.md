@@ -274,7 +274,7 @@ GDB should stop in `square` with `x = 6`. Alloy uses C-compatible DWARF
 and GDB's C expression syntax. Inspect parameters and locals including
 scalars, pointers, ordinary structs, fixed arrays and slices (data and len).
 Tagged sums and SoA storage are opaque. Generated code may point to
-synthetic source files. Embedded debug builds use `-O0` in place of the
+synthetic source files. Embedded debug builds default to `-O0` in place of the
 default `-O2`, so check image size and timing before using them on a device.
 See the [FRDM-MCXN947 instructions](examples/frdm-mcxn947/README.md#debug-alloy-source)
 for a RAM-only hardware check.

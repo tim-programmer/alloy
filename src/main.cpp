@@ -1,4 +1,5 @@
 #include "Frontend.h"
+#include <charconv>
 #include <filesystem>
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/MemoryBuffer.h>
@@ -13,6 +14,43 @@ int main(int argc, char **argv) {
   auto &debug = options.debug;
   while (first < argc) {
     Text option = argv[first];
+    if (option.starts_with("-O")) {
+      if (!options.optimization.empty() || option.size() != 3 ||
+          Text("0123sz").find(option.back()) == Text::npos) {
+        llvm::errs() << "expected one of -O0 -O1 -O2 -O3 -Os -Oz\n";
+        return 2;
+      }
+      options.optimization = option;
+      ++first;
+      continue;
+    }
+    if (mode == "project" && option == "--size") {
+      options.size = true;
+      ++first;
+      continue;
+    }
+    if ((mode == "project" || mode == "size") && option.starts_with("--max-")) {
+      auto eq = option.find('=');
+      auto key = option.substr(0, eq);
+      auto &budget = options.budget;
+      auto limit = key == "--max-image"   ? &budget.image
+                   : key == "--max-ram"   ? &budget.ram
+                   : key == "--max-flash" ? &budget.flash
+                                          : nullptr;
+      uint64_t bytes;
+      auto result =
+          std::from_chars(option.data() + (eq == Text::npos ? 0 : eq + 1),
+                          option.data() + option.size(), bytes);
+      if (!limit || *limit || result.ec != std::errc{} ||
+          result.ptr != option.data() + option.size()) {
+        llvm::errs()
+            << "expected a single decimal byte limit per memory budget\n";
+        return 2;
+      }
+      *limit = bytes;
+      ++first;
+      continue;
+    }
     if (option == "-g") {
       debug = true;
       ++first;
@@ -72,6 +110,9 @@ int main(int argc, char **argv) {
     llvm::errs() << "--flash requires --board and --probe requires --flash\n";
     return 2;
   }
+  if (mode == "size" && first + 1 == argc && !debug &&
+      options.optimization.empty() && target == Target::Host)
+    return reportSize(argv[first], argv[first], options.budget) ? 0 : 1;
   bool writes = mode == "build" || mode == "object";
   bool cross = target != Target::Host;
   bool valid = false;
@@ -85,18 +126,23 @@ int main(int argc, char **argv) {
             (!debug && (mode == "expand" || mode == "check" ||
                         (!cross && (mode == "test" || mode == "tokens" ||
                                     mode == "parse" || mode == "ast"))));
-  if (!valid) {
+  if (!valid ||
+      (!options.optimization.empty() && !writes && mode != "project")) {
     llvm::errs()
-        << "usage: alloyc project [-g] [--target=TRIPLE | --board=frdm-mcxn947 "
+        << "usage: alloyc project [-g] [-OLEVEL] [--size] [budgets] "
+           "[--target=TRIPLE | --board=frdm-mcxn947 "
            "[--flash [--probe=SERIAL]]] [build.alloy]\n"
+           "       alloyc size [budgets] <firmware.elf>\n"
            "       alloyc {test|parse|ast|tokens} <file.alloy|->\n"
            "       alloyc ir [-g] [--target=TRIPLE] <file.alloy|->\n"
            "       alloyc {check|expand} [--target=TRIPLE] <file.alloy|->\n"
-           "       alloyc object [-g] --target=TRIPLE <file.alloy|-> "
+           "       alloyc object [-g] [-OLEVEL] --target=TRIPLE <file.alloy|-> "
            "<output.o>\n"
-           "       alloyc build [-g] <file.alloy|-> <output> "
+           "       alloyc build [-g] [-OLEVEL] <file.alloy|-> <output> "
            "[driver.c|driver.o "
            "...]\n"
+           "levels: 0, 1, 2, 3, s, z\n"
+           "budgets: --max-image=N --max-flash=N --max-ram=N (bytes)\n"
            "targets: thumbv7em-none-eabi, thumbv8m.main-none-eabi, "
            "riscv32-unknown-elf\n";
     return mode == "--help" && argc == 2 ? 0 : 2;
@@ -146,6 +192,7 @@ int main(int argc, char **argv) {
       }
       auto analysis = check(tree, diag, target);
       analysis.debug = debug;
+      analysis.optimization = options.optimization;
       if (diag.errors)
         return 1;
       for (int i = first + 2; i < argc; ++i) {

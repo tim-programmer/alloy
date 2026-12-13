@@ -54,3 +54,30 @@ succeed. The driver uses `/opt/linkserver/LinkServer` by default. Set
 `ALLOY_LINKSERVER` to override the executable path. See the
 [board guide](../examples/frdm-mcxn947/README.md#internal-flash-boot)
 before replacing firmware.
+
+## Optimization and firmware budgets
+
+```sh
+build/alloyc project --board=frdm-mcxn947 -Oz --size --max-flash=131072 --max-ram=28672
+build/alloyc size build/alloy/frdm-mcxn947/blink-flash.elf
+```
+
+Use one of `-O0`, `-O1`, `-O2`, `-O3`, `-Os`, `-Oz` with `build`, `object` or
+`project`. Host builds default to O0 and embedded builds to O2. With `-g`
+the default is O0. An explicit level wins. Size optimization also marks
+the LLVM functions for size. Measure each firmware to choose a level.
+
+`--size` prints one row per linked firmware. Decimal byte limits
+`--max-image`, `--max-flash` and `--max-ram` imply reporting and apply to
+each image separately. Exceeding any limit aborts before publication or
+programming. The standalone `size` command accepts the same limits.
+
+Reports use loadable segments of little-endian ELF32 executables. Image
+counts the physical span of file-backed segments, including padding.
+For the Arm memory map, addresses from 0x20000000 through 0x3fffffff
+count as SRAM. Other load addresses count as flash. For RISC-V the
+estimate uses writable segments for RAM and read-only or relocated load
+data for flash. Each region counts the span from first to last byte.
+These estimates assume one contiguous bank per region. RAM includes
+zero-initialized storage and RAM-resident code. Reserve space separately
+for stack and heap outside the segments. Debug sections have no cost here.

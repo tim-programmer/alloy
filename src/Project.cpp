@@ -1,4 +1,5 @@
 #include "Frontend.h"
+#include <algorithm>
 #include <cstdlib>
 #include <filesystem>
 #include <llvm/Support/Endian.h>
@@ -110,9 +111,13 @@ class Project {
     }
   }
   void run(Args command) {
-    if (options.debug && command.front() == compiler &&
-        (command[1] == "object" || command[1] == "build"))
-      command.insert(command.begin() + 2, "-g");
+    if (command.front() == compiler &&
+        (command[1] == "object" || command[1] == "build")) {
+      if (options.debug)
+        command.insert(command.begin() + 2, "-g");
+      if (!options.optimization.empty())
+        command.insert(command.begin() + 2, std::string(options.optimization));
+    }
     auto tool = llvm::sys::findProgramByName(command.front());
     if (!tool)
       fail("cannot locate " + command.front());
@@ -216,6 +221,9 @@ class Project {
     run(assemble);
     run({"ld.lld", "-T", args[3], "--gc-sections", "--no-undefined", startup,
          obj, "-o", base + ".elf"});
+    if ((options.size || options.budget.enabled()) &&
+        !reportSize(base + ".elf", args[1], options.budget))
+      throw Failed{};
     run({"llvm-objcopy", "-O", "binary", base + ".elf", base + ".bin"});
   }
 
@@ -237,6 +245,10 @@ public:
         fail("project output directory cannot use symlinks");
       for (auto &step : plan)
         validate(step);
+      if ((options.size || options.budget.enabled()) && !flashStep &&
+          std::ranges::none_of(
+              plan, [](auto &s) { return s.action == "build_firmware"; }))
+        fail("size reporting requires a linked firmware image");
       if (options.flash && !flashStep)
         fail("--flash requires a build_flash action");
       for (auto &path : outputs)

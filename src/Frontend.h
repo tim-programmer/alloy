@@ -3,6 +3,7 @@
 #include <llvm/Support/SourceMgr.h>
 #include <llvm/Support/raw_ostream.h>
 #include <map>
+#include <optional>
 #include <string_view>
 #include <vector>
 
@@ -81,6 +82,7 @@ struct TypeLayout {
   uint64_t size = 0, alignment = 0;
 };
 struct Analysis {
+  Text optimization;
   bool debug = false;
   std::vector<TypeLayout> layouts;
   std::map<Id, uint64_t> offsets, discriminants;
@@ -125,7 +127,15 @@ struct BuildStep {
   Text action, span;
   std::vector<std::string> args;
 };
+struct Budget {
+  std::optional<uint64_t> image, flash, ram;
+  bool enabled() const { return image || flash || ram; }
+};
+bool reportSize(Text path, Text name, const Budget &limits);
 struct ProjectOptions {
+  Budget budget;
+  Text optimization;
+  bool size = false;
   Text board, probe;
   bool debug = false, flash = false;
 };
