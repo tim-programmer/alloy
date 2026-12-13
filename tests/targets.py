@@ -35,6 +35,38 @@ class Targets(unittest.TestCase):
                 self.assertIn("overflow", self.compile(
                     "check", target, "x: usize : #run (4294967295 + 1);", status=1).stderr)
 
+    def test_ram_image(self):
+        board = Path(__file__).resolve().parents[1] / "examples/frdm-mcxn947"
+        with tempfile.TemporaryDirectory() as tmp:
+            result = subprocess.run([board / "build.sh", compiler, tmp],
+                                    check=True, capture_output=True, text=True, timeout=15)
+            symbols = {name: int(address, 16) for address, _, name in
+                       (line.split() for line in result.stdout.splitlines())}
+            image = (Path(tmp) / "diagnostic.bin").read_bytes()
+            elf = (Path(tmp) / "diagnostic.elf").read_bytes()
+            self.assertEqual(int.from_bytes(image[:4], "little"), 0x30008000)
+            entry = int.from_bytes(image[4:8], "little")
+            self.assertEqual(entry, symbols["Reset_Handler"] | 1)
+            self.assertEqual(entry, int.from_bytes(elf[24:28], "little"))
+            self.assertLessEqual(len(image), 0x7000)
+            self.assertGreaterEqual(symbols["alloy_status"], 0x30000000 + len(image))
+            self.assertLess(symbols["alloy_status"], 0x30007000)
+            self.assertIn("finished", symbols)
+            self.assertNotIn("mailbox", symbols)
+            subprocess.run([compiler, "test", board / "diagnostic.alloy"], check=True, timeout=15)
+
+    def test_volatile(self):
+        target = "thumbv8m.main-none-eabi"
+        ir = self.compile("ir", target, """
+            f :: (p: *mut u32) { #unsafe { volatile_store(p, volatile_load(p)); } }
+        """).stdout
+        self.assertIn("load volatile i32", ir)
+        self.assertIn("store volatile i32", ir)
+        self.assertIn("requires #unsafe", self.compile("check", target,
+            "f :: (p: *u32) { volatile_load(p); }", status=1).stderr)
+        self.assertIn("writable", self.compile("check", target,
+            "f :: (p: *u32) { #unsafe volatile_store(p, 1); }", status=1).stderr)
+
     def test_unknown(self):
         self.assertIn("unknown target", self.compile("check", "unknown", sample, status=2).stderr)
 

@@ -450,6 +450,26 @@ class Checker {
       analysis.declarations[id] = *decl;
       return values[*decl];
     }
+    if (n.kind == "volatile") {
+      if (!unsafe)
+        error(id, "volatile access requires #unsafe");
+      bool store = n.value == "volatile_store";
+      if (n.children.size() != (store ? 2 : 1))
+        return error(id, "wrong volatile argument count");
+      auto arg = expr(n.children[0]);
+      auto addr = shapes[arg.type];
+      if (!pointer(addr.name) && !reference(addr.name))
+        return error(id, "expected pointer or reference");
+      if (!integer(shapes[addr.element].name))
+        return error(id, "volatile access requires integer storage");
+      if (!store)
+        return {addr.element};
+      if (!addr.name.ends_with("mut"))
+        return error(id, "volatile store requires writable storage");
+      match(n.children[1], addr.element,
+            expr(n.children[1], addr.element).type);
+      return {intern("void")};
+    }
     if (n.kind == "query") {
       Id arg = n.children[0];
       auto ty = type(arg);

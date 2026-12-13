@@ -157,7 +157,13 @@ class Parser {
             args.push_back(expression());
           } while (eat(","));
         expect(")");
-        left = node(start, "call", {}, std::move(args));
+        auto callee = tree.nodes[left].value;
+        if (tree.nodes[left].kind == "name" &&
+            (callee == "volatile_load" || callee == "volatile_store")) {
+          args.erase(args.begin());
+          left = node(start, "volatile", callee, std::move(args));
+        } else
+          left = node(start, "call", {}, std::move(args));
       } else if (eat("[")) {
         bool mut = eat("mut");
         Id index = at() == ".." ? node(pos, "omitted") : expression();

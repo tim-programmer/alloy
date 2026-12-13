@@ -489,6 +489,12 @@ class Backend {
       }
       return b.CreateLoad(type(id), locals.at(decl));
     }
+    if (n.kind == "volatile") {
+      auto addr = expr(c[0]);
+      if (op == "volatile_load")
+        return b.CreateLoad(type(id), addr, true);
+      return b.CreateStore(expr(c[1]), addr, true);
+    }
     if (n.kind == "call") {
       auto callee = declare(a.declarations[c.front()]);
       std::vector<Value *> args;

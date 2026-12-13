@@ -127,6 +127,8 @@ class BorrowChecker {
         continue;
       if (n.kind == "construct" || n.kind == "elements")
         error(arg, "storing references in aggregates is unsupported");
+      if (n.kind == "volatile")
+        live[arg] = *loan;
       if (n.kind == "call") {
         live[arg] = *loan;
         auto target = a.declarations[c[0]];

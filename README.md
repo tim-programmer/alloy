@@ -177,3 +177,10 @@ namespace. The compiler reads C prototypes with libclang. To supply their
 implementations, pass C sources or object files after the host output path.
 When cross-compiling, compile matching C objects separately and link them
 with the Alloy object. Imported C calls require `#unsafe`.
+
+## FRDM-MCXN947 diagnostic
+
+[Build the RAM-only image](examples/frdm-mcxn947/README.md) for core 0 with
+`examples/frdm-mcxn947/build.sh`. It uses the Alloy object, a minimal startup
+file and a linker script. The regression suite verifies the ELF and vector
+table with LLD, llvm-nm and llvm-objcopy. No connected hardware is required.

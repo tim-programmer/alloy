@@ -318,3 +318,11 @@ const pointer and an exclusive reference to a matching writable or const
 pointer. The caller must ensure the C code respects the reference lifetime
 and access rules. The [interop example](../examples/interop/main.alloy)
 exercises signed and unsigned narrow arguments and a writable C pointer.
+
+## Volatile access
+
+`volatile_load(address)` and `volatile_store(address, value)` require
+`#unsafe` and an integer pointer or reference. Stores require a mutable
+pointee. The programmer is responsible for address validity, alignment,
+width and any effects of device access. The operations do not provide
+atomicity or inter-core synchronization.
