@@ -123,8 +123,19 @@ class Backend(unittest.TestCase):
         self.assertIn("define i32 @square", result.stdout)
         self.assertNotIn("square_negative", result.stdout)
         self.assertNotIn("sum_squares", result.stdout)
-        result = self.invoke("f :: (p: []int) {}", "ir", status=1)
-        self.assertIn("unsupported LLVM type", result.stderr)
+
+    def test_slices(self):
+        self.invoke(example.with_name("slices.alloy").read_text())
+        for body, message in [
+            ("x := [1]; x[1..0];", "range out of bounds"),
+            ('s := "hi"; s[2];', "index out of bounds"),
+            ('s := "hi"; s[mut ..];', "writable storage"),
+            ("mut x := [1]; s := x[..]; x[0] = 2; s[0];", "active borrow"),
+            ("mut x := [1]; s := x[mut ..]; x[0]; s[0] = 2;", "active borrow"),
+        ]:
+            with self.subTest(body=body):
+                result = self.invoke("#test bad :: () {" + body + "}", status=1)
+                self.assertIn(message, result.stderr)
 
     def test_native(self):
         with tempfile.TemporaryDirectory() as directory:

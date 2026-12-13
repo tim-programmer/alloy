@@ -366,6 +366,30 @@ class Checker {
       base = {shape.element, true, !shared, false, shared};
       shape = shapes[base.type];
     }
+    bool array = shape.name == "[]<fixed>";
+    bool slice = shape.name == "[]" || shape.name == "[]mut";
+    if (n.kind == "member" && n.value == "len" && (array || slice))
+      return {intern("usize")};
+    if (n.kind == "slice") {
+      if (!array && !slice)
+        return error(id, "expected array or slice");
+      if (shape.soa)
+        return error(id, "cannot slice non-contiguous #soa rows");
+      if (!base.place && array)
+        return error(id, "cannot slice a temporary array");
+      if (n.value == "[]mut" &&
+          (array ? !base.writable : shape.name != "[]mut" || base.shared))
+        return error(id, "mutable slice requires writable storage");
+      for (size_t i = 1; i <= 2; ++i) {
+        auto bound = n.children[i];
+        if (nodes[bound].kind == "omitted")
+          continue;
+        auto t = expr(bound).type;
+        if (t && !integer(shapes[t].name))
+          error(bound, "expected integer slice bound");
+      }
+      return {intern(n.value, shape.element)};
+    }
     if (n.kind == "index") {
       auto index = expr(n.children[1]);
       if (index.type && !integer(shapes[index.type].name))

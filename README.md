@@ -159,7 +159,7 @@ symbols available on the host, such as `abs`. The earlier `examples/demo.alloy`
 requires an external definition of `report` to link. Use `check` or `ir` with
 that example.
 
-The checker accepts more types than the backend. The remaining unsupported types include
-strings and slices. Local structs, fixed arrays and references are supported.
+See [slices.alloy](examples/slices.alloy) for checked byte strings and borrowed
+slices. Local structs, fixed arrays and references are supported.
 A successful check does not establish memory safety. Full lifetime
 analysis, complete C ABI validation and board support remain open.

@@ -39,6 +39,9 @@ class Backend {
     Text n = shape.name;
     if (n == "&" || n == "&mut" || n == "*" || n == "*mut")
       return b.getPtrTy();
+    if (n == "[]" || n == "[]mut")
+      return StructType::get(context,
+                             {b.getPtrTy(), b.getIntNTy(a.pointerBits())});
     if (shape.soa) {
       auto row = cast<StructType>(lowerType(id, shape.element));
       SmallVector<Type *> columns;
@@ -250,6 +253,70 @@ class Backend {
     }
     return arrays.at(decl);
   }
+  struct View {
+    Value *data;
+    Value *size;
+    Id element;
+  };
+  Id receiverType(Id id) const {
+    Id t = a.typeIds[id];
+    return (a.types[id] == "&" || a.types[id] == "&mut") ? a.shapes[t].element
+                                                         : t;
+  }
+  bool isSlice(Id id) const {
+    Text t = a.shapes[receiverType(id)].name;
+    return t == "[]" || t == "[]mut";
+  }
+  View view(Id id) {
+    Id t = receiverType(id);
+    auto shape = a.shapes[t];
+    bool ref = t != a.typeIds[id];
+    if (isSlice(id)) {
+      auto v = expr(id);
+      if (ref)
+        v = b.CreateLoad(lowerType(id, t), v);
+      return {b.CreateExtractValue(v, 0),
+              b.CreateZExtOrTrunc(b.CreateExtractValue(v, 1), b.getInt64Ty()),
+              shape.element};
+    }
+    return {ref ? expr(id) : address(id), b.getInt64(shape.length),
+            shape.element};
+  }
+  Value *wideIndex(Id id) {
+    return b.CreateIntCast(expr(id), b.getInt64Ty(),
+                           a.types[id].starts_with('i'));
+  }
+  Value *makeSlice(Id id, Value *ptr, Value *count) {
+    auto data = b.CreateInsertValue(PoisonValue::get(type(id)), ptr, 0);
+    return b.CreateInsertValue(
+        data, b.CreateZExtOrTrunc(count, b.getIntNTy(a.pointerBits())), 1);
+  }
+  Value *stringLiteral(Id id) {
+    auto text = nodes[id].value;
+    std::string bytes;
+    for (size_t i = 1; i + 1 < text.size(); ++i) {
+      char ch = text[i];
+      if (ch == '\\') {
+        ch = text[++i];
+        switch (ch) {
+        case '0':
+          ch = 0;
+          break;
+        case 'n':
+          ch = '\n';
+          break;
+        case 'r':
+          ch = '\r';
+          break;
+        case 't':
+          ch = '\t';
+          break;
+        }
+      }
+      bytes += ch;
+    }
+    return makeSlice(id, b.CreateGlobalString(bytes, "", 0, &module), b.getInt64(bytes.size()));
+  }
   struct Projection {
     Value *base;
     Id type;
@@ -296,6 +363,12 @@ class Backend {
       return expr(c[0]);
     if (n.kind == "unary" && n.value == "#unsafe")
       return address(c[0]);
+    if (n.kind == "index" && isSlice(c[0])) {
+      auto v = view(c[0]);
+      auto i = wideIndex(c[1]);
+      guard(id, b.CreateICmpUGE(i, v.size), "slice index out of bounds");
+      return b.CreateGEP(lowerType(id, v.element), v.data, i);
+    }
     if (n.kind == "index" || n.kind == "member") {
       if (n.kind == "member" && a.soaRows.contains(c[0])) {
         auto row = project(a.soaRows.at(c[0]));
@@ -325,6 +398,23 @@ class Backend {
     auto &n = nodes[id];
     auto &c = n.children;
     Text op = n.value;
+    if (n.kind == "literal" && op.starts_with('"'))
+      return stringLiteral(id);
+    if (n.kind == "member" && op == "len" &&
+        (isSlice(c[0]) || a.shapes[receiverType(c[0])].name == "[]<fixed>"))
+      return b.CreateZExtOrTrunc(view(c[0]).size, type(id));
+    if (n.kind == "slice") {
+      auto v = view(c[0]);
+      Value *first =
+          nodes[c[1]].kind == "omitted" ? b.getInt64(0) : wideIndex(c[1]);
+      auto end = nodes[c[2]].kind == "omitted" ? v.size : wideIndex(c[2]);
+      guard(
+          id,
+          b.CreateOr(b.CreateICmpUGT(first, end), b.CreateICmpUGT(end, v.size)),
+          "slice range out of bounds");
+      return makeSlice(id, b.CreateGEP(lowerType(id, v.element), v.data, first),
+                       b.CreateSub(end, first));
+    }
     if (n.kind == "index" || n.kind == "member" ||
         (n.kind == "unary" && op == "*"))
       return b.CreateLoad(type(id), address(id));

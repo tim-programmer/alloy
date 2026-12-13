@@ -110,8 +110,8 @@ std::vector<Token> lex(Text input, Diagnostics &diag) {
       }
       continue;
     }
-    static constexpr Text pairs[] = {"::", ":=", "->", "==", "!=", "<=", ">=",
-                                     "+=", "-=", "*=", "/=", "&&", "||"};
+    static constexpr Text pairs[] = {"..", "::", ":=", "->", "==", "!=", "<=",
+                                     ">=", "+=", "-=", "*=", "/=", "&&", "||"};
     if (std::ranges::find(pairs, input.substr(start, 2)) != std::end(pairs))
       ++i;
     else if (!Text("(){}[];:,.+-*/%=!<>&").contains(c)) {

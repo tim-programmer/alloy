@@ -164,7 +164,8 @@ primary     = name | integer | float | string | "true" | "false" | "null"
             | name "." "{" [expr {"," expr} [","]] "}"
             | [layout] "[" [expr {"," expr} [","]] "]"
             | "(" expr ")" ;
-postfix     = "(" [expr {"," expr}] ")" | "[" expr "]" | "." name ;
+postfix     = "[" ["mut"] [expr] ".." [expr] "]"
+            | "(" [expr {"," expr}] ")" | "[" expr "]" | "." name ;
 ```
 
 Binary operators associate left. Precedence increases down the table.
@@ -194,7 +195,7 @@ expected element type flows into literals. LLVM supports value parameters,
 returns, local storage, field and index access, and reference parameters.
 Dynamic fixed-array indices are checked before access. See
 [packet.alloy](../examples/packet.alloy). Passing aggregates through the C
-ABI and lowering dynamically sized slices remain unsupported.
+ABI remains unsupported.
 
 ## Array layout
 
@@ -265,3 +266,16 @@ is limited to 100,000 expression visits and 256 nested expressions per
 directive. Results are substituted in LLVM IR. See
 [comptime.alloy](../examples/comptime.alloy). Array lengths still require
 literal sizes or literal constants during type resolution.
+
+## Strings and slices
+
+A slice is a pointer and a target-sized element count. Use `a[lo..hi]`
+for a shared slice and `a[mut lo..hi]` for an exclusive slice. Omitted
+bounds default to zero and the length. The end is exclusive. Reversed
+and out-of-bounds ranges fail before pointer arithmetic. Arrays and
+slices expose `.len`. A string literal is an immutable `[]u8` whose length
+counts bytes after decoding escapes, including embedded zero bytes.
+
+Slices borrow their backing storage. Exclusive slices require writable
+storage. SoA rows cannot form contiguous slices. See
+[slices.alloy](../examples/slices.alloy).

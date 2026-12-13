@@ -19,7 +19,10 @@ class BorrowChecker {
   std::map<Id, Id> last;
   std::optional<Id> returnSource;
 
-  bool ref(Id id) const { return a.types[id] == "&" || a.types[id] == "&mut"; }
+  bool ref(Id id) const {
+    return a.types[id] == "&" || a.types[id] == "&mut" || a.types[id] == "[]" ||
+           a.types[id] == "[]mut";
+  }
   void error(Id id, Text msg) {
     diag.error(nodes[id].span, llvm::StringRef(msg));
   }
@@ -51,7 +54,8 @@ class BorrowChecker {
       auto &n = nodes[id];
       if (n.kind == "name")
         return a.declarations[id];
-      if (n.kind != "member" && n.kind != "index" && n.kind != "unary")
+      if (n.kind != "slice" && n.kind != "member" && n.kind != "index" &&
+          n.kind != "unary")
         return id;
       id = n.children[0];
     }
@@ -59,26 +63,32 @@ class BorrowChecker {
   std::optional<Loan> visit(Loans &loans, Id id, bool write = false) {
     auto &n = nodes[id];
     auto &c = n.children;
+    if (n.kind == "literal" && ref(id))
+      return Loan{id, false};
     if (n.kind == "name") {
       auto decl = a.declarations[id];
       auto t = a.types[id];
-      bool moving = a.records.contains(t) || t == "[]<fixed>" || t == "&mut";
+      bool moving = a.records.contains(t) || t == "[]<fixed>" || t == "&mut" ||
+                    t == "[]mut";
       conflict(loans, id, decl, write || moving);
       if (ref(id)) {
         if (loans.contains(decl))
           return loans.at(decl);
-        return Loan{decl, t == "&mut"};
+        return Loan{decl, t == "&mut" || t == "[]mut"};
       }
       return {};
     }
     if (n.kind == "unary" && n.value == "#unsafe")
       return visit(loans, c.front(), write);
-    if (n.kind == "member" || n.kind == "index" || n.kind == "unary") {
+    if (n.kind == "slice" || n.kind == "member" || n.kind == "index" ||
+        n.kind == "unary") {
       if (n.kind == "unary" && (n.value == "!" || n.value == "-")) {
         visit(loans, c[0]);
         return {};
       }
-      bool borrow = n.kind == "unary" && (n.value == "&" || n.value == "&mut");
+      bool borrow =
+          n.kind == "slice" ||
+          (n.kind == "unary" && (n.value == "&" || n.value == "&mut"));
       auto root = rootOf(id);
       if (nodes[root].kind == "call" || nodes[root].kind == "construct" ||
           nodes[root].kind == "elements") {
@@ -86,15 +96,17 @@ class BorrowChecker {
         if (borrow)
           error(id, "cannot borrow a temporary");
       }
-      bool exclusive = n.value == "&mut";
+      bool exclusive = n.value == "&mut" || n.value == "[]mut";
       conflict(loans, id, root, write || exclusive);
       for (Id part = id;
-           nodes[part].kind == "index" || nodes[part].kind == "member" ||
-           nodes[part].kind == "unary";
+           nodes[part].kind == "slice" || nodes[part].kind == "index" ||
+           nodes[part].kind == "member" || nodes[part].kind == "unary";
            part = nodes[part].children[0])
-        if (nodes[part].kind == "index")
-          visit(loans, nodes[part].children[1]);
-      if (borrow && ref(c[0]))
+        if (nodes[part].kind == "index" || nodes[part].kind == "slice") {
+          for (size_t i = 1; i < nodes[part].children.size(); ++i)
+            visit(loans, nodes[part].children[i]);
+        }
+      if (borrow && n.kind != "slice" && ref(c[0]))
         error(id, "nested reference borrowing is unsupported");
       if (borrow)
         return Loan{root, exclusive};
@@ -168,7 +180,8 @@ public:
       : nodes(tree.nodes), a(a), diag(diag) {}
   void run(Id root) {
     for (auto id : nodes[root].children)
-      if (ref(id) && (nodes[id].kind == "binding" || nodes[id].kind == "mut"))
+      if (ref(id) && (nodes[id].kind == "binding" || nodes[id].kind == "mut") &&
+          nodes[nodes[id].children.back()].kind != "literal")
         error(id, "global references are unsupported");
     for (Id id = 0; id < nodes.size(); ++id) {
       auto &n = nodes[id];

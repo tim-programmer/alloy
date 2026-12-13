@@ -146,9 +146,18 @@ class Parser {
         expect(")");
         left = node(start, "call", {}, std::move(args));
       } else if (eat("[")) {
-        Id index = expression();
-        expect("]");
-        left = node(start, "index", {}, {left, index});
+        bool mut = eat("mut");
+        Id index = at() == ".." ? node(pos, "omitted") : expression();
+        if (eat("..")) {
+          Id end = at() == "]" ? node(pos, "omitted") : expression();
+          expect("]");
+          left = node(start, "slice", mut ? "[]mut" : "[]", {left, index, end});
+        } else {
+          if (mut)
+            fail("expected '..' for mutable slice");
+          expect("]");
+          left = node(start, "index", {}, {left, index});
+        }
       } else if (eat(".")) {
         left = node(start, "member", name(), {left});
       } else {

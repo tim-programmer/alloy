@@ -38,6 +38,12 @@ class Ownership {
         s.moved.insert(decl);
       return;
     }
+    if (n.kind == "slice") {
+      use(s, c[0], Read);
+      use(s, c[1]);
+      use(s, c[2]);
+      return;
+    }
     if (n.kind == "member" || n.kind == "index" ||
         (n.kind == "unary" && n.value == "*")) {
       if (mode == Consume && affine(id))
