@@ -118,7 +118,7 @@ std::vector<Token> lex(Text input, Diagnostics &diag) {
     else if (std::ranges::find(pairs, input.substr(start, 2)) !=
              std::end(pairs))
       ++i;
-    else if (!Text("(){}[];:,.+-*/%=!<>&|^~").contains(c)) {
+    else if (!Text("(){}[];:,.?+-*/%=!<>&|^~").contains(c)) {
       diag.error(span(), "unexpected character");
       continue;
     }

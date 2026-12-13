@@ -67,6 +67,10 @@ struct Variant {
   Id payload = 0;
 };
 struct Analysis {
+  // Interned type names outlive the checker. Values point to the first use
+  // for diagnostics, since the generated spelling has no source location.
+  std::map<std::string, Id, std::less<>> applied;
+  std::map<Id, Id> propagatedErrors;
   std::map<Text, std::map<Text, Variant>> sums;
   // Constructor expressions and match arms use the same resolved tag.
   std::map<Id, Variant> cases;

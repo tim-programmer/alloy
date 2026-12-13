@@ -142,8 +142,8 @@ denote literal tokens. The C ABI string token includes both double quotes.
 module      = { declaration | foreign | "#unsafe" function | "#test" function
             | ("#import" | "#c_import") string ";" | "#assert" "(" expr ")" ";"
             | enumeration | generic | insertion } ;
-enumeration = name "::" "enum" [name] "{" variant {"," variant} [","] "}" ;
-variant     = name ["=" integer] ;
+enumeration = name "::" "enum" [name] "{" member {"," member} [","] "}" ;
+member      = name ["=" integer] ;
 generic     = "#generic" "(" formal {"," formal} ")" (structure | function) ;
 formal      = name ":" ("type" | "usize") ;
 insertion   = "#insert" name "(" argument {"," argument} ")" "as" name ";" ;
@@ -160,6 +160,7 @@ union       = name "::" "union" "{" variant {"," variant} [","] "}" ;
 variant     = name ["(" type ")"] ;
 arm         = "." name ["(" name ")"] "=>" (block | expr) ;
 type        = name | ("&" | "*") ["mut"] type
+            | "Option" "(" type ")" | "Result" "(" type "," type ")"
             | "[" "]" ["mut"] type | [layout] "[" expr "]" type ;
 layout      = "#aos" | "#soa" ;
 block       = "{" {statement} "}" ;
@@ -177,7 +178,7 @@ primary     = name | integer | float | string | "true" | "false" | "null"
             | name "." "{" [expr {"," expr} [","]] "}"
             | [layout] "[" [expr {"," expr} [","]] "]"
             | "[" expr ";" expr "]" | "(" expr ")" ;
-postfix     = "[" ["mut"] [expr] ".." [expr] "]"
+postfix     = "?" | "[" ["mut"] [expr] ".." [expr] "]"
             | "(" [expr {"," expr}] ")" | "[" expr "]" | "." name ;
 ```
 
@@ -425,3 +426,28 @@ an enum. Name each variant exactly once, with a local binding for each
 payload. Each arm contains a block or a single expression with discarded
 result. Execution continues after the match unless the selected arm returns.
 See [events.alloy](../examples/events.alloy) for nested matches.
+
+## Recoverable errors and optional values
+
+`Result(T, E)` has variants `.Ok(value)` and `.Err(error)`.
+`Option(T)` has variants `.Some(value)` and `.None`. A parameter, typed
+binding or return type supplies the context for a constructor. Use
+`match` for explicit handling or postfix `?` for early return.
+
+```alloy
+checked :: (sample: Result(u32, SensorError)) -> Result(bool, SensorError) {
+    value := sample?;
+    return .Ok(value > 40);
+}
+```
+
+The operator consumes its operand once. On success it yields the payload.
+On failure it runs pending deferred calls in reverse order and returns
+the error or absence from the enclosing function. Both sides must use
+the same family, and Result error types must match exactly. The success
+types may differ. There is no automatic error conversion or heap allocation.
+
+These types follow the same move and payload restrictions as tagged unions.
+They support nesting and generic type parameters. Union construction,
+matching and propagation are currently runtime operations outside the
+`#run` interpreter. See [results.alloy](../examples/results.alloy).

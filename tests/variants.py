@@ -34,6 +34,70 @@ class Variants(unittest.TestCase):
         ir = self.compile((examples / "events.alloy").read_text(), "ir")
         self.assertIn("switch i8", ir)
 
+    def test_propagation(self):
+        self.exercise("results.alloy")
+        self.compile("""
+Counter :: struct { n: int; }
+attempt :: (c: &mut Counter, fail: bool) -> Result(bool,u64) {
+    c.n += 1;
+    if (fail) { return .Err(0xFFFFEEEE11112222); }
+    return .Ok(true);
+}
+both :: (c: &mut Counter, fail: bool) -> Result([8]int,u64) {
+    if (attempt(&mut *c, fail)? && attempt(&mut *c, false)?) {
+        return .Ok([42; 8]);
+    }
+    return .Ok([0; 8]);
+}
+#test once :: () {
+    mut c := Counter.{0};
+    match (both(&mut c, true)) {
+        .Ok(a) => { #assert(false); },
+        .Err(e) => { #assert(e == 0xFFFFEEEE11112222); },
+    }
+    #assert(c.n == 1);
+    match (both(&mut c, false)) {
+        .Ok(a) => { #assert(a[7] == 42); },
+        .Err(e) => { #assert(false); },
+    }
+    #assert(c.n == 3);
+}
+""", "test")
+
+    def test_nested_and_generic(self):
+        self.compile("""
+#generic(T:type)
+wrap :: (x:T) -> Option(T) { return .Some(x); }
+#insert wrap(u8) as byte;
+flatten :: (x:Option(Option(u8))) -> Option(u8) { return .Some(x??); }
+#test nested :: () {
+    a:Option(Option(u8)) = .Some(byte(42));
+    match(flatten(a)){
+        .Some(x) => { #assert(x == 42); },
+        .None => { #assert(false); },
+    }
+}
+""", "test")
+
+    def test_invalid_propagation(self):
+        for source, message in [
+            ("f :: () { x := 1?; }", "operand"),
+            ("f :: (a:Option(int)) { a?; }", "Option return"),
+            ("f :: (a:Option(int)) -> Result(int,int) { return .Ok(a?); }", "Option return"),
+            ("f :: (a:Result(int,int)) -> Option(int) { return .Some(a?); }", "Result return"),
+            ("f :: (a:Result(int,u8)) -> Result(int,u32) { return .Ok(a?); }", "matching error"),
+            ("f :: (a:Option(int)) -> Option(int) { a?; return a; }", "moved value"),
+            ("f :: () -> Option(int) { return .Some(false); }", "expected i32"),
+            ("f :: () { x:Option(&int) = .None; }", "borrow"),
+            ("f :: () { x:Result(bool,[]u8) = .Ok(true); }", "borrow"),
+            ("S :: struct { a: Option(S); }", "infinite size"),
+            ("S :: struct { a:int; } g :: (p:&mut int)->Option(S) {return .None;} "
+             "f :: () -> Option(int) { mut i:=0; q:=&i; n:=g(&mut i)?.a; return .Some(*q); }",
+             "active borrow"),
+        ]:
+            with self.subTest(source=source):
+                self.compile(source, error=message)
+
     def test_payload_storage(self):
         self.compile("""
 U :: union { Small(u8), Large(u64), Other(u64) }

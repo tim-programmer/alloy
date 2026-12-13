@@ -1,0 +1,50 @@
+SensorError :: enum u8 { Timeout, Offline }
+
+read_sensor :: (ready: bool) -> Result(u32, SensorError) {
+    if (!ready) { return .Err(.Timeout); }
+    return .Ok(42);
+}
+
+release :: (busy: &mut bool) { *busy = false; }
+
+above_limit :: (ready: bool, busy: &mut bool) -> Result(bool, SensorError) {
+    *busy = true;
+    defer release(busy);
+    sample := read_sensor(ready)?;
+    return .Ok(sample > 40);
+}
+
+first :: (samples: []u32) -> Option(u32) {
+    if (samples.len == 0) { return .None; }
+    return .Some(samples[0]);
+}
+
+valid :: (samples: []u32) -> Option(bool) {
+    return .Some(first(samples)? > 0);
+}
+
+#test propagate_error :: () {
+    mut busy := false;
+    match (above_limit(false, &mut busy)) {
+        .Ok(high) => { #assert(false); },
+        .Err(e) => { #assert(e == .Timeout); },
+    }
+    #assert(!busy);
+    match (above_limit(true, &mut busy)) {
+        .Ok(high) => { #assert(high); },
+        .Err(e) => { #assert(false); },
+    }
+    #assert(!busy);
+}
+
+#test propagate_none :: () {
+    values: [2]u32 = [1, 2];
+    match (valid(values[..0])) {
+        .None => {},
+        .Some(b) => { #assert(false); },
+    }
+    match (valid(values[..])) {
+        .None => { #assert(false); },
+        .Some(b) => { #assert(b); },
+    }
+}

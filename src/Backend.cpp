@@ -492,6 +492,22 @@ class Backend {
     return b.CreateLoad(payload, b.CreateStructGEP(sum->getType(), slot, 2));
   }
   Value *expr(Id id) {
+    if (auto it = a.propagatedErrors.find(id); it != a.propagatedErrors.end()) {
+      auto value = expr(nodes[id].children.front());
+      auto good = label("try.ok"), bad = label("try.return");
+      auto tag = b.CreateExtractValue(value, 0);
+      b.CreateCondBr(b.CreateICmpEQ(tag, b.getInt8(0)), good, bad);
+      b.SetInsertPoint(bad);
+      // Success and failure payloads can have different sizes and alignment
+      // in the caller. Repack the error using the caller's return layout.
+      auto error =
+          it->second ? unpack(value, lowerType(id, it->second)) : nullptr;
+      auto failure = pack(fn->getReturnType(), 1, error);
+      cleanup(0);
+      b.CreateRet(failure);
+      b.SetInsertPoint(good);
+      return unpack(value, type(id));
+    }
     if (auto it = a.cases.find(id); it != a.cases.end()) {
       auto v = it->second;
       return pack(type(id), v.tag,

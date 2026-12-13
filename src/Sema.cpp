@@ -168,6 +168,25 @@ class Checker {
   Type type(Id id, bool allowVoid = false) {
     auto &n = nodes[id];
     Text name = n.value;
+    if (n.kind == "sum-type") {
+      bool option = name == "Option";
+      Type success = type(n.children[0]);
+      Type failure = option ? 0 : type(n.children[1]);
+      if (!success || (!option && !failure))
+        return 0;
+      auto key = std::string(name) + "(" + display(success);
+      if (!option)
+        key += ", " + display(failure);
+      key += ")";
+      auto [it, fresh] = analysis.applied.try_emplace(std::move(key), id);
+      Text canonical = it->first;
+      if (fresh) {
+        auto &cases = analysis.sums[canonical];
+        cases[option ? "Some" : "Ok"] = {0, success};
+        cases[option ? "None" : "Err"] = {1, failure};
+      }
+      return intern(canonical);
+    }
     if (n.children.empty()) {
       if (name == "int")
         name = "i32";
@@ -204,6 +223,10 @@ class Checker {
   // Remove records with known-size fields first. Indirect fields (pointers,
   // references and slices) do not require computing the pointee layout.
   void checkLayouts() {
+    auto location = [&](Text t) {
+      auto it = analysis.applied.find(t);
+      return it == analysis.applied.end() ? t : nodes[it->second].span;
+    };
     std::map<Text, size_t> pending;
     std::map<Text, std::vector<Text>> dependents;
     std::vector<Text> ready;
@@ -241,7 +264,7 @@ class Checker {
       auto name = ready.back();
       ready.pop_back();
       if (borrowed.contains(name) && analysis.sums.contains(name))
-        diag.error(name, "union payload cannot contain a borrow");
+        diag.error(location(name), "union payload cannot contain a borrow");
       for (Text dependent : dependents[name]) {
         if (borrowed.contains(name))
           borrowed.insert(dependent);
@@ -251,7 +274,8 @@ class Checker {
     }
     for (auto &[name, count] : pending)
       if (count)
-        diag.error(name, "struct has infinite size due to recursive fields");
+        diag.error(location(name),
+                   "struct has infinite size due to recursive fields");
   }
 
   void signature(Id id, bool restricted) {
@@ -538,6 +562,23 @@ class Checker {
       return error(id, "expression nesting limit exceeded");
     llvm::SaveAndRestore guard(depth, depth + 1);
     auto &n = nodes[id];
+    if (n.kind == "propagate") {
+      auto operand = shapes[expr(n.children.front()).type].name;
+      auto output = shapes[result].name;
+      if (!analysis.applied.contains(operand))
+        return error(id, "? requires a Result or Option operand");
+      auto &cases = analysis.sums.at(operand);
+      bool option = cases.contains("Some");
+      if (!analysis.applied.contains(output) ||
+          analysis.sums.at(output).contains("Some") != option)
+        return error(id, option ? "? requires an Option return type"
+                                : "? requires a Result return type");
+      auto failure = option ? 0 : cases.at("Err").payload;
+      if (!option && analysis.sums.at(output).at("Err").payload != failure)
+        return error(id, "? requires matching error types");
+      analysis.propagatedErrors[id] = failure;
+      return {cases.at(option ? "Some" : "Ok").payload};
+    }
     if (n.kind == "case")
       return constructor(id, hint, n.value,
                          n.children.empty() ? 0 : n.children.back());
@@ -834,7 +875,6 @@ public:
         for (Id fn : n.children)
           signature(fn, true);
     }
-    checkLayouts();
     for (Id id : items) {
       auto k = nodes[id].kind;
       if (k == "binding" || k == "mut" || k == "constant")
@@ -862,6 +902,7 @@ public:
         diag.error(fn.value, "not all paths return a value");
       scopes.pop_back();
     }
+    checkLayouts();
     for (Id id = 0; id < values.size(); ++id)
       if (values[id].type) {
         analysis.types[id] = shapes[values[id].type].name;

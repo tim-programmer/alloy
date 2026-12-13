@@ -104,7 +104,17 @@ class Parser {
       expect("]");
       return node(start, "array", layout, {count, type()});
     }
-    return node(start, "type", name());
+    auto label = name();
+    if ((label == "Option" || label == "Result") && eat("(")) {
+      std::vector<Id> args{type()};
+      if (label == "Result") {
+        expect(",");
+        args.push_back(type());
+      }
+      expect(")");
+      return node(start, "sum-type", label, std::move(args));
+    }
+    return node(start, "type", label);
   }
   Id expression(int min = 1) {
     Guard guard(*this);
@@ -189,6 +199,8 @@ class Parser {
           left = node(start, "volatile", callee, std::move(args));
         } else
           left = node(start, "call", {}, std::move(args));
+      } else if (eat("?")) {
+        left = node(start, "propagate", {}, {left});
       } else if (eat("[")) {
         bool mut = eat("mut");
         Id index = at() == ".." ? node(pos, "omitted") : expression();

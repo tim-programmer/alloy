@@ -59,6 +59,19 @@ suite exits with status 1. A file without tests reports zero tests and
 succeeds. Tests execute native code on your host, including any foreign
 calls. Run tests only from sources you trust.
 
+## Check borrows and handle errors
+
+The [borrow example](examples/borrows.alloy) updates disjoint fields and
+slices. [Events](examples/events.alloy) shows exhaustive pattern matching.
+[Sensor readings](examples/results.alloy) uses `Result`, `Option` and `?`
+with scope cleanup on success and failure.
+
+```sh
+build/alloyc test examples/borrows.alloy
+build/alloyc test examples/events.alloy
+build/alloyc test examples/results.alloy
+```
+
 ## Generate a lookup table
 
 [The squares example](examples/tables.alloy) fills a fixed array in a loop

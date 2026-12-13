@@ -155,7 +155,7 @@ class BorrowChecker {
       auto place = placeOf(id);
       auto root = place.root;
       if (nodes[root].kind == "call" || nodes[root].kind == "construct" ||
-          nodes[root].kind == "elements") {
+          nodes[root].kind == "elements" || nodes[root].kind == "propagate") {
         visit(loans, root);
         if (borrow)
           error(id, "cannot borrow a temporary");
