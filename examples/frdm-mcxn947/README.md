@@ -60,7 +60,8 @@ python3 examples/frdm-mcxn947/check_sdk.py /path/to/mcux-devices-mcx/MCXN /path/
 
 The addresses and masks are based on the MCXN947 core 0 device headers,
 the SDK clock and reset drivers, and the FRDM-MCXN947 board definitions
-and hello_world pin mux. The board demo still needs physical validation.
+and hello_world pin mux. On the FRDM-MCXN947 the RAM demo reached SysTick, toggled GPIO0 bit 10
+and sent the startup and heartbeat messages over UART.
 
 ### Load into RAM with LinkServer
 
@@ -99,3 +100,13 @@ toggle time in milliseconds, wrapping at 32 bits. Resume with `continue`.
 
 A reset starts the board's existing boot image. Reload the ELF to run
 the RAM demo again.
+
+For a repeatable check, start a fresh LinkServer session as above and run
+the following commands from the repository root. The script loads SRAM,
+checks the exception number and verifies the mailbox and GPIO state at
+500, 1000 and 1500 ms. Check serial output separately.
+
+```sh
+build/alloyc project --target=thumbv8m.main-none-eabi
+timeout 15 arm-none-eabi-gdb -nx -batch build/alloy/thumbv8m.main-none-eabi/blink.elf -x examples/frdm-mcxn947/verify.gdb
+```

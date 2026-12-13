@@ -19,6 +19,9 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
+To build the examples together, run `build/alloyc project`. See
+[project builds](docs/projects.md) for cross compilation and firmware images.
+
 ## Write and run embedded tests
 
 Keep tests beside the functions they exercise. No test library or `main`

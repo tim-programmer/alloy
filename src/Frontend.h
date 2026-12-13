@@ -117,7 +117,16 @@ Analysis inspectTypes(const Tree &, Diagnostics &, Target);
 void measureTypes(const Tree &, Analysis &, Diagnostics &);
 void reflect(const Tree &tree, Analysis &analysis, Diagnostics &diag);
 void evaluate(const Tree &tree, Analysis &analysis, Diagnostics &diag);
-void runGenerators(Tree &tree, Diagnostics &diag, Target target);
+struct BuildStep {
+  Text action, span;
+  std::vector<std::string> args;
+};
+using BuildPlan = std::vector<BuildStep>;
+Text targetName(Target target);
+void runGenerators(Tree &tree, Diagnostics &diag, Target target,
+                   BuildPlan *plan = nullptr);
+int project(Tree &tree, Diagnostics &diag, Target target, Text path,
+            const char *argv0);
 Tree expand(Tree tree, Diagnostics &diag, Target target);
 Tree loadImports(Tree tree, Text path, Target target, Diagnostics &diag);
 Analysis check(const Tree &tree, Diagnostics &diag, Target target);

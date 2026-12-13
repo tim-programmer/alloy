@@ -3,7 +3,7 @@ project(Alloy LANGUAGES C CXX)
 find_package(LLVM REQUIRED CONFIG)
 find_package(LibXml2 REQUIRED)
 message(STATUS "LLVM ${LLVM_PACKAGE_VERSION}")
-add_executable(alloyc src/main.cpp src/Imports.cpp src/Expand.cpp src/Generator.cpp src/Lexer.cpp src/Parser.cpp src/Sema.cpp src/Ownership.cpp src/Borrow.cpp src/Comptime.cpp src/Backend.cpp)
+add_executable(alloyc src/main.cpp src/Project.cpp src/Imports.cpp src/Expand.cpp src/Generator.cpp src/Lexer.cpp src/Parser.cpp src/Sema.cpp src/Ownership.cpp src/Borrow.cpp src/Comptime.cpp src/Backend.cpp)
 find_library(ALLOY_CLANG NAMES clang HINTS ${LLVM_LIBRARY_DIRS} REQUIRED)
 target_link_libraries(alloyc PRIVATE ${ALLOY_CLANG} LibXml2::LibXml2)
 target_compile_features(alloyc PRIVATE cxx_std_23)
@@ -38,6 +38,8 @@ if(BUILD_TESTING)
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/imports.py $<TARGET_FILE:alloyc>)
   add_test(NAME variants COMMAND Python3::Interpreter
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/variants.py $<TARGET_FILE:alloyc>)
+  add_test(NAME project COMMAND Python3::Interpreter
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/project.py $<TARGET_FILE:alloyc>)
   add_test(NAME reflection COMMAND Python3::Interpreter
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/reflection.py $<TARGET_FILE:alloyc>)
   add_test(NAME generators COMMAND Python3::Interpreter

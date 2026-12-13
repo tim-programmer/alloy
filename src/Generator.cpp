@@ -54,6 +54,7 @@ class Generator {
   }
   Diagnostics &diag;
   Target target;
+  BuildPlan *plan;
   std::vector<Scope> scopes;
   std::map<Text, Id> named, helpers;
   List declarations = std::make_shared<Sequence>();
@@ -458,11 +459,7 @@ class Generator {
         return declarations;
       if (op == "pointer_bits")
         return uint64_t(target == Target::Host ? sizeof(void *) * 8 : 32);
-      return string(id, target == Target::Host ? "host"
-                        : target == Target::CortexM33
-                            ? "thumbv8m.main-none-eabi"
-                        : target == Target::CortexM4 ? "thumbv7em-none-eabi"
-                                                     : "riscv32-unknown-elf");
+      return string(id, targetName(target));
     }
     if (op == "xml_child" || op == "xml_children" || op == "xml_text") {
       return children(id, op, args[0], text(id, args[1]));
@@ -789,6 +786,25 @@ class Generator {
                              false);
   }
   unsigned warnings = 0, prints = 0;
+  void buildStep(Id id) {
+    auto &c = nodes[id].children;
+    if (!plan || calls || nodes[id].kind != "call" ||
+        nodes[c.front()].kind != "name")
+      fail(id, "expected a project action in alloyc project");
+    auto action = nodes[c.front()].value;
+    if (plan->size() >= 256)
+      fail(id, "project action limit exceeded");
+    BuildStep step{action, nodes[id].span, {}};
+    for (size_t i = 1; i < c.size(); ++i) {
+      auto arg = eval(c[i]);
+      auto &s = text(id, arg);
+      if (s.empty() || s.size() > 4096 || s.contains('\0'))
+        fail(id, "invalid project path");
+      charge(id, s.size());
+      step.args.push_back(s);
+    }
+    plan->push_back(std::move(step));
+  }
   void block(Id id, Scope scope = {}) {
     if (depth >= 256)
       fail(id, "generator nesting limit exceeded");
@@ -804,7 +820,9 @@ class Generator {
         Binding b{eval(c.back()), n.kind == "mut"};
         if (!scopes.back().emplace(n.value, std::move(b)).second)
           fail(child, "duplicate generator binding");
-      } else if (n.kind == "assign")
+      } else if (n.kind == "expr")
+        buildStep(c.front());
+      else if (n.kind == "assign")
         assign(child);
       else if (n.kind == "for")
         loop(child);
@@ -855,8 +873,9 @@ class Generator {
   }
 
 public:
-  Generator(Tree &tree, Diagnostics &diag, Target target)
-      : input(tree), nodes(tree.nodes), diag(diag), target(target) {}
+  Generator(Tree &tree, Diagnostics &diag, Target target, BuildPlan *plan)
+      : input(tree), nodes(tree.nodes), diag(diag), target(target), plan(plan) {
+  }
   void run(Tree &tree) {
     auto &source = nodes[tree.root].children;
     if (std::ranges::none_of(source, [&](Id id) {
@@ -878,9 +897,10 @@ public:
   }
 };
 } // namespace
-void runGenerators(Tree &tree, Diagnostics &diag, Target target) {
+void runGenerators(Tree &tree, Diagnostics &diag, Target target,
+                   BuildPlan *plan) {
   try {
-    Generator(tree, diag, target).run(tree);
+    Generator(tree, diag, target, plan).run(tree);
   } catch (Failed &) {
   }
 }

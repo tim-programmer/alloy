@@ -1,0 +1,18 @@
+// Run with alloyc project, optionally passing an embedded target.
+#run {
+    if (target() == "host") {
+        for example in split("type_info,standard,results", ",") {
+            build_test("examples/" + example + ".alloy");
+        }
+        build_exe("examples/interop/main.alloy", "sensor", "examples/interop/sensor.c");
+    } else {
+        build_check("examples/type_info.alloy");
+        build_object("examples/embedded.alloy", "embedded.o");
+        if (target() == "thumbv8m.main-none-eabi") {
+            dir := "examples/frdm-mcxn947/";
+            build_test(dir + "model.alloy");
+            build_firmware(dir + "blink.alloy", "blink", dir + "blink_start.S", dir + "blink.ld");
+            build_firmware(dir + "diagnostic.alloy", "diagnostic", dir + "startup.S", dir + "ram.ld");
+        }
+    }
+}

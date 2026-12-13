@@ -25,14 +25,17 @@ int main(int argc, char **argv) {
   }
   bool writes = mode == "build" || mode == "object";
   bool cross = target != Target::Host;
-  if ((mode == "build" ? argc < first + 2 : argc != first + 1 + writes) ||
-      (cross && mode != "object" && mode != "ir" && mode != "expand" &&
-       mode != "check") ||
-      (!cross && mode != "build" && mode != "test" && mode != "expand" &&
-       mode != "ir" && mode != "check" && mode != "tokens" && mode != "parse" &&
-       mode != "ast")) {
+  if (mode == "project"
+          ? (argc < first || argc > first + 1)
+          : (mode == "build" ? argc < first + 2 : argc != first + 1 + writes) ||
+                (cross && mode != "object" && mode != "ir" &&
+                 mode != "expand" && mode != "check") ||
+                (!cross && mode != "build" && mode != "test" &&
+                 mode != "expand" && mode != "ir" && mode != "check" &&
+                 mode != "tokens" && mode != "parse" && mode != "ast")) {
     llvm::errs()
-        << "usage: alloyc {test|parse|ast|tokens} <file.alloy|->\n"
+        << "usage: alloyc project [--target=TRIPLE] [build.alloy]\n"
+           "       alloyc {test|parse|ast|tokens} <file.alloy|->\n"
            "       alloyc {ir|check|expand} [--target=TRIPLE] <file.alloy|->\n"
            "       alloyc object --target=TRIPLE <file.alloy|-> <output.o>\n"
            "       alloyc build <file.alloy|-> <output> [driver.c|driver.o "
@@ -41,7 +44,7 @@ int main(int argc, char **argv) {
            "riscv32-unknown-elf\n";
     return mode == "--help" && argc == 2 ? 0 : 2;
   }
-  auto path = argv[first];
+  auto path = first == argc ? "build.alloy" : argv[first];
   auto output = writes ? argv[first + 1] : "";
   if (writes && llvm::sys::fs::equivalent(path, output)) {
     llvm::errs() << "output must differ from the input file\n";
@@ -75,6 +78,8 @@ int main(int argc, char **argv) {
       tree = loadImports(std::move(tree), path, target, diag);
       if (diag.errors)
         return 1;
+      if (mode == "project")
+        return project(tree, diag, target, path, argv[0]);
       tree = expand(std::move(tree), diag, target);
       if (diag.errors)
         return 1;
