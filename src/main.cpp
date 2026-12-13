@@ -12,6 +12,8 @@ int main(int argc, char **argv) {
     Text name = Text(argv[2]).substr(9);
     if (name == "thumbv7em-none-eabi")
       target = Target::CortexM4;
+    else if (name == "thumbv8m.main-none-eabi")
+      target = Target::CortexM33;
     else if (name == "riscv32-unknown-elf")
       target = Target::RV32IM;
     else {
@@ -32,7 +34,8 @@ int main(int argc, char **argv) {
            "       alloyc {ir|check} [--target=TRIPLE] <file.alloy|->\n"
            "       alloyc object --target=TRIPLE <file.alloy|-> <output.o>\n"
            "       alloyc build <file.alloy|-> <output>\n"
-           "targets: thumbv7em-none-eabi, riscv32-unknown-elf\n";
+           "targets: thumbv7em-none-eabi, thumbv8m.main-none-eabi, "
+           "riscv32-unknown-elf\n";
     return mode == "--help" && argc == 2 ? 0 : 2;
   }
   auto path = argv[first];

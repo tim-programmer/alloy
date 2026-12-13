@@ -60,7 +60,7 @@ struct Shape {
   uint64_t length = 0;
   auto operator<=>(const Shape &) const = default;
 };
-enum class Target { Host, CortexM4, RV32IM };
+enum class Target { Host, CortexM33, CortexM4, RV32IM };
 struct Analysis {
   Target target = Target::Host;
   unsigned pointerBits() const {

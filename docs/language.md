@@ -65,7 +65,7 @@ this. The checker conservatively assumes a loop may execute zero times.
 
 - Integer types are `i8`, `i16`, `i32`, `i64`, their unsigned counterparts,
   `isize` and `usize`. The aliases `int` and `uint` mean `i32` and `u32`.
-  The size types have the selected pointer width, 32 bits on the two
+  The size types have the selected pointer width, 32 bits on the three
   supported embedded targets. Integer literals default to `i32` and can take an expected
   integer type from a declaration, return, call, assignment or binary operand.
 - Floats default to `f64`. An `f` suffix selects `f32`. An unsuffixed float can

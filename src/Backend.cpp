@@ -437,7 +437,10 @@ class Backend {
       SmallVector<StringRef> args{*tool, "-Wno-override-module"};
       if (a.target != Target::Host) {
         args.append({"-ffreestanding", "-c", "-O2", "-ffunction-sections"});
-        if (a.target == Target::CortexM4)
+        if (a.target == Target::CortexM33)
+          args.append({"--target=thumbv8m.main-none-eabi", "-mcpu=cortex-m33",
+                       "-mfloat-abi=soft"});
+        else if (a.target == Target::CortexM4)
           args.append({"--target=thumbv7em-none-eabi", "-mcpu=cortex-m4",
                        "-mfloat-abi=soft"});
         else
@@ -463,10 +466,12 @@ public:
       : nodes(tree.nodes), a(a), diag(diag) {}
   int run(const Tree &tree, Text mode, Text output, Id test = 0) {
     testing = mode == "test";
-    // Match the layouts used by Clang for our two freestanding ABIs before
+    // Match the layouts used by Clang for the freestanding ABIs before
     // creating loads, stores and stack allocations.
-    if (a.target == Target::CortexM4) {
-      module.setTargetTriple(Triple("thumbv7em-unknown-none-eabi"));
+    if (a.target == Target::CortexM4 || a.target == Target::CortexM33) {
+      module.setTargetTriple(Triple(a.target == Target::CortexM33
+                                        ? "thumbv8m.main-unknown-none-eabi"
+                                        : "thumbv7em-unknown-none-eabi"));
       module.setDataLayout(
           "e-m:e-p:32:32-Fi8-i64:64-v128:64:128-a:0:32-n32-S64");
     } else if (a.target == Target::RV32IM) {

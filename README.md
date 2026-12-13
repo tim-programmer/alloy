@@ -76,6 +76,7 @@ llvm-objdump -d build/m4.o build/rv32.o
 | Target | CPU or ISA | ABI |
 |---|---|---|
 | `thumbv7em-none-eabi` | Cortex-M4 Thumb | ARM EABI, soft float |
+| `thumbv8m.main-none-eabi` | Cortex-M33 Thumb | ARM EABI, soft float |
 | `riscv32-unknown-elf` | RV32IM | ILP32 |
 
 `check` and `ir` accept the same target option. The target controls the
