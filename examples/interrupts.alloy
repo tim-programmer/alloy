@@ -1,0 +1,16 @@
+#shared pending: u32 = 0;
+
+record_tick :: () { atomic_add(pending, 1); }
+#interrupt(15) SysTick_Handler :: () { record_tick(); }
+
+take_ticks :: () -> u32 { return atomic_exchange(pending, 0); }
+
+#test handoff :: () {
+    record_tick();
+    record_tick();
+    #assert(take_ticks() == 2);
+    #assert(atomic_load(pending) == 0);
+    atomic_store(pending, 0xFFFFFFFF);
+    #assert(atomic_add(pending, 1) == 0xFFFFFFFF);
+    #assert(take_ticks() == 0);
+}

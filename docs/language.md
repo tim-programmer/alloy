@@ -464,3 +464,24 @@ is not atomic. Check the device manual for side effects and reserved bits.
 Host tests use a fresh zeroed word per exact address. They model neither
 overlapping addresses nor peripheral side effects. Host program builds
 reject register operations. See [registers.alloy](../examples/registers.alloy).
+
+## Cortex-M interrupts and shared words
+
+`#interrupt(15) SysTick_Handler :: () { record_tick(); }` exports a handler
+and a pointer in `.alloy.vector.15`. Use the vector table index (15 for
+SysTick, 16 + external IRQ number for external lines, up to 255).
+The board linker must retain and place the section in that slot. Select
+only vectors implemented by the chip. Handlers use the standard Cortex-M
+exception stack frame and require an eight-byte aligned stack. They must
+take no arguments, return void, and cannot be called from Alloy. Extract
+ordinary functions for host tests. The board controls interrupt enabling.
+
+`#shared pending: u32 = 0;` declares an aligned atomic word. Only
+`atomic_load(pending)`, `atomic_store(pending, value)`,
+`atomic_add(pending, delta)` and `atomic_exchange(pending, replacement)`
+access this storage. All are sequentially consistent. Add wraps modulo
+2^32. Add and exchange return the previous value. See
+[interrupts.alloy](../examples/interrupts.alloy). RV32IM lacks the required
+atomic extension. Separate operations do not form a transaction. These
+checks do not cover unsafe globals, peripheral races, DMA or interrupt
+latency. Exclusive-store retries may occur under contention.

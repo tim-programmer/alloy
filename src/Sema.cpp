@@ -332,6 +332,52 @@ class Checker {
     }
     return {t, false, false, true};
   }
+  std::set<unsigned> vectors;
+  void interrupt(Id id) {
+    auto &n = nodes[id];
+    auto fn = n.children.front();
+    signature(fn, false);
+    auto slot = magnitude(n.value);
+    if (analysis.target == Target::RV32IM)
+      error(id, "interrupt vectors require Cortex-M");
+    if (!slot || *slot < 15 || *slot > 255)
+      error(id, "expected Cortex-M vector 15 through 255");
+    else if (!vectors.insert(*slot).second)
+      error(id, "duplicate interrupt vector");
+    else
+      analysis.interrupts[fn] = *slot;
+    if (!functions.at(fn).params.empty() || analysis.types[fn] != "void" ||
+        nodes[fn].value == "main")
+      error(
+          fn,
+          "interrupt requires a zero-argument void handler distinct from main");
+  }
+  void sharedWord(Id id) {
+    declare(scopes.front(), id);
+    auto &c = nodes[id].children;
+    auto init = magnitude(nodes[c.back()].value);
+    if (analysis.target == Target::RV32IM)
+      error(id, "RV32IM lacks atomic word operations");
+    if (shapes[type(c.front())].name != "u32" || !init || *init > UINT32_MAX)
+      error(id, "shared word requires a u32 literal");
+    else
+      analysis.shared[id] = *init;
+  }
+  Value atomic(Id id) {
+    auto &n = nodes[id];
+    auto &c = n.children;
+    if (c.size() != (n.value == "atomic_load" ? 1u : 2u))
+      return error(id, "wrong atomic argument count");
+    auto decl = lookup(nodes[c.front()].value);
+    if (nodes[c.front()].kind != "name" || !decl ||
+        !analysis.shared.contains(*decl))
+      return error(id, "expected a shared word");
+    analysis.declarations[c[0]] = *decl;
+    auto t = intern("u32");
+    if (c.size() == 2)
+      match(c[1], t, expr(c[1], t).type);
+    return {n.value == "atomic_store" ? intern("void") : t};
+  }
   void deviceRegister(Id id) {
     auto &c = nodes[id].children;
     declare(scopes.front(), id);
@@ -394,6 +440,8 @@ class Checker {
     analysis.declarations[args[0]] = *decl;
     if (std::ranges::binary_search(analysis.tests, *decl))
       return error(args[0], "test functions cannot be called directly");
+    if (analysis.interrupts.contains(*decl))
+      return error(id, "cannot call an interrupt handler");
     auto &sig = functions.at(*decl);
     if (sig.unsafe && !unsafe)
       error(args[0], "call requires #unsafe");
@@ -649,6 +697,8 @@ class Checker {
       auto decl = lookup(n.value);
       if (!decl)
         return error(id, "unknown name '" + std::string(n.value) + "'");
+      if (nodes[*decl].kind == "shared")
+        return error(id, "shared words require atomic access");
       if (nodes[*decl].kind == "register")
         return error(id, "use reg_load or reg_store for a register");
       if (functions.contains(*decl) || nodes[*decl].kind == "struct" ||
@@ -660,6 +710,8 @@ class Checker {
       analysis.declarations[id] = *decl;
       return values[*decl];
     }
+    if (n.kind == "atomic")
+      return atomic(id);
     if (n.kind == "hardware")
       return hardware(id);
     if (n.kind == "volatile") {
@@ -915,7 +967,11 @@ public:
           declare(fields, field);
           values[field].type = type(nodes[field].children[0]);
         }
-      } else if (n.kind == "register")
+      } else if (n.kind == "interrupt")
+        interrupt(id);
+      else if (n.kind == "shared")
+        sharedWord(id);
+      else if (n.kind == "register")
         deviceRegister(id);
       else if (n.kind == "function")
         signature(id, false);

@@ -194,7 +194,12 @@ class Parser {
         expect(")");
         auto callee = tree.nodes[left].value;
         if (tree.nodes[left].kind == "name" &&
-            (callee == "reg_load" || callee == "reg_store")) {
+            (callee == "atomic_load" || callee == "atomic_store" ||
+             callee == "atomic_add" || callee == "atomic_exchange")) {
+          args.erase(args.begin());
+          left = node(start, "atomic", callee, std::move(args));
+        } else if (tree.nodes[left].kind == "name" &&
+                   (callee == "reg_load" || callee == "reg_store")) {
           args.erase(args.begin());
           left = node(start, "hardware", callee, std::move(args));
         } else if (tree.nodes[left].kind == "name" &&
@@ -264,6 +269,28 @@ class Parser {
   }
   Id declaration() {
     size_t start = pos;
+    if (eat("#interrupt")) {
+      expect("(");
+      if (current().kind != Kind::Integer)
+        fail("expected vector number");
+      auto vector = tokens[pos++].text;
+      expect(")");
+      auto key = name();
+      expect("::");
+      return node(start, "interrupt", vector, {function(start, key, false)});
+    }
+    if (eat("#shared")) {
+      auto key = name();
+      expect(":");
+      auto t = type();
+      expect("=");
+      if (current().kind != Kind::Integer)
+        fail("expected shared word initializer");
+      auto p = pos++;
+      auto value = node(p, "literal", tokens[p].text);
+      expect(";");
+      return node(start, "shared", key, {t, value});
+    }
     if (eat("#register")) {
       expect("(");
       auto p = pos;

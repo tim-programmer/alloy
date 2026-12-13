@@ -27,6 +27,35 @@ class Embedded(unittest.TestCase):
         subprocess.run([compiler, "test", path], check=True, timeout=15)
         return path.read_text()
 
+    def test_interrupt(self):
+        source = self.example("interrupts.alloy")
+        ir = self.compile(source, "ir")
+        self.assertIn('section ".alloy.vector.15"', ir)
+        self.assertIn("atomicrmw add", ir)
+        self.assertIn("atomicrmw xchg", ir)
+        self.assertIn("seq_cst", ir)
+        with tempfile.TemporaryDirectory() as tmp:
+            for target in [m33, "thumbv7em-none-eabi"]:
+                obj = Path(tmp) / "irq.o"
+                subprocess.run([compiler, "object", "--target=" + target, "-", obj],
+                               text=True, input=source, check=True, timeout=15)
+                self.assertIn(b".alloy.vector.15", obj.read_bytes())
+                self.assertEqual(subprocess.check_output(["llvm-nm", "-u", obj]), b"")
+        self.compile(source, target="riscv32-unknown-elf", error="lacks atomic")
+        for extra, error in [
+            ("#interrupt(15) other :: () {}", "duplicate interrupt"),
+            ("#interrupt(1) other :: () {}", "vector 15"),
+            ("#interrupt(17) other :: (x:int) {}", "zero-argument"),
+            ("#interrupt(16) other :: () -> int { return 0; }", "void handler"),
+            ("f :: () { SysTick_Handler(); }", "cannot call"),
+            ("f :: () { pending = 0; }", "atomic access"),
+            ("f :: () { p := &pending; }", "atomic access"),
+            ("f :: () { atomic_store(pending, true); }", "expected u32"),
+            ("f :: () { x := 0; atomic_load(x); }", "shared word"),
+            ("#shared bad: u16 = 1;", "u32 literal"),
+            ("f :: () { x := #run atomic_load(pending); }", "unsafe #run")]:
+            self.compile(source + extra, error=error)
+
     def test_registers(self):
         source = self.example("registers.alloy")
         ir = self.compile(source, "ir")

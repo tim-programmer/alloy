@@ -72,6 +72,8 @@ struct Register {
 };
 struct Analysis {
   std::map<Id, Register> registers;
+  std::map<Id, unsigned> interrupts;
+  std::map<Id, uint32_t> shared;
   // Interned type names outlive the checker. Values point to the first use
   // for diagnostics, since the generated spelling has no source location.
   std::map<std::string, Id, std::less<>> applied;

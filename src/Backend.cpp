@@ -491,6 +491,46 @@ class Backend {
     b.CreateStore(sum, slot);
     return b.CreateLoad(payload, b.CreateStructGEP(sum->getType(), slot, 2));
   }
+  std::map<Id, GlobalVariable *> words;
+  Value *atomicAccess(Id id) {
+    auto &n = nodes[id];
+    auto &c = n.children;
+    auto decl = a.declarations[c.front()];
+    auto &word = words[decl];
+    if (!word) {
+      word = new GlobalVariable(module, b.getInt32Ty(), false,
+                                GlobalValue::InternalLinkage,
+                                b.getInt32(a.shared.at(decl)),
+                                "alloy.shared." + StringRef(nodes[decl].value));
+      word->setAlignment(Align(4));
+    }
+    constexpr auto order = AtomicOrdering::SequentiallyConsistent;
+    if (n.value == "atomic_load") {
+      auto load = b.CreateLoad(b.getInt32Ty(), word);
+      load->setAtomic(order);
+      return load;
+    }
+    auto value = expr(c[1]);
+    if (n.value == "atomic_store") {
+      auto store = b.CreateStore(value, word);
+      store->setAtomic(order);
+      return store;
+    }
+    return b.CreateAtomicRMW(n.value == "atomic_add" ? AtomicRMWInst::Add
+                                                     : AtomicRMWInst::Xchg,
+                             word, value, Align(4), order);
+  }
+  void vectorEntry(Id id) {
+    if (a.target == Target::Host)
+      fail(id, "interrupt vectors require a Cortex-M target");
+    auto handler = declare(id);
+    auto slot = std::to_string(a.interrupts.at(id));
+    auto entry = new GlobalVariable(module, b.getPtrTy(), true,
+                                    GlobalValue::ExternalLinkage, handler,
+                                    "alloy.vector." + slot);
+    entry->setSection(".alloy.vector." + slot);
+    entry->setAlignment(Align(4));
+  }
   std::map<uint64_t, GlobalVariable *> mocks;
   Value *registerAccess(Id id) {
     auto &c = nodes[id].children;
@@ -618,6 +658,8 @@ class Backend {
       }
       return b.CreateLoad(type(id), locals.at(decl));
     }
+    if (n.kind == "atomic")
+      return atomicAccess(id);
     if (n.kind == "hardware")
       return registerAccess(id);
     if (n.kind == "volatile") {
@@ -913,6 +955,8 @@ public:
             fail(id, "LLVM module bindings must be immutable literals");
           if (n.kind == "function")
             declare(id);
+          if (n.kind == "interrupt")
+            vectorEntry(n.children.front());
           if (n.kind == "unsafe" || n.kind == "foreign")
             for (auto child : n.children)
               declare(child);
