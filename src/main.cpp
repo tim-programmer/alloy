@@ -26,13 +26,14 @@ int main(int argc, char **argv) {
   bool writes = mode == "build" || mode == "object";
   bool cross = target != Target::Host;
   if ((mode == "build" ? argc < first + 2 : argc != first + 1 + writes) ||
-      (cross && mode != "object" && mode != "ir" && mode != "check") ||
+      (cross && mode != "object" && mode != "ir" && mode != "expand" &&
+       mode != "check") ||
       (!cross && mode != "build" && mode != "test" && mode != "expand" &&
        mode != "ir" && mode != "check" && mode != "tokens" && mode != "parse" &&
        mode != "ast")) {
     llvm::errs()
-        << "usage: alloyc {test|expand|parse|ast|tokens} <file.alloy|->\n"
-           "       alloyc {ir|check} [--target=TRIPLE] <file.alloy|->\n"
+        << "usage: alloyc {test|parse|ast|tokens} <file.alloy|->\n"
+           "       alloyc {ir|check|expand} [--target=TRIPLE] <file.alloy|->\n"
            "       alloyc object --target=TRIPLE <file.alloy|-> <output.o>\n"
            "       alloyc build <file.alloy|-> <output> [driver.c|driver.o "
            "...]\n"
@@ -74,7 +75,7 @@ int main(int argc, char **argv) {
       tree = loadImports(std::move(tree), path, target, diag);
       if (diag.errors)
         return 1;
-      tree = expand(std::move(tree), diag);
+      tree = expand(std::move(tree), diag, target);
       if (diag.errors)
         return 1;
       if (mode == "expand") {

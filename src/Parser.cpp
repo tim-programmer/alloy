@@ -1,4 +1,5 @@
 #include "Frontend.h"
+#include <llvm/Support/SaveAndRestore.h>
 
 namespace alloy {
 namespace {
@@ -31,6 +32,7 @@ class Parser {
   Diagnostics &diag;
   Tree tree;
   size_t pos = 0;
+  bool generating = false;
   unsigned depth = 0;
   struct Guard {
     Parser &p;
@@ -276,6 +278,26 @@ class Parser {
   }
   Id declaration() {
     size_t start = pos;
+    if (eat("#meta")) {
+      auto label = name();
+      expect("::");
+      expect("(");
+      std::vector<Id> parts;
+      if (at() != ")")
+        do {
+          auto p = pos;
+          auto key = name();
+          parts.push_back(node(p, "meta-param", key));
+        } while (eat(","));
+      expect(")");
+      llvm::SaveAndRestore guard(generating, true);
+      parts.push_back(block());
+      return node(start, "meta", label, std::move(parts));
+    }
+    if (eat("#run")) {
+      llvm::SaveAndRestore guard(generating, true);
+      return node(start, "generator", {}, {block()});
+    }
     if (eat("#interrupt")) {
       expect("(");
       if (current().kind != Kind::Integer)
@@ -475,6 +497,30 @@ class Parser {
   }
   Id statement() {
     size_t start = pos;
+    if (generating && at() == "for" && at(2) == "in") {
+      ++pos;
+      auto label = name();
+      expect("in");
+      auto items = expression();
+      if (eat(".."))
+        items = node(start, "range", {}, {items, expression()});
+      return node(start, "for", label, {items, block()});
+    }
+    if (generating && eat("#insert")) {
+      auto code = expression();
+      expect(";");
+      return node(start, "emit", {}, {code});
+    }
+    if (generating && (eat("#error") || eat("#warning") || eat("#assert"))) {
+      auto op = tokens[start].text;
+      expect("(");
+      std::vector<Id> parts{expression()};
+      if (op == "#assert" && eat(","))
+        parts.push_back(expression());
+      expect(")");
+      expect(";");
+      return node(start, "diagnostic", op, std::move(parts));
+    }
     if (at() == "mut" || (current().kind == Kind::Name &&
                           (at(1) == ":" || at(1) == ":=" || at(1) == "::")))
       return declaration();

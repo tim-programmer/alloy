@@ -37,6 +37,8 @@ struct Token {
   Kind kind;
   Text text;
 };
+bool isIdentifier(Text text);
+std::string decodeString(Text literal);
 std::vector<Token> lex(Text input, Diagnostics &diag);
 
 using Id = size_t;
@@ -104,7 +106,8 @@ void checkOwnership(const Tree &tree, const Analysis &analysis,
                     Diagnostics &diag);
 void reflect(const Tree &tree, Analysis &analysis, Diagnostics &diag);
 void evaluate(const Tree &tree, Analysis &analysis, Diagnostics &diag);
-Tree expand(Tree tree, Diagnostics &diag);
+void runGenerators(Tree &tree, Diagnostics &diag, Target target);
+Tree expand(Tree tree, Diagnostics &diag, Target target);
 Tree loadImports(Tree tree, Text path, Target target, Diagnostics &diag);
 Analysis check(const Tree &tree, Diagnostics &diag, Target target);
 int generate(const Tree &tree, const Analysis &analysis, Diagnostics &diag,

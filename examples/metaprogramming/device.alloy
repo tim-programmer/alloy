@@ -1,0 +1,42 @@
+// Small SVD subset. Each register has an explicit size, offset and access mode.
+#meta access_mode :: (access) {
+    if (access == "read-only") { return "ro"; }
+    if (access == "write-only") { return "wo"; }
+    if (access == "read-write") { return "rw"; }
+    #error("unsupported register access " + access);
+}
+
+#meta generate_register :: (peripheral, reg) {
+    prefix := xml_text(peripheral, "name");
+    name := identifier(upper(prefix + "_" + xml_text(reg, "name")));
+    base := parse_int(xml_text(peripheral, "baseAddress"));
+    address := base + parse_int(xml_text(reg, "addressOffset"));
+    width := parse_int(xml_text(reg, "size"));
+    mode := access_mode(xml_text(reg, "access"));
+    #assert(width == 8 || width == 16 || width == 32, "unsupported width for " + name);
+    return syntax("#register(" + mode + ", " + str(address) + ") " + name + ": u" + str(width) + ";");
+}
+
+#run {
+    device := xml(read_file("demo.svd"));
+    #assert(xml_text(device, "addressUnitBits") == "8", "expected byte addressing");
+    for peripheral in xml_children(xml_child(device, "peripherals"), "peripheral") {
+        for reg in xml_children(xml_child(peripheral, "registers"), "register") {
+            #insert generate_register(peripheral, reg);
+        }
+    }
+}
+
+start_timer :: () {
+    #unsafe reg_store(TIMER0_CTRL, 1);
+}
+
+counter :: () -> u16 {
+    return #unsafe reg_load(TIMER0_COUNT);
+}
+
+#test generated_registers :: () {
+    start_timer();
+    #assert(#unsafe reg_load(TIMER0_CTRL) == 1);
+    #assert(counter() == 0);
+}

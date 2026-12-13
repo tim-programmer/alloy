@@ -7,8 +7,8 @@ and [sample program](examples/demo.alloy).
 
 ## Build and test
 
-Use CMake 3.22+, Ninja, a C++23 toolchain, LLVM and libclang development files with
-`llvm-config`, and Python 3 for the compiler regression suite. Use matching
+Use CMake 3.22+, Ninja, a C++23 toolchain, LLVM, libclang and libxml2
+development files, `llvm-config`, and Python 3 for the compiler regression suite. Use matching
 `lli` and `clang` executables on PATH for running Alloy tests and linking
 host binaries. Tested with LLVM 23 on x86-64 Linux.
 Run from the project directory.
@@ -71,6 +71,21 @@ build/alloyc test examples/borrows.alloy
 build/alloyc test examples/events.alloy
 build/alloyc test examples/results.alloy
 ```
+
+## Generate declarations at compile time
+
+[The register generator](examples/metaprogramming/device.alloy) reads a small
+CMSIS-SVD file and emits typed register declarations. [The layout example](examples/metaprogramming/layout.alloy)
+uses reflection and a temporary byte buffer to generate offsets and a table.
+
+```sh
+build/alloyc expand --target=thumbv8m.main-none-eabi examples/metaprogramming/device.alloy
+build/alloyc test examples/metaprogramming/device.alloy
+build/alloyc test examples/metaprogramming/layout.alloy
+```
+
+See the [generator guide](docs/generators.md) for staging, input restrictions,
+diagnostics and limits. The host compiler uses libxml2 for XML input.
 
 ## Generate a lookup table
 
@@ -140,7 +155,7 @@ echo 'x := ;' | build/alloyc parse -
 
 The last command deliberately produces a syntax error. All commands accept
 `-` for stdin. Use `parse` for syntax alone and `check` for syntax and semantic
-analysis. Both commands are silent on success. Token output includes zero-based
+analysis. Both commands are silent on success unless a generator issues a warning. Token output includes zero-based
 byte offsets and an end marker. AST output uses parenthesized nodes.
 Exit codes are 0 for success, 1 for source errors and 2 for invocation or I/O
 errors. Diagnostics go to stderr with one-based line and column numbers.
@@ -153,6 +168,8 @@ errors. Diagnostics go to stderr with one-based line and column numbers.
 - [Source diagnostics and AST](src/Frontend.h) use LLVM Support and a flat
   vector of nodes linked by indices. Keep the source buffer alive for as long
   as tokens or nodes reference its text.
+- [Generators](src/Generator.cpp) evaluate module-level `#run` blocks before
+  [generic expansion](src/Expand.cpp) and semantic analysis.
 - [Semantic analysis](src/Sema.cpp) collects types and signatures, checks
   module bindings, then visits function bodies with a stack of lexical scopes.
   Types are interned within one invocation of the checker.

@@ -351,29 +351,7 @@ class Backend {
         data, b.CreateZExtOrTrunc(count, b.getIntNTy(a.pointerBits())), 1);
   }
   Value *stringLiteral(Id id) {
-    auto text = nodes[id].value;
-    std::string bytes;
-    for (size_t i = 1; i + 1 < text.size(); ++i) {
-      char ch = text[i];
-      if (ch == '\\') {
-        ch = text[++i];
-        switch (ch) {
-        case '0':
-          ch = 0;
-          break;
-        case 'n':
-          ch = '\n';
-          break;
-        case 'r':
-          ch = '\r';
-          break;
-        case 't':
-          ch = '\t';
-          break;
-        }
-      }
-      bytes += ch;
-    }
+    auto bytes = decodeString(nodes[id].value);
     return makeSlice(id, b.CreateGlobalString(bytes, "", 0, &module),
                      b.getInt64(bytes.size()));
   }

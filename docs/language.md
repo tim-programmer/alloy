@@ -144,7 +144,9 @@ module      = { declaration | foreign | "#unsafe" function | "#test" function
             | "#shared" name ":" "u32" "=" integer ";"
             | "#register" "(" ("ro" | "wo" | "rw") "," integer ")" name ":" type ";"
             | ("#import" | "#c_import") string ";" | "#assert" "(" expr ")" ";"
-            | enumeration | generic | insertion } ;
+            | enumeration | generic | insertion | "#run" generator_block
+            | "#meta" name "::" "(" [name {"," name}] ")" generator_block } ;
+generator_block = "{" { generator_statement } "}" ;
 enumeration = name "::" "enum" [name] "{" member {"," member} [","] "}" ;
 member      = name ["=" integer] ;
 generic     = "#generic" "(" formal {"," formal} ")" (structure | function) ;
@@ -283,6 +285,10 @@ constraints and interrupt-safe sharing remain outside the checked subset.
 
 ## Compile-time execution
 
+Module-level `#run { ... }` blocks generate declarations before type checking.
+The [generator guide](generators.md) defines the separate generator statement
+subset, helper functions, reflection and file access.
+
 `#run` evaluates its unary operand at compile time, including calls.
 Parenthesize a whole expression to include binary operations. The evaluator
 supports numeric and boolean expressions, local bindings, assignments,
@@ -378,8 +384,8 @@ syntax tree, substitutes arguments, and redirects recursive calls to the
 generated name. Only instantiated bodies undergo semantic checking.
 Each specialization follows the same safety checks as ordinary source.
 `alloyc expand` prints the merged tree after specialization and before
-checking. This subset does not accept arbitrary text from a build script
-or implement general compile-time AST manipulation.
+checking. A generator can also emit a specialization request using
+`#insert syntax("#insert Buffer(u8, 16) as Bytes;");` inside a `#run` block.
 
 ## Enumerations and bit operations
 

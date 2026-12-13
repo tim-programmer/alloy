@@ -8,6 +8,42 @@ static bool letter(char c) {
 }
 static bool word(char c) { return letter(c) || digit(c); }
 
+static constexpr Text keywords[] = {"match",  "union", "defer", "enum",  "mut",
+                                    "return", "if",    "else",  "while", "true",
+                                    "false",  "null",  "struct"};
+bool isIdentifier(Text text) {
+  return !text.empty() && letter(text.front()) &&
+         std::ranges::all_of(text, word) &&
+         std::ranges::find(keywords, text) == std::end(keywords);
+}
+
+// Only called for string tokens whose escapes the lexer has checked.
+std::string decodeString(Text text) {
+  std::string bytes;
+  for (size_t i = 1; i + 1 < text.size(); ++i) {
+    char ch = text[i];
+    if (ch == '\\') {
+      ch = text[++i];
+      switch (ch) {
+      case '0':
+        ch = 0;
+        break;
+      case 'n':
+        ch = '\n';
+        break;
+      case 'r':
+        ch = '\r';
+        break;
+      case 't':
+        ch = '\t';
+        break;
+      }
+    }
+    bytes += ch;
+  }
+  return bytes;
+}
+
 std::vector<Token> lex(Text input, Diagnostics &diag) {
   std::vector<Token> tokens;
   size_t i = 0;
@@ -42,9 +78,6 @@ std::vector<Token> lex(Text input, Diagnostics &diag) {
       }
       while (word(peek()))
         ++i;
-      static constexpr Text keywords[] = {
-          "match", "union", "defer", "enum",  "mut",  "return", "if",
-          "else",  "while", "true",  "false", "null", "struct"};
       emit(c == '#' ? Kind::Directive
            : std::ranges::find(keywords, span()) != std::end(keywords)
                ? Kind::Keyword

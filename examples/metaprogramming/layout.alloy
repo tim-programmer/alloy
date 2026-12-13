@@ -1,0 +1,28 @@
+Packet :: struct {
+    tag: u8;
+    value: u32;
+    flags: u16;
+}
+
+#run {
+    for field in fields(Packet) {
+        key := "OFFSET_" + upper(field.name);
+        #insert key + " :: offset_of(Packet, " + field.name + ");";
+    }
+
+    // Scratch bytes exist only during generation.
+    mut squares := alloc(16);
+    for i in 0..squares.len {
+        squares[i] = i * i;
+    }
+    #insert "SQUARES: [" + str(squares.len) + "]u8 = " + byte_array(squares) + ";";
+    #insert "WORD_BITS: usize : " + str(pointer_bits()) + ";";
+}
+
+#assert(OFFSET_TAG == 0);
+#assert(OFFSET_VALUE == 4);
+#assert(OFFSET_FLAGS == 8);
+#assert(size_of(usize) * 8 == WORD_BITS);
+
+lookup :: (i: usize) -> u8 { return SQUARES[i]; }
+#test generated_layout :: () { #assert(lookup(15) == 225); }

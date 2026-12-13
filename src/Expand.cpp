@@ -116,14 +116,19 @@ public:
   }
 };
 } // namespace
-Tree expand(Tree tree, Diagnostics &diag) {
+Tree expand(Tree tree, Diagnostics &diag, Target target) {
   auto &items = tree.nodes[tree.root].children;
   if (std::ranges::none_of(items, [&](Id id) {
         auto k = tree.nodes[id].kind;
-        return k == "generic" || k == "insert";
+        return k == "generic" || k == "insert" || k == "generator" ||
+               k == "meta";
       }))
     return tree;
   try {
+    runGenerators(tree, diag, target);
+    if (diag.errors)
+      return {};
+    // Rebuild the reachable tree so generator locals never enter later passes.
     return Expander(tree, diag).run(tree.root);
   } catch (Failed &) {
     return {};

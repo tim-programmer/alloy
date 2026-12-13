@@ -1,0 +1,140 @@
+# Compile-time declaration generators
+
+Use a module-level `#run` block to create declarations. For example, this
+generator creates an offset constant for every field in a packet.
+
+```alloy
+Packet :: struct { tag: u8; value: u32; }
+
+#meta offset_constant :: (field) {
+    key := "OFFSET_" + upper(field.name);
+    return syntax(key + " :: offset_of(Packet, " + field.name + ");");
+}
+
+#run {
+    for field in fields(Packet) {
+        #insert offset_constant(field);
+    }
+}
+
+#assert(OFFSET_TAG == 0);
+#assert(OFFSET_VALUE == 4);
+```
+
+The generator works with field names. The generated `offset_of` expressions
+run later, when LLVM knows the target layout. This keeps padding and alignment
+decisions in one place. See the [layout example](../examples/metaprogramming/layout.alloy)
+for a generated lookup table as well.
+
+## Order of execution
+
+1. Alloy parses the input and loads its imports, once per canonical file.
+2. It collects module declarations and `#meta` helpers. Each `#run` block gets
+   its own scope and sees the same original declarations, including later
+   declarations and imports. Blocks run in merged source order.
+3. `syntax(text)` parses complete module declarations into a syntax tree.
+   `#insert tree;` splices fresh copies into the module at the block's position.
+   `#insert text;` parses and inserts in one step. Generated imports, new
+   helpers and additional generator blocks are rejected.
+4. Generic specializations expand after insertion. `alloyc expand` shows
+   this tree. `parse` and `ast` stop before running generators.
+5. `check`, `test`, `ir`, `object` and `build` check the resulting declarations
+   for type errors, moves, borrow conflicts and unsafe operations. Ordinary
+   typed `#run expression` evaluation still happens after these checks.
+   Generators, their scratch storage and the XML parser stay on the build host.
+
+Generated identifiers resolve in ordinary module scope. Prefix generated
+names to avoid collisions. Use `identifier(text)` for data that becomes a
+name and `quote(text)` for data that becomes a string literal. Treat code
+passed to `syntax` or `#insert` as source code, including any `#unsafe` it
+contains. Diagnostics for generated code include a source location for
+the generation site.
+
+## Writing a generator
+
+Generator values are checked as the block executes. They include unsigned
+64-bit integers, booleans, byte strings, lists, declaration references,
+XML elements and syntax trees. The interpreter supports the following
+statements inside generator blocks and helpers.
+
+- Inferred bindings such as `x := 1;`, `mut i := 0;` and `N :: 16;`.
+  Types are inferred at execution time. Reassignment requires `mut` and
+  preserves the value kind. Indexed writes store one byte in a mutable buffer.
+- `if (condition) { ... } else { ... }` and `while (condition) { ... }`.
+- `for i in first..end { ... }` with an exclusive upper bound, or
+  `for item in sequence { ... }` over a list or the bytes of a string.
+  Iteration uses a snapshot and the loop variable is immutable.
+- `#assert(condition);`, `#assert(condition, message);`, `#error(message);`
+  and `#warning(message);`. Assertions evaluate the message only on failure.
+- `return value;` in a `#meta` helper. Helpers accept immutable positional
+  arguments, can call other helpers, and must return a value on an executed
+  path. They cannot capture the caller's locals. Only the outer `#run`
+  block may insert declarations.
+
+Integer addition, subtraction and multiplication check overflow. Division
+by zero and shifts of 64 or more are errors. Bitwise operations use 64-bit
+words. Logical operators short-circuit. String `+` concatenates bytes. Use
+`.len` and `[index]` on strings and lists, and `[start..end]` on strings.
+A string index gives an unsigned byte. A slice copies the selected bytes.
+The generator can call builtins and `#meta` helpers. Use the separate
+[typed evaluator](language.md#compile-time-execution) to call ordinary
+Alloy functions at compile time.
+
+## Builtins
+
+| Operation | Result |
+|---|---|
+| `target()`, `pointer_bits()` | CLI target triple or `"host"`, and target pointer width |
+| `declarations()`, `decl("Packet")` | Original named module declarations in source order, or a single declaration |
+| `fields(Packet)`, `params(read)`, `variants(Mode)` | Struct fields, function parameters or enum/union variants in declaration order. A name string also works. |
+| `read_file(path)` | Binary contents of a regular file relative to the file containing this call |
+| `alloc(n)` | Zeroed byte buffer. Copies preserve independent values. |
+| `byte_array(data)` | Array literal source such as `[0,1,255]` |
+| `str(x)`, `parse_int(text)` | String form of an integer, boolean or bytes, and decimal or `0x` integer parsing |
+| `trim(s)`, `upper(s)`, `lower(s)` | Whitespace trimming and ASCII case conversion |
+| `contains(s, sep)`, `split(s, sep)`, `replace(s, sep, value)` | Substring test, list of pieces including empty ones, or all non-overlapping replacements. Separators must be nonempty. |
+| `identifier(s)`, `quote(s)`, `syntax(s)` | Validated identifier, escaped string literal source, or parsed declaration tree |
+| `xml(s)` | Root element of a UTF-8 XML document without a DTD |
+| `xml_children(node, name)`, `xml_child(node, name)` | Direct matching children or exactly one matching child |
+| `xml_text(node, name)` | Trimmed plain text of exactly one named child |
+
+Reflected declarations expose `.name`, `.kind`, `.source` and `.type`.
+The type is source spelling for annotated values, fields, registers,
+parameters, variant payloads and function returns. Implicit void returns
+give `"void"`. Unavailable types give an empty string. Reflection runs
+before inference and sees neither generated declarations nor instantiated
+generic bodies.
+
+## Example device description
+
+[device.alloy](../examples/metaprogramming/device.alloy) reads
+[demo.svd](../examples/metaprogramming/demo.svd) for a fictional timer.
+The example handles direct registers with explicit sizes, byte offsets
+and access modes. It does not resolve inherited properties, clusters,
+arrays or vendor extensions. Review the generated register declarations
+against a device manual before using real hardware.
+
+```sh
+build/alloyc expand --target=thumbv8m.main-none-eabi examples/metaprogramming/device.alloy
+build/alloyc ir --target=thumbv8m.main-none-eabi examples/metaprogramming/device.alloy
+build/alloyc test examples/metaprogramming/device.alloy
+```
+
+## Input and resource limits
+
+File names must be relative. The resolved path must remain under the
+calling source file's directory, including through symlinks. Standard
+input uses the working directory. Imported helpers resolve paths at their
+own definition. This restriction applies to `read_file`. Existing module
+imports have their own resolution rules. Generators have no file-writing,
+process or network API. Track generator inputs as dependencies in external
+build scripts.
+
+Limits are shared across a compilation. The interpreter allows 100,000
+steps, 256 nested expressions and blocks, 64 active helper calls and 65,536
+entries per list. It charges 16 MiB cumulatively for byte operations and
+list entries. This budget does not measure total compiler memory. Each file,
+allocation via `alloc`, XML document or generated source is limited to 1 MiB.
+Up to 1,024 syntax parses, 200,000 generated tokens and 200,000 inserted
+nodes are allowed. A generator can issue up to 32 warnings. Diagnostic
+messages may contain up to 4,096 bytes and cannot contain a zero byte.
