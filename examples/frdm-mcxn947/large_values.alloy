@@ -1,0 +1,142 @@
+// Values over 256 bytes travel through hidden pointers to private copies.
+// Each step returns false if a copy is missing, shared or corrupted.
+// Arrays stay small because recursion keeps several copies in 32 KiB of SRAM.
+Words :: struct { data: [100]u32; tag: u8; }
+Row :: struct { id: u8; cells: [80]u32; }
+Fault :: enum u8 { low, high }
+
+TABLE :: #run ramp();
+#shared seen: u32 = 0;
+
+ramp :: () -> [100]u32 {
+    mut out: [100]u32 = [0; 100];
+    mut i: u32 = 0;
+    while (i < 100) { out[i] = i; i += 1; }
+    return out;
+}
+
+offset :: (seed: u32) -> [100]u32 {
+    mut out := ramp();
+    mut i: usize = 0;
+    while (i < out.len) { out[i] += seed; i += 1; }
+    return out;
+}
+
+reversed :: (from: &[100]u32) -> [100]u32 {
+    mut out: [100]u32 = [0; 100];
+    mut i: usize = 0;
+    while (i < 100) { out[i] = from[99 - i]; i += 1; }
+    return out;
+}
+
+bump_first :: (mut words: [100]u32, by: u32) -> u32 {
+    words[0] += by;
+    return words[0] + words[99];
+}
+
+note_last :: (words: [100]u32) { atomic_store(seen, words[99]); }
+
+defer_then_replace :: (seed: u32) {
+    mut words := offset(seed);
+    defer note_last(words);
+    words = [7; 100];
+}
+
+wrap :: (seed: u32) -> Words { return Words.{offset(seed), 5}; }
+
+checked :: (seed: u32, limit: u32) -> Result(Words, Fault) {
+    if (seed > limit) { return .Err(.high); }
+    return .Ok(wrap(seed));
+}
+
+forward :: (seed: u32, limit: u32) -> Result([300]u16, Fault) {
+    words := checked(seed, limit)?;
+    mut out: [300]u16 = [9; 300];
+    if (words.data[99] == 99 + seed && words.tag == 5) { out[299] = 1; }
+    return .Ok(out);
+}
+
+descend :: (depth: u32, words: Words) -> Words {
+    if (depth == 0) { return words; }
+    mut next := words;
+    next.data[depth] += 1000;
+    return descend(depth - 1, next);
+}
+
+row :: (id: u8, seed: u32) -> Row {
+    mut cells: [80]u32 = [0; 80];
+    cells[79] = seed;
+    return Row.{id, cells};
+}
+
+assign_aliases :: (seed: u32) -> bool {
+    mut words := offset(seed);
+    words = reversed(&words);
+    return words[0] == 99 + seed && words[99] == seed && words[25] == 74 + seed;
+}
+
+// Passing TABLE moves it for the rest of a function, so read it elsewhere.
+table_first :: () -> u32 { return TABLE[0]; }
+constant_unchanged :: (seed: u32) -> bool {
+    return bump_first(TABLE, seed) == 99 + seed && table_first() == 0;
+}
+
+deferred_copy :: (seed: u32) -> bool {
+    defer_then_replace(seed);
+    return atomic_load(seen) == 99 + seed;
+}
+
+error_paths :: (seed: u32) -> bool {
+    mut good := false;
+    match (forward(seed, seed)) {
+        .Ok(out) => { good = out[299] == 1 && out[0] == 9; },
+        .Err(fault) => { return false; },
+    }
+    match (forward(seed, seed - 1)) {
+        .Ok(out) => { return false; },
+        .Err(fault) => { return good && fault == .high; },
+    }
+}
+
+recursive_copies :: (seed: u32) -> bool {
+    words := descend(3, wrap(seed));
+    return words.data[0] == seed && words.data[1] == 1001 + seed
+        && words.data[3] == 1003 + seed && words.data[4] == 4 + seed && words.tag == 5;
+}
+
+soa_rows :: (seed: u32) -> bool {
+    mut rows: #soa [2]Row = [row(1, seed), row(2, seed + 1)];
+    rows[0] = row(3, seed + 2);
+    return rows[0].id == 3 && rows[0].cells[79] == seed + 2
+        && rows[1].id == 2 && rows[1].cells[79] == seed + 1 && rows[1].cells[0] == 0;
+}
+
+// Return zero on success or the number of the first failing step.
+verify :: (seed: u32) -> u32 {
+    if (!assign_aliases(seed)) { return 1; }
+    if (!constant_unchanged(seed)) { return 2; }
+    if (!deferred_copy(seed)) { return 3; }
+    if (!error_paths(seed)) { return 4; }
+    if (!recursive_copies(seed)) { return 5; }
+    if (!soa_rows(seed)) { return 6; }
+    return 0;
+}
+
+// Read the seed back through volatile storage so it stays unknown at -O2.
+firmware :: (status: &mut u32) {
+    #unsafe {
+        volatile_store(&mut *status, 21);
+        failed := verify(volatile_load(&*status));
+        if (failed == 0) {
+            volatile_store(&mut *status, 0x414C4C59);
+        } else {
+            volatile_store(&mut *status, 0xBAD00 + failed);
+        }
+    }
+}
+
+#test mailbox :: () {
+    mut result: u32 = 0;
+    firmware(&mut result);
+    #assert(result == 0x414C4C59);
+}

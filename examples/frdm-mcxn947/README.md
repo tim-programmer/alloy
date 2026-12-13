@@ -78,6 +78,23 @@ it back through a volatile load, sums a slice and compares the result
 with a compile-time constant. A mismatch produces `0xBAD`. The host test
 uses a local word in place of the linker-allocated result location.
 
+## Large value check
+
+[large_values.alloy](large_values.alloy) passes and returns arrays, structs
+and results over 256 bytes, which the compiler moves through hidden pointers.
+It checks that copies stay independent across aliasing assignments, deferred
+calls, constants, errors, recursion and SoA rows. Start a fresh LinkServer
+session as [described below](#load-into-ram-with-linkserver), then run
+
+```sh
+build/alloyc project --target=thumbv8m.main-none-eabi
+timeout 30 arm-none-eabi-gdb -nx -batch build/alloy/thumbv8m.main-none-eabi/large_values.elf -x examples/frdm-mcxn947/large_values.gdb
+```
+
+Expect status `0x414c4c59`. A value of `0xbad01` through `0xbad06` gives the
+failing step in `verify`. The script also guards the memory below the stack
+and reports an overflow. Repeat with `project -g` to check unoptimized code.
+
 ## SysTick, red LED and UART demo
 
 Build the separate [blink image](blink.alloy) and run its host model from
