@@ -84,7 +84,8 @@ struct Bindings {
   }
 };
 std::unique_ptr<llvm::MemoryBuffer> header(const fs::path &path, Target target,
-                                           Text site, Diagnostics &diag) {
+                                           Text site, Diagnostics &diag,
+                                           Tree &tree) {
   std::vector<const char *> args{"-x", "c", "-std=c17", "-ffreestanding"};
   switch (target) {
   case Target::CortexM33:
@@ -114,6 +115,12 @@ std::unique_ptr<llvm::MemoryBuffer> header(const fs::path &path, Target target,
                              d, clang_defaultDiagnosticDisplayOptions())));
       clang_disposeDiagnostic(d);
     }
+    clang_getInclusions(
+        unit,
+        [](CXFile file, CXSourceLocation *, unsigned, CXClientData data) {
+          static_cast<Tree *>(data)->addInput(str(clang_getFileName(file)));
+        },
+        &tree);
     if (!diag.errors) {
       clang_visitChildren(
           clang_getTranslationUnitCursor(unit),
@@ -141,8 +148,15 @@ class Loader {
   fs::path entryDir;
   PackageImports packages;
   fs::path dependency(fs::path dir, Text name) {
-    if (packages.empty())
+    if (packages.empty()) {
       packages = resolvePackages(entryDir, PackageMode::Import);
+      // Only the root package has a lockfile that affects resolution.
+      for (auto &[dir, edges] : packages) {
+        merged.addInput((dir / "alloy.json").string());
+        if (fs::exists(dir / "alloy.lock"))
+          merged.addInput((dir / "alloy.lock").string());
+      }
+    }
     while (!packages.contains(dir) && dir.has_relative_path())
       dir = dir.parent_path();
     if (!packages.contains(dir) || !packages.at(dir).contains(name))
@@ -190,7 +204,7 @@ class Loader {
       }
       std::unique_ptr<llvm::MemoryBuffer> buffer;
       if (n.kind == "c-import")
-        buffer = header(file, target, n.span, diag);
+        buffer = header(file, target, n.span, diag, merged);
       else if (diag.documents && diag.documents->contains(file.string()))
         buffer = llvm::MemoryBuffer::getMemBufferCopy(
             diag.documents->at(file.string()), file.string());
@@ -202,6 +216,8 @@ class Loader {
         }
         buffer = std::move(*input);
       }
+      if (n.kind == "import")
+        merged.addInput(file.string());
       if (diag.errors)
         return;
       Text input = buffer->getBuffer();
@@ -242,6 +258,8 @@ public:
     std::error_code ec;
     auto file = fs::weakly_canonical(fs::absolute(path, ec), ec);
     entryDir = file.parent_path();
+    if (path != "-")
+      merged.addInput(file.string());
     visit(std::move(tree), file);
     merged.root = merged.nodes.size();
     merged.nodes.push_back({"module", {}, span, std::move(items)});

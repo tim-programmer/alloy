@@ -17,14 +17,29 @@ struct Diagnostics {
   unsigned errors = 0;
   const std::map<std::string, std::string> *documents = nullptr;
   bool silent = false;
-  void error(Text span, const llvm::Twine &message) {
-    if (++errors > 20 || silent)
-      return;
-    auto start = llvm::SMLoc::getFromPointer(span.data());
-    auto end = llvm::SMLoc::getFromPointer(span.data() + span.size());
-    source.PrintMessage(llvm::errs(), start, llvm::SourceMgr::DK_Error, message,
-                        {llvm::SMRange(start, end)}, {}, false);
-  }
+  // Where generated source came from. Inputs map copied bytes to the file
+  // they were read from. Parts hold the generation site of each declaration,
+  // innermost call first.
+  struct Generated {
+    struct Input {
+      size_t at, size;
+      const char *from;
+    };
+    struct Part {
+      size_t at;
+      std::vector<Text> sites;
+    };
+    Text text;
+    std::vector<Input> inputs = {};
+    std::vector<Part> parts = {};
+  };
+  std::map<const char *, Generated, std::less<>> generated = {};
+  void error(Text span, const llvm::Twine &message);
+  void note(const char *at, const llvm::Twine &message);
+  void previous(Text span);
+
+private:
+  void explain(Text span);
 };
 
 enum class Kind {
@@ -59,6 +74,9 @@ struct Node {
 struct Tree {
   std::vector<Node> nodes;
   Id root;
+  // Files that determined this tree, in the order they were first read.
+  std::vector<std::string> inputs = {};
+  void addInput(const std::string &path);
   void dump() const;
 };
 Tree parse(const std::vector<Token> &tokens, Diagnostics &diag);

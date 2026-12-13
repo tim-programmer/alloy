@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <fstream>
 #include <libxml/parser.h>
+#include <llvm/ADT/StringExtras.h>
 #include <llvm/Support/SaveAndRestore.h>
 #include <memory>
 #include <set>
@@ -22,16 +23,38 @@ struct Decl {
 struct TypeInfo {
   Id type;
 };
+// Text copied from an input file remembers where each piece came from, so a
+// later error in generated code can point back at the input.
+struct Blob : std::string {
+  using std::string::string;
+  using std::string::operator=;
+  Blob(std::string s) : std::string(std::move(s)) {}
+  explicit Blob(Text s) : std::string(s) {}
+  std::vector<Diagnostics::Generated::Input> origins;
+};
+// The chain of generator calls that produced a value, innermost first.
+struct Frame {
+  Text site;
+  std::shared_ptr<const Frame> caller;
+};
+using Trace = std::shared_ptr<const Frame>;
+// Source of one declaration assembled from validated parts.
+struct Fragment {
+  Blob code;
+  Trace trace;
+};
 struct Sequence;
-using Bytes = std::shared_ptr<std::string>;
+using Bytes = std::shared_ptr<Blob>;
+using Declaration = std::shared_ptr<const Fragment>;
 using List = std::shared_ptr<Sequence>;
 using Syntax = std::shared_ptr<const Tree>;
 // Aliasing shared pointers keep the document alive for child nodes.
 using Element = std::shared_ptr<xmlNode>;
-using Value =
-    std::variant<uint64_t, bool, Bytes, Decl, TypeInfo, List, Syntax, Element>;
+using Value = std::variant<uint64_t, bool, Bytes, Decl, TypeInfo, List, Syntax,
+                           Element, Declaration>;
 struct Sequence {
   std::vector<Value> items;
+  unsigned nesting = 1;
 };
 struct Binding {
   Value value;
@@ -61,13 +84,43 @@ class Generator {
   List declarations = std::make_shared<Sequence>();
   std::vector<Id> items;
   std::vector<Node> generated;
-  size_t steps = 100000, bytes = 16 * 1024 * 1024, outputs = 0,
-         tokensLeft = 200000;
+  // Device descriptions have a separate budget because they can exceed all
+  // other generator input by orders of magnitude.
+  static constexpr size_t fileLimit = 1024 * 1024,
+                          documentLimit = 32 * 1024 * 1024;
+  size_t steps = 2000000, bytes = 16 * 1024 * 1024, outputs = 0,
+         tokensLeft = 200000, documentBytes = documentLimit;
   unsigned depth = 0;
+  Trace trace;
+  struct File {
+    Text text;
+    unsigned buffer;
+    Element document;
+  };
+  std::map<std::string, File> files;
+  std::vector<std::string> inputs;
 
-  [[noreturn]] void fail(Id id, Text why) {
+  [[noreturn]] void fail(Id id, Text why,
+                         std::initializer_list<const Blob *> about = {}) {
     diag.error(nodes[id].span, llvm::StringRef(why));
+    unsigned shown = 0;
+    for (auto blob : about)
+      for (auto &piece : blob->origins)
+        if (shown++ < 3)
+          diag.note(piece.from, "input is here");
+    callers(trace);
     throw Failed{};
+  }
+  [[noreturn]] void fail(Id id, Text why, const Element &element) {
+    diag.error(nodes[id].span, llvm::StringRef(why));
+    if (auto at = position(element.get()))
+      diag.note(at, "input is here");
+    callers(trace);
+    throw Failed{};
+  }
+  void callers(Trace at) {
+    for (unsigned i = 0; at && i < 8; ++i, at = at->caller)
+      diag.note(at->site.data(), "called from here");
   }
   void step(Id id) {
     if (!steps)
@@ -81,7 +134,37 @@ class Generator {
   }
   Bytes string(Id id, Text value) {
     charge(id, value.size() + 1);
-    return std::make_shared<std::string>(value);
+    return std::make_shared<Blob>(value);
+  }
+  // Copy a range together with the origins of its bytes.
+  Bytes slice(Id id, const Blob &from, size_t at, size_t size) {
+    auto out = string(id, Text(from).substr(at, size));
+    for (auto piece : from.origins) {
+      auto begin = std::max(piece.at, at);
+      auto end = std::min(piece.at + piece.size, at + size);
+      if (begin < end)
+        origin(id, *out, begin - at, end - begin,
+               piece.from + (begin - piece.at));
+    }
+    return out;
+  }
+  void origin(Id id, Blob &to, size_t at, size_t size, const char *from) {
+    if (!to.origins.empty()) {
+      auto &last = to.origins.back();
+      if (last.at + last.size == at && last.from + last.size == from) {
+        last.size += size;
+        return;
+      }
+    }
+    charge(id, sizeof(to.origins[0]));
+    to.origins.push_back({at, size, from});
+  }
+  void extend(Id id, Blob &to, const Blob &from) {
+    charge(id, from.size());
+    auto base = to.size();
+    to += from;
+    for (auto piece : from.origins)
+      origin(id, to, base + piece.at, piece.size, piece.from);
   }
   template <typename T> const T &as(Id id, const Value &v, Text what) {
     if (auto p = std::get_if<T>(&v))
@@ -94,10 +177,10 @@ class Generator {
   bool boolean(Id id, const Value &v) {
     return as<bool>(id, v, "expected boolean");
   }
-  const std::string &text(Id id, const Value &v) {
+  const Blob &text(Id id, const Value &v) {
     return *as<Bytes>(id, v, "expected string or byte buffer");
   }
-  uint64_t number(Id id, Text value) {
+  uint64_t number(Id id, Text value, const Blob *source = nullptr) {
     bool hex = value.starts_with("0x");
     if (hex)
       value.remove_prefix(2);
@@ -105,7 +188,8 @@ class Generator {
     auto [last, ec] =
         std::from_chars(value.begin(), value.end(), result, hex ? 16 : 10);
     if (ec != std::errc{} || last != value.end())
-      fail(id, "invalid or out-of-range generator integer");
+      source ? fail(id, "invalid or out-of-range generator integer", {source})
+             : fail(id, "invalid or out-of-range generator integer");
     return result;
   }
   Binding *lookup(Text key) {
@@ -121,8 +205,10 @@ class Generator {
     auto buffer = diag.source.FindBufferContainingLoc(location(id));
     return diag.source.getMemoryBuffer(buffer)->getBufferIdentifier().str();
   }
-  Bytes readFile(Id id, const std::string &name) {
-    if (name.empty() || name.contains('\0') || fs::path(name).is_absolute())
+  // Each file is read once, so every use in a compilation sees the same bytes.
+  File &open(Id id, const Blob &name, size_t limit) {
+    if (name.empty() || name.contains('\0') ||
+        fs::path(Text(name)).is_absolute())
       fail(id, "expected a source-relative file name");
     std::error_code ec;
     auto file = filename(id);
@@ -130,24 +216,67 @@ class Generator {
                                   : fs::canonical(file, ec).parent_path();
     if (ec)
       fail(id, "cannot resolve generator source directory");
-    auto path = fs::canonical(base / name, ec);
+    auto path = fs::canonical(base / Text(name), ec);
     auto relative = path.lexically_relative(base);
     if (ec || relative.empty() || *relative.begin() == ".." ||
         !fs::is_regular_file(path, ec))
       fail(id, "expected a regular file inside the source directory");
     auto size = fs::file_size(path, ec);
-    if (ec || size > 1024 * 1024)
-      fail(id, "generator file exceeds 1 MiB");
-    charge(id, size + 1);
-    auto contents = std::make_shared<std::string>(size, '\0');
-    std::ifstream input(path, std::ios::binary);
-    if (!input.read(contents->data(), size) ||
-        input.peek() != std::char_traits<char>::eof())
-      fail(id, "could not read generator input");
-    return contents;
+    if (ec || size > limit)
+      fail(id,
+           "generator file exceeds " + std::to_string(limit >> 20) + " MiB");
+    auto [entry, fresh] = files.try_emplace(path.string());
+    if (fresh) {
+      std::string contents(size, '\0');
+      std::ifstream input(path, std::ios::binary);
+      if (!input.read(contents.data(), size) ||
+          input.peek() != std::char_traits<char>::eof())
+        fail(id, "could not read generator input");
+      auto buffer =
+          llvm::MemoryBuffer::getMemBufferCopy(contents, path.string());
+      entry->second.text = Text(buffer->getBuffer());
+      entry->second.buffer =
+          diag.source.AddNewSourceBuffer(std::move(buffer), {});
+    }
+    // Record the name used to reach the file, which may be a symlink.
+    auto opened = (base / Text(name)).string();
+    if (std::ranges::find(inputs, opened) == inputs.end())
+      inputs.push_back(opened);
+    if (entry->second.text.size() > limit)
+      fail(id,
+           "generator file exceeds " + std::to_string(limit >> 20) + " MiB");
+    return entry->second;
+  }
+  Bytes readFile(Id id, const Blob &name) {
+    auto &file = open(id, name, fileLimit);
+    auto out = string(id, file.text);
+    if (!file.text.empty() && !file.text.contains('\0'))
+      origin(id, *out, 0, out->size(), file.text.data());
+    return out;
+  }
+  Value readDocument(Id id, const Blob &name) {
+    auto &file = open(id, name, documentLimit);
+    if (!file.document) {
+      if (file.text.size() > documentBytes)
+        fail(id, "generator XML budget exceeded");
+      documentBytes -= file.text.size();
+      file.document = document(id, file.text, file.buffer);
+    }
+    return file.document;
   }
 
-  Syntax syntax(Id id, const std::string &code) {
+  std::vector<Text> sites(Id id, Trace at) {
+    std::vector<Text> out{nodes[id].span};
+    for (; at && out.size() < 8; at = at->caller)
+      out.push_back(at->site);
+    charge(id, out.size() * sizeof(Text));
+    return out;
+  }
+  Syntax syntax(Id id, const Blob &code) {
+    return syntax(id, code, {{0, sites(id, trace)}});
+  }
+  Syntax syntax(Id id, const Blob &code,
+                std::vector<Diagnostics::Generated::Part> parts) {
     if (++outputs > 1024 || code.size() > 1024 * 1024 || code.contains('\0'))
       fail(id, "invalid or excessive generated source");
     charge(id, code.size() + 1);
@@ -158,6 +287,8 @@ class Generator {
     auto buffer = llvm::MemoryBuffer::getMemBufferCopy(code, label);
     auto source = buffer->getBuffer();
     diag.source.AddNewSourceBuffer(std::move(buffer), loc);
+    diag.generated[source.data()] = {Text(source), code.origins,
+                                     std::move(parts)};
     auto tokens = lex(Text(source), diag);
     if (diag.errors)
       throw Failed{};
@@ -178,9 +309,49 @@ class Generator {
     }
     return tree;
   }
+  // Parse neighbouring declarations together. A large device description
+  // would otherwise need one source buffer per constant.
+  void insert(Id id, const std::vector<Value> &list) {
+    Blob code;
+    std::vector<Diagnostics::Generated::Part> parts;
+    auto flush = [&] {
+      if (parts.empty())
+        return;
+      auto count = parts.size();
+      auto tree = syntax(id, std::exchange(code, {}), std::exchange(parts, {}));
+      if (tree->nodes[tree->root].children.size() != count)
+        fail(id, "malformed structured declaration");
+      splice(id, tree);
+    };
+    for (auto &item : list) {
+      step(id);
+      auto decl = std::get_if<Declaration>(&item);
+      if (!decl) {
+        flush();
+        insert(id, item);
+        continue;
+      }
+      if (code.size() + (*decl)->code.size() > fileLimit / 2)
+        flush();
+      parts.push_back({code.size(), {}});
+      for (auto at = (*decl)->trace; at && parts.back().sites.size() < 8;
+           at = at->caller)
+        parts.back().sites.push_back(at->site);
+      charge(id, parts.back().sites.size() * sizeof(Text));
+      extend(id, code, (*decl)->code);
+    }
+    flush();
+  }
   void insert(Id id, const Value &v) {
-    Syntax tree = std::holds_alternative<Syntax>(v) ? std::get<Syntax>(v)
-                                                    : syntax(id, text(id, v));
+    if (auto list = std::get_if<List>(&v))
+      insert(id, (*list)->items);
+    else if (std::holds_alternative<Declaration>(v))
+      insert(id, std::vector<Value>{v});
+    else
+      splice(id, std::holds_alternative<Syntax>(v) ? std::get<Syntax>(v)
+                                                   : syntax(id, text(id, v)));
+  }
+  void splice(Id id, const Syntax &tree) {
     if (generated.size() + tree->nodes.size() > 200000)
       fail(id, "generated node limit exceeded");
     auto base = nodes.size() + generated.size();
@@ -310,6 +481,11 @@ class Generator {
     charge(id, sizeof(Value));
     if (list->items.size() >= 65536)
       fail(id, "generator sequence limit exceeded");
+    if (auto inner = std::get_if<List>(&item)) {
+      list->nesting = std::max(list->nesting, (*inner)->nesting + 1);
+      if (list->nesting > 64)
+        fail(id, "generator list nesting limit exceeded");
+    }
     list->items.push_back(std::move(item));
   }
   Decl declaration(Id id, const Value &arg) {
@@ -338,25 +514,97 @@ class Generator {
     }
     return list;
   }
-  Element xml(Id id, const std::string &input) {
-    if (input.size() > 1024 * 1024 || input.contains('\0') ||
-        input.contains("<!DOCTYPE"))
+  // Map an element to its tag in the file it was read from, if known.
+  const char *position(const xmlNode *element) {
+    auto buffer = static_cast<unsigned>(
+        reinterpret_cast<uintptr_t>(element->doc->_private));
+    auto line = xmlGetLineNo(element);
+    if (!buffer || line <= 0)
+      return nullptr;
+    auto start = diag.source.FindLocForLineAndColumn(buffer, line, 1);
+    if (!start.isValid())
+      return nullptr;
+    auto at = start.getPointer();
+    Text rest(at, diag.source.getMemoryBuffer(buffer)->getBufferEnd() - at);
+    rest = rest.substr(0, 4096);
+    auto tag = "<" + std::string(reinterpret_cast<const char *>(element->name));
+    auto found = rest.find(tag);
+    return at + (found == Text::npos ? 0 : found);
+  }
+  Bytes content(Id id, const xmlNode *element, Text value) {
+    auto out = string(id, value);
+    auto at = position(element);
+    if (!at || value.empty())
+      return out;
+    auto buffer = static_cast<unsigned>(
+        reinterpret_cast<uintptr_t>(element->doc->_private));
+    Text rest(at, diag.source.getMemoryBuffer(buffer)->getBufferEnd() - at);
+    // Entities and comments can make the text differ from the file. The tag
+    // is then the best available position.
+    auto begin = rest.find_first_not_of(" \t\r\n", rest.find('>') + 1);
+    bool exact = begin != Text::npos && rest.substr(begin).starts_with(value);
+    origin(id, *out, 0, out->size(), exact ? at + begin : at);
+    return out;
+  }
+  Element xml(Id id, const Blob &input) {
+    if (input.size() > fileLimit)
       fail(id, "expected UTF-8 XML without a DTD, up to 1 MiB");
+    unsigned buffer = 0;
+    if (input.origins.size() == 1 && input.origins[0].size == input.size()) {
+      auto from = input.origins[0].from;
+      auto id = diag.source.FindBufferContainingLoc(
+          llvm::SMLoc::getFromPointer(from));
+      if (diag.source.getMemoryBuffer(id)->getBufferStart() == from)
+        buffer = id;
+    }
+    return document(id, input, buffer);
+  }
+  Element document(Id id, Text input, unsigned buffer) {
+    if (input.contains('\0') || input.contains("<!DOCTYPE"))
+      fail(id, "expected UTF-8 XML without a DTD");
     // No DTD processing, entity substitution, XInclude or external resources.
-    int options = XML_PARSE_NONET | XML_PARSE_NOERROR | XML_PARSE_NOWARNING;
+    int options = XML_PARSE_NONET | XML_PARSE_NOERROR | XML_PARSE_NOWARNING |
+                  XML_PARSE_BIG_LINES;
 #if LIBXML_VERSION >= 21300
     options |= XML_PARSE_NO_XXE;
 #endif
+    xmlResetLastError();
     std::shared_ptr<xmlDoc> doc(
         xmlReadMemory(input.data(), input.size(), nullptr, "UTF-8", options),
         xmlFreeDoc);
     if (!doc || doc->intSubset || doc->extSubset ||
-        !xmlDocGetRootElement(doc.get()))
-      fail(id, "invalid generator XML");
+        !xmlDocGetRootElement(doc.get())) {
+      Blob where;
+      auto problem = xmlGetLastError();
+      if (buffer && problem && problem->line > 0)
+        if (auto at =
+                diag.source.FindLocForLineAndColumn(buffer, problem->line, 1);
+            at.isValid())
+          where.origins.push_back({0, 0, at.getPointer()});
+      fail(id, "invalid generator XML", {&where});
+    }
+    doc->_private = reinterpret_cast<void *>(static_cast<uintptr_t>(buffer));
     return Element(doc, xmlDocGetRootElement(doc.get()));
   }
   Value children(Id id, Text op, const Value &parent, const std::string &name) {
     auto &element = as<Element>(id, parent, "expected XML element");
+    if (op == "xml_attribute") {
+      for (auto attribute = element->properties; attribute;
+           attribute = attribute->next) {
+        step(id);
+        if (name != reinterpret_cast<const char *>(attribute->name))
+          continue;
+        auto value = std::unique_ptr<xmlChar, decltype(xmlFree)>(
+            xmlNodeListGetString(element->doc, attribute->children, 1),
+            xmlFree);
+        auto out = string(
+            id, value ? Text(reinterpret_cast<const char *>(value.get())) : "");
+        if (auto at = position(element.get()); at && !out->empty())
+          origin(id, *out, 0, out->size(), at);
+        return out;
+      }
+      return string(id, "");
+    }
     auto found = std::make_shared<Sequence>();
     for (auto child = element->children; child; child = child->next) {
       step(id);
@@ -367,7 +615,7 @@ class Generator {
     if (op == "xml_children")
       return found;
     if (found->items.size() != 1)
-      fail(id, "expected exactly one XML child named " + name);
+      fail(id, "expected exactly one XML child named " + name, element);
     if (op == "xml_child")
       return found->items.front();
     auto node = std::get<Element>(found->items.front());
@@ -376,12 +624,174 @@ class Generator {
       if (part->type == XML_COMMENT_NODE)
         continue;
       if (part->type != XML_TEXT_NODE && part->type != XML_CDATA_SECTION_NODE)
-        fail(id, "expected plain XML text");
+        fail(id, "expected plain XML text", node);
       Text piece(reinterpret_cast<const char *>(part->content));
       charge(id, piece.size());
       *content += piece;
     }
-    return string(id, Text(llvm::StringRef(*content).trim()));
+    return this->content(id, node.get(),
+                         Text(llvm::StringRef(*content).trim()));
+  }
+
+  // Structured declarations. Every part is validated or escaped here, so
+  // data can never introduce additional syntax.
+  std::string typeText(Id id, const Value &v) {
+    if (auto info = std::get_if<TypeInfo>(&v))
+      return inspect().layouts[info->type].name;
+    if (auto d = std::get_if<Decl>(&v)) {
+      auto &n = nodes[d->id];
+      if (n.kind != "struct" && n.kind != "enum" && n.kind != "union")
+        fail(id, "expected a type declaration");
+      return std::string(n.value);
+    }
+    auto &s = text(id, v);
+    if (s.empty() ||
+        s.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWX"
+                            "YZ0123456789_[]&*.,()# ") != Text::npos)
+      fail(id, "invalid generated type '" + printable(s) + "'", {&s});
+    return s;
+  }
+  static std::string printable(Text s) {
+    std::string out;
+    for (unsigned char c : s.substr(0, 80))
+      out += c >= ' ' && c != 0x7f ? static_cast<char>(c) : '?';
+    return out + (s.size() > 80 ? "..." : "");
+  }
+  const Blob &identifier(Id id, const Value &v) {
+    auto &s = text(id, v);
+    if (!isIdentifier(s))
+      fail(id, "invalid generated identifier '" + printable(s) + "'", {&s});
+    return s;
+  }
+  Bytes quote(Id id, const Blob &s) {
+    charge(id, 2 * s.size() + 2);
+    auto result = std::make_shared<Blob>(1, '"');
+    for (char ch : s) {
+      switch (ch) {
+      case '\n':
+        *result += "\\n";
+        break;
+      case '\r':
+        *result += "\\r";
+        break;
+      case '\t':
+        *result += "\\t";
+        break;
+      case '\0':
+        *result += "\\0";
+        break;
+      case '"':
+      case '\\':
+        *result += '\\';
+        [[fallthrough]];
+      default:
+        *result += ch;
+      }
+    }
+    *result += '"';
+    if (!s.origins.empty())
+      origin(id, *result, 0, result->size(), s.origins.front().from);
+    return result;
+  }
+  void literal(Id id, Blob &to, const Value &v) {
+    step(id);
+    if (auto n = std::get_if<uint64_t>(&v))
+      extend(id, to, std::to_string(*n));
+    else if (auto b = std::get_if<bool>(&v))
+      extend(id, to, *b ? "true" : "false");
+    else if (auto s = std::get_if<Bytes>(&v))
+      extend(id, to, *quote(id, **s));
+    else if (auto list = std::get_if<List>(&v)) {
+      to += '[';
+      for (size_t i = 0; i < (*list)->items.size(); ++i) {
+        if (i)
+          extend(id, to, ", ");
+        literal(id, to, (*list)->items[i]);
+      }
+      to += ']';
+    } else
+      fail(id, "expected integer, boolean, string or list value");
+  }
+  Value declare(Id id, Text op, const std::vector<Value> &args) {
+    auto result = std::make_shared<Fragment>();
+    result->trace = std::make_shared<Frame>(nodes[id].span, trace);
+    auto &code = result->code;
+    auto &name = identifier(id, args[0]);
+    auto add = [&](Text s) { extend(id, code, Blob(s)); };
+    auto &list = op == "table_decl" || op == "struct_decl" || op == "enum_decl"
+                     ? as<List>(id, args.back(), "expected a list")->items
+                     : args;
+    if (op == "register_decl") {
+      auto &access = text(id, args[1]);
+      if (access != "ro" && access != "wo" && access != "rw")
+        fail(id, "register access must be ro, wo or rw", {&access, &name});
+      auto type = typeText(id, args[3]);
+      if (type != "u8" && type != "u16" && type != "u32")
+        fail(id, "register type must be u8, u16 or u32", {&name});
+      auto address = integer(id, args[2]);
+      auto width = type == "u8" ? 1 : type == "u16" ? 2 : 4;
+      if (!address || address > UINT32_MAX || address % width)
+        fail(id, "expected a nonzero aligned 32-bit register address", {&name});
+      add("#register(" + std::string(access) + ", " + "0x" +
+          llvm::utohexstr(address) + ") ");
+      extend(id, code, name);
+      add(": " + type + ";\n");
+      return Declaration(result);
+    }
+    extend(id, code, name);
+    if (op == "constant_decl") {
+      auto inferred = std::get_if<Bytes>(&args[1]);
+      if (inferred && (*inferred)->empty())
+        add(" :: ");
+      else
+        add(": " + typeText(id, args[1]) + " : ");
+      literal(id, code, args[2]);
+      add(";\n");
+      return Declaration(result);
+    }
+    if (op == "table_decl") {
+      add(": [" + std::to_string(list.size()) + "]" + typeText(id, args[1]) +
+          " = ");
+      literal(id, code, args[2]);
+      add(";\n");
+      return Declaration(result);
+    }
+    bool record = op == "struct_decl";
+    if (record)
+      add(" :: struct {");
+    else {
+      auto &storage = text(id, args[1]);
+      if (storage != "u8" && storage != "u16" && storage != "u32" &&
+          storage != "u64")
+        fail(id, "enum storage must be u8, u16, u32 or u64", {&storage, &name});
+      if (list.empty())
+        fail(id, "enum needs at least one member", {&name});
+      add(" :: enum " + std::string(storage) + " {");
+    }
+    std::map<Text, const Blob *> seen;
+    for (auto &item : list) {
+      step(id);
+      auto pair = std::get_if<List>(&item);
+      if (!pair || (*pair)->items.size() != 2)
+        fail(id, record ? "expected [name, type] field"
+                        : "expected [name, value] enum member");
+      auto &parts = (*pair)->items;
+      auto &key = identifier(id, parts[0]);
+      auto [known, added] = seen.emplace(key, &key);
+      if (!added)
+        fail(id,
+             std::string(record ? "duplicate field '" : "duplicate member '") +
+                 key + "'",
+             {&key, known->second});
+      add(" ");
+      extend(id, code, key);
+      if (record)
+        add(": " + typeText(id, parts[1]) + ";");
+      else
+        add(" = " + std::to_string(integer(id, parts[1])) + ",");
+    }
+    add(" }\n");
+    return Declaration(result);
   }
   struct Returned {
     Value value;
@@ -398,6 +808,8 @@ class Generator {
     for (size_t i = 0; i < args.size(); ++i)
       parameters.emplace(nodes[parts[i]].value, Binding{args[i], false});
     // A helper sees only its parameters, local scopes and module declarations.
+    llvm::SaveAndRestore chain(
+        trace, Trace(std::make_shared<Frame>(nodes[id].span, trace)));
     auto caller = std::exchange(scopes, {});
     try {
       block(parts.back(), std::move(parameters));
@@ -409,15 +821,18 @@ class Generator {
   }
   static const std::map<Text, unsigned> &builtins() {
     static const std::map<Text, unsigned> arities{
-        {"target", 0},    {"pointer_bits", 0}, {"declarations", 0},
-        {"type_info", 1}, {"decl", 1},         {"fields", 1},
-        {"params", 1},    {"variants", 1},     {"str", 1},
-        {"parse_int", 1}, {"trim", 1},         {"lower", 1},
-        {"upper", 1},     {"contains", 2},     {"split", 2},
-        {"replace", 3},   {"identifier", 1},   {"quote", 1},
-        {"alloc", 1},     {"read_file", 1},    {"byte_array", 1},
-        {"syntax", 1},    {"xml", 1},          {"xml_children", 2},
-        {"xml_child", 2}, {"xml_text", 2},     {"board", 0}};
+        {"target", 0},     {"pointer_bits", 0},  {"declarations", 0},
+        {"type_info", 1},  {"decl", 1},          {"fields", 1},
+        {"params", 1},     {"variants", 1},      {"str", 1},
+        {"parse_int", 1},  {"trim", 1},          {"lower", 1},
+        {"upper", 1},      {"contains", 2},      {"split", 2},
+        {"replace", 3},    {"identifier", 1},    {"quote", 1},
+        {"alloc", 1},      {"read_file", 1},     {"byte_array", 1},
+        {"syntax", 1},     {"xml", 1},           {"xml_children", 2},
+        {"xml_child", 2},  {"xml_text", 2},      {"board", 0},
+        {"read_xml", 1},   {"xml_attribute", 2}, {"constant_decl", 3},
+        {"table_decl", 3}, {"register_decl", 4}, {"struct_decl", 2},
+        {"enum_decl", 3}};
     return arities;
   }
   Value call(Id id) {
@@ -466,9 +881,11 @@ class Generator {
         return uint64_t(target == Target::Host ? sizeof(void *) * 8 : 32);
       return string(id, targetName(target));
     }
-    if (op == "xml_child" || op == "xml_children" || op == "xml_text") {
+    if (op == "xml_child" || op == "xml_children" || op == "xml_text" ||
+        op == "xml_attribute")
       return children(id, op, args[0], text(id, args[1]));
-    }
+    if (op.ends_with("_decl"))
+      return declare(id, op, args);
     auto &arg = args.front();
     if (op == "fields" || op == "variants" || op == "params" || op == "decl")
       return reflect(id, op, arg);
@@ -484,22 +901,26 @@ class Generator {
       if (n > 1024 * 1024)
         fail(id, "generator buffer exceeds 1 MiB");
       charge(id, n + 1);
-      return std::make_shared<std::string>(n, '\0');
+      return std::make_shared<Blob>(n, '\0');
     }
     auto &s = text(id, arg);
     charge(id, s.size());
     if (op == "xml")
       return xml(id, s);
+    if (op == "read_xml")
+      return readDocument(id, s);
     if (op == "read_file")
       return readFile(id, s);
     if (op == "syntax")
       return syntax(id, s);
     if (op == "parse_int")
-      return number(id, s);
-    if (op == "trim")
-      return string(id, Text(llvm::StringRef(s).trim()));
+      return number(id, s, &s);
+    if (op == "trim") {
+      auto piece = llvm::StringRef(s).trim();
+      return slice(id, s, piece.data() - s.data(), piece.size());
+    }
     if (op == "upper" || op == "lower") {
-      auto copy = string(id, s);
+      auto copy = slice(id, s, 0, s.size());
       for (auto &ch : *copy) {
         if (op == "upper" && ch >= 'a' && ch <= 'z')
           ch -= 'a' - 'A';
@@ -509,8 +930,7 @@ class Generator {
       return copy;
     }
     if (op == "identifier") {
-      if (!isIdentifier(s))
-        fail(id, "invalid generated identifier");
+      identifier(id, arg);
       return arg;
     }
     if (op == "contains" || op == "split" || op == "replace") {
@@ -524,17 +944,13 @@ class Generator {
       size_t pos = 0;
       while (true) {
         auto end = s.find(sep, pos);
-        auto piece = Text(s).substr(pos, end - pos);
+        auto piece = slice(id, s, pos, std::min(end, s.size()) - pos);
         if (op == "split")
-          append(id, parts, string(id, piece));
+          append(id, parts, piece);
         else {
-          charge(id, piece.size());
-          *result += piece;
-          if (end != Text::npos) {
-            auto &replacement = text(id, args[2]);
-            charge(id, replacement.size());
-            *result += replacement;
-          }
+          extend(id, *result, *piece);
+          if (end != Text::npos)
+            extend(id, *result, text(id, args[2]));
         }
         if (end == Text::npos)
           break;
@@ -544,34 +960,8 @@ class Generator {
         return parts;
       return result;
     }
-    if (op == "quote") {
-      charge(id, 2 * s.size() + 2);
-      auto result = std::make_shared<std::string>(1, '"');
-      for (char ch : s) {
-        switch (ch) {
-        case '\n':
-          *result += "\\n";
-          break;
-        case '\r':
-          *result += "\\r";
-          break;
-        case '\t':
-          *result += "\\t";
-          break;
-        case '\0':
-          *result += "\\0";
-          break;
-        case '"':
-        case '\\':
-          *result += '\\';
-          [[fallthrough]];
-        default:
-          *result += ch;
-        }
-      }
-      *result += '"';
-      return result;
-    }
+    if (op == "quote")
+      return quote(id, s);
     if (op == "byte_array") {
       charge(id, s.size() * 4);
       auto result = string(id, "[");
@@ -597,6 +987,8 @@ class Generator {
         equal = t->type == std::get<TypeInfo>(rhs).type;
       else if (auto n = std::get_if<uint64_t>(&lhs))
         equal = *n == integer(id, rhs);
+      else if (auto node = std::get_if<Element>(&lhs))
+        equal = *node == std::get<Element>(rhs);
       else {
         auto &s = text(id, lhs);
         charge(id, s.size());
@@ -607,8 +999,16 @@ class Generator {
     if (op == "+" && std::holds_alternative<Bytes>(lhs)) {
       auto &s = text(id, lhs);
       auto &t = text(id, rhs);
-      charge(id, s.size() + t.size() + 1);
-      return std::make_shared<std::string>(s + t);
+      auto out = slice(id, s, 0, s.size());
+      extend(id, *out, t);
+      return out;
+    }
+    if (op == "+" && std::holds_alternative<List>(lhs)) {
+      auto out = std::make_shared<Sequence>();
+      for (auto side : {&lhs, &rhs})
+        for (auto &item : as<List>(id, *side, "expected list")->items)
+          append(id, out, item);
+      return out;
     }
     auto a = integer(id, lhs), b = integer(id, rhs);
     if (op == "<")
@@ -670,7 +1070,13 @@ class Generator {
       if (!op.starts_with('"'))
         return number(id, op);
       charge(id, op.size());
-      return std::make_shared<std::string>(decodeString(op));
+      return std::make_shared<Blob>(decodeString(op));
+    }
+    if (n.kind == "elements" && op.empty()) {
+      auto list = std::make_shared<Sequence>();
+      for (auto item : c)
+        append(id, list, eval(item));
+      return list;
     }
     if (n.kind == "call")
       return call(id);
@@ -697,7 +1103,7 @@ class Generator {
           nodes[c[2]].kind == "omitted" ? s.size() : integer(id, eval(c[2]));
       if (begin > end || end > s.size())
         fail(id, "generator slice out of bounds");
-      return string(id, Text(s).substr(begin, end - begin));
+      return slice(id, s, begin, end - begin);
     }
     if (n.kind == "unary" && op == "!")
       return !boolean(id, eval(c[0]));
@@ -724,6 +1130,13 @@ class Generator {
     auto op = n.value.substr(0, n.value.size() - 1);
     auto rhs = eval(n.children[1]);
     if (!indexed) {
+      // Extend an unshared list in place so that building one stays linear.
+      auto list = std::get_if<List>(&dest->value);
+      if (op == "+" && list && list->use_count() == 1) {
+        for (auto &item : as<List>(id, rhs, "expected list")->items)
+          append(id, *list, item);
+        return;
+      }
       if (!op.empty())
         rhs = binary(id, op, dest->value, rhs);
       if (dest->value.index() != rhs.index())
@@ -743,7 +1156,7 @@ class Generator {
     // Bindings and iteration snapshots have value semantics.
     auto &storage = std::get<Bytes>(dest->value);
     if (storage.use_count() > 1)
-      storage = string(id, s);
+      storage = slice(id, s, 0, s.size());
     (*storage)[i] = static_cast<char>(byte);
   }
   void loop(Id id) {
@@ -787,7 +1200,7 @@ class Generator {
       return;
     }
     if (n.value != "#warning")
-      fail(id, message);
+      fail(id, message, {&message});
     if (++warnings > 32)
       fail(id, "generator warning limit exceeded");
     diag.source.PrintMessage(llvm::errs(), location(id),
@@ -899,6 +1312,8 @@ public:
       else if (nodes[id].kind != "meta")
         items.push_back(id);
     }
+    for (auto &path : inputs)
+      tree.addInput(path);
     tree.nodes[tree.root].children = std::move(items);
     tree.nodes.insert(tree.nodes.end(),
                       std::make_move_iterator(generated.begin()),

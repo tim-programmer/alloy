@@ -186,6 +186,191 @@ read :: (h: &Header) -> u16 { return h.bytes[0]; }
             ("f :: (x) { return x; }", "argument count")]:
             self.invoke("#meta " + helper + " #run { secret := 2; x := f(); }", error=msg)
 
+    def test_structured_declarations(self):
+        # Pair has padding that depends on the pointer width.
+        source = r'''
+#meta members :: (names) {
+    mut out := [];
+    for name in names { out += [[name, "u16"]]; }
+    return out;
+}
+#run {
+    mut out := [constant_decl("LIMIT", "u16", 300), constant_decl("TEXT", "", "a\"; x :: 1; //\n")];
+    out += [table_decl("TABLE", "u32", [1, 2, 3]), table_decl("GRID", "[2]u8", [[1, 2], [3, 4]])];
+    out += [enum_decl("Mode", "u8", [["Off", 0], ["On", 7]])];
+    #assert(out.len == 5);
+    out += [struct_decl("Pair", members(["a", "b"]) + [["next", "*Pair"], ["level", type_info(Level)]])];
+    #insert out;
+    #insert constant_decl("SIZE", "usize", pointer_bits() / 8 * 3);
+    #insert register_decl("CTRL", "rw", 0x40001000, "u16");
+}
+Level :: enum u8 { Low, High }
+#assert(LIMIT == 300);
+#assert(offset_of(Pair, b) == 2);
+#assert(size_of(Pair) == SIZE);
+#test generated :: () {
+    #assert(TEXT.len == 15 && TEXT[1] == 34 && TABLE[2] == 3);
+    #assert(GRID[1][0] == 3 && Mode.On != Mode.Off);
+    #unsafe { reg_store(CTRL, 9); #assert(reg_load(CTRL) == 9); }
+}
+'''
+        self.assertIn("PASS generated", self.invoke(source, "test").stdout)
+        for target in [None, m33, "riscv32-unknown-elf"]:
+            self.invoke(source, target=target)
+            first = self.invoke(source, "expand", target=target).stdout
+            self.assertEqual(first, self.invoke(source, "expand", target=target).stdout)
+            self.assertIn("(register CTRL (access rw) (literal 0x40001000) (type u16))", first)
+            self.assertNotIn("meta", first)
+        with tempfile.TemporaryDirectory() as tmp:
+            obj = Path(tmp) / "generated.o"
+            subprocess.run([compiler, "object", "--target=" + m33, "-", obj], input=source,
+                           text=True, check=True, timeout=15)
+            self.assertEqual(subprocess.check_output(["llvm-nm", "-u", obj]), b"")
+            for word in [b"members", b"_decl", b"pointer_bits"]:
+                self.assertNotIn(word, obj.read_bytes())
+
+    def test_structured_errors(self):
+        for body, error in [
+            ('constant_decl("a b", "u8", 1)', "identifier 'a b'"),
+            ('constant_decl("x: u8 : 1; y", "u8", 1)', "invalid generated identifier"),
+            ('constant_decl("while", "u8", 1)', "invalid generated identifier"),
+            ('constant_decl("x", "u8 : 1; y: u8", 1)', "invalid generated type"),
+            ('constant_decl("x", "u8 // ", 1)', "invalid generated type"),
+            ('constant_decl("x", "u8", xml("<a/>"))', "expected integer, boolean"),
+            ('constant_decl("x", "u8", 256)', "out of range"),
+            ('constant_decl("x", "u8 u8", 1)', "expected '='"),
+            ('table_decl("x", "u8", 1)', "expected a list"),
+            ('table_decl("x", "u8", [1, true])', "expected u8"),
+            ('register_decl("x", "rw) X: u8; #register(rw", 4, "u32")', "must be ro, wo or rw"),
+            ('register_decl("x", "rw", 6, "u32")', "aligned 32-bit"),
+            ('register_decl("x", "rw", 0x100000000, "u32")', "aligned 32-bit"),
+            ('register_decl("x", "rw", 4, "u64")', "must be u8, u16 or u32"),
+            ('struct_decl("x", [["a", "u8"], ["a", "u8"]])', "duplicate field 'a'"),
+            ('struct_decl("x", [["a"]])', "[name, type]"),
+            ('struct_decl("x", [["a", "x"]])', "infinite size"),
+            ('enum_decl("x", "i8", [["a", 1]])', "enum storage"),
+            ('enum_decl("x", "u8", [])', "at least one member"),
+            ('enum_decl("x", "u8", [["a", 1], ["b", 1]])', "duplicate enum value")]:
+            with self.subTest(body=body):
+                self.invoke("#run { #insert " + body + "; }", error=error)
+
+    def test_structured_limits(self):
+        for body, error in [
+            ('mut x := []; while (true) { x += [1]; }', "sequence limit"),
+            ('mut x := []; while (true) { x = [x]; }', "nesting limit"),
+            ('mut x := [1]; while (true) { x += x; }', "limit exceeded"),
+            ('mut x := ["a"]; for i in 0..15 { x += x; } for i in 0..20 { y := x + x; }', "limit exceeded"),
+            ('x := constant_decl("a", "", 1); mut y := []; for i in 0..60000 { y += [x]; } #insert y;',
+             "limit exceeded"),
+            ('mut x := []; for i in 0..60000 { x += [1]; } for i in 0..8 { #insert table_decl("t" + str(i), "u8", x); }',
+             "limit exceeded")]:
+            with self.subTest(body=body):
+                self.invoke("#run { " + body + " }", error=error)
+
+    def test_generated_safety(self):
+        # Structured registers obey the same access rules as written ones.
+        source = '#run { #insert register_decl("STATUS", "ro", 0x40001000, "u32"); }\n'
+        self.invoke(source + "f :: () -> u32 { return #unsafe reg_load(STATUS); }", target=m33)
+        self.invoke(source + "f :: () -> u32 { return reg_load(STATUS); }", error="requires #unsafe")
+        self.invoke(source + "f :: () { #unsafe reg_store(STATUS, 1); }", error="read-only register")
+
+    def test_input_locations(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            entry = root / "main.alloy"
+            entry.write_text('''#meta inner :: (name) {
+    return constant_decl(upper(trim(name)) + "_ID", "u8", 1);
+}
+#meta outer :: (name) { return [inner(name)]; }
+#run {
+    for name in split(read_file("names"), ",") { #insert outer(name); }
+}
+''')
+            names = root / "names"
+            names.write_text("stat,\n  ctrl,\n  bad-name")
+            error = self.invoke(entry, error="identifier 'BAD-NAME_ID'").stderr
+            self.assertIn(f"{names}:3:3: note: input is here", error)
+            for site in ["2:12: error", "4:33: note: called", "6:58: note: called"]:
+                self.assertIn(f"{entry}:{site}", error)
+            # Both declarations and both inputs appear for a collision.
+            names.write_text("stat,\n  ctrl,\nSTAT")
+            error = self.invoke(entry, error="duplicate declaration of 'STAT_ID'").stderr
+            self.assertIn("previous declaration is here", error)
+            self.assertIn(f"{names}:1:1: note: generated from this input", error)
+            self.assertIn(f"{names}:3:1: note: generated from this input", error)
+            self.assertEqual(error.count(f"{entry}:2:12: note: generated here"), 2)
+            self.assertEqual(error.count(f"{entry}:6:58: note: called from here"), 2)
+            # Pieces keep their positions through ordinary source strings.
+            names.write_text("u8,\n u99")
+            entry.write_text('''#run {
+    mut code := "";
+    for t in split(read_file("names"), ",") { code += "A_" + upper(trim(t)) + ": " + trim(t) + " : 1;"; }
+    #insert code;
+}''')
+            error = self.invoke(entry, error="unknown type 'u99'").stderr
+            self.assertIn(f"{names}:2:2: note: generated from this input", error)
+            self.assertIn(f"{entry}:4:5: note: generated here", error)
+            # XML text keeps the line of its element. Long lines stay hidden.
+            names.write_text('<d>\n  <n>ok</n>\n  <n a="x y">1x</n><!--' + "." * 600 + "-->\n</d>")
+            entry.write_text('#run { for n in xml_children(read_xml("names"), "n") {'
+                             ' #assert(xml_attribute(n, "a") == "", "attribute " + xml_attribute(n, "a")); } }')
+            error = self.invoke(entry, error="attribute x y").stderr
+            self.assertIn(f"{names}:3: note: input is here", error)
+            self.assertNotIn("....", error)
+            names.write_text("<d>\n<n>\n</d>")
+            self.assertIn(f"{names}:3", self.invoke(entry, error="invalid generator XML").stderr)
+
+    def test_xml_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            entry, data = Path(tmp) / "main.alloy", Path(tmp) / "big.xml"
+            entry.write_text('#run { a := read_xml("big.xml"); #assert(a == read_xml("big.xml"));'
+                             ' #insert constant_decl("V", "", parse_int(xml_text(a, "v"))); } #assert(V == 7);')
+            data.write_text("<d>" + "<!--" + "x" * (2 << 20) + "--><v>7</v></d>")
+            self.invoke(entry)
+            data.write_bytes(b"<d>" + b" " * (32 << 20) + b"</d>")
+            self.invoke(entry, error="exceeds 32 MiB")
+            data.write_text("<!DOCTYPE d><d><v>7</v></d>")
+            self.invoke(entry, error="without a DTD")
+            entry.write_text('#run { a := read_xml("../big.xml"); }')
+            self.invoke(entry, error="file")
+
+    def test_dependencies(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve() / "a b"
+            (root / "lib").mkdir(parents=True)
+            entry = root / "main.alloy"
+            entry.write_text('#import "lib/meta.alloy"; #c_import "c.h"; main :: () -> i32 { return V; }')
+            (root / "lib/meta.alloy").write_text(
+                '#run { #insert constant_decl("V", "i32", read_file("used").len); x := read_file("used");'
+                ' if (false) { y := read_file("unused"); } z := read_xml("link.xml"); }')
+            (root / "lib/used").write_text("abc")
+            (root / "lib/unused").write_text("abc")
+            (root / "lib/real.xml").write_text("<d/>")
+            (root / "lib/link.xml").symlink_to("real.xml")
+            (root / "c.h").write_text('#include "nested.h"\n')
+            (root / "nested.h").write_text("typedef int number;\n")
+            (root / "extra.c").write_text("int extra;\n")
+            out, deps = root / "out", root / "out.d"
+            command = [compiler, "build", f"--depfile={deps}", entry, out, root / "extra.c"]
+            subprocess.run(command, check=True, timeout=15)
+            rule = deps.read_text().replace("\\\n", "").replace("\\ ", "\0").split()
+            self.assertEqual(rule[0].replace("\0", " "), f"{out}:")
+            self.assertEqual({p.replace("\0", " ") for p in rule[1:]},
+                             {str(root / p) for p in ["main.alloy", "lib/meta.alloy", "lib/used",
+                                                      "lib/link.xml", "c.h", "nested.h", "extra.c"]})
+            self.assertEqual(len(rule), 8)
+            # A failed build leaves no stale rule, and inputs stay intact.
+            deps.unlink()
+            (root / "lib/link.xml").write_text("<d")
+            self.assertEqual(subprocess.run(command, capture_output=True, timeout=15).returncode, 1)
+            self.assertFalse(deps.exists())
+            (root / "lib/link.xml").write_text("<d/>")
+            command[2] = f"--depfile={root / 'lib/used'}"
+            result = subprocess.run(command, capture_output=True, text=True, timeout=15)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("would overwrite", result.stderr)
+            self.assertEqual((root / "lib/used").read_text(), "abc")
+
 
 if __name__ == "__main__":
     unittest.main()

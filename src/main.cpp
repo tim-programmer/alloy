@@ -4,8 +4,41 @@
 #include <filesystem>
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/MemoryBuffer.h>
+#include <llvm/Support/raw_ostream.h>
 
 using namespace alloy;
+
+// A Make rule, also understood by Ninja. Written only after a success.
+static int writeDependencies(llvm::StringRef path, Text output,
+                             const std::vector<std::string> &inputs) {
+  std::error_code ec;
+  llvm::raw_fd_ostream out(path, ec);
+  auto write = [&](Text name) {
+    for (char c : name) {
+      if (c == ' ' || c == '#')
+        out << '\\';
+      if (c == '$')
+        out << '$';
+      out << c;
+    }
+  };
+  if (!ec) {
+    write(output);
+    out << ":";
+    for (auto &input : inputs) {
+      out << " \\\n  ";
+      write(input);
+    }
+    out << "\n";
+    out.close();
+    ec = out.error();
+  }
+  if (!ec)
+    return 0;
+  llvm::errs() << path << ": " << ec.message() << "\n";
+  out.clear_error();
+  return 2;
+}
 
 int main(int argc, char **argv) {
   Text mode = argc > 1 ? argv[1] : "";
@@ -23,6 +56,7 @@ int main(int argc, char **argv) {
     return package(first < argc ? argv[first] : ".", locked);
   }
   ProjectOptions options;
+  Text depfile;
   auto &debug = options.debug;
   while (first < argc) {
     Text option = argv[first];
@@ -60,6 +94,16 @@ int main(int argc, char **argv) {
         return 2;
       }
       *limit = bytes;
+      ++first;
+      continue;
+    }
+    if ((mode == "object" || mode == "build") &&
+        option.starts_with("--depfile=")) {
+      if (!depfile.empty() || option.size() == 10) {
+        llvm::errs() << "expected a single --depfile=PATH\n";
+        return 2;
+      }
+      depfile = option.substr(10);
       ++first;
       continue;
     }
@@ -152,11 +196,10 @@ int main(int argc, char **argv) {
            "       alloyc {test|parse|ast|tokens} <file.alloy|->\n"
            "       alloyc ir [-g] [--target=TRIPLE] <file.alloy|->\n"
            "       alloyc {check|expand} [--target=TRIPLE] <file.alloy|->\n"
-           "       alloyc object [-g] [-OLEVEL] --target=TRIPLE <file.alloy|-> "
-           "<output.o>\n"
-           "       alloyc build [-g] [-OLEVEL] <file.alloy|-> <output> "
-           "[driver.c|driver.o "
-           "...]\n"
+           "       alloyc object [-g] [-OLEVEL] [--depfile=PATH] "
+           "--target=TRIPLE <file.alloy|-> <output.o>\n"
+           "       alloyc build [-g] [-OLEVEL] [--depfile=PATH] "
+           "<file.alloy|-> <output> [driver.c|driver.o ...]\n"
            "levels: 0, 1, 2, 3, s, z\n"
            "budgets: --max-image=N --max-flash=N --max-ram=N (bytes)\n"
            "targets: thumbv7em-none-eabi, thumbv8m.main-none-eabi, "
@@ -167,6 +210,13 @@ int main(int argc, char **argv) {
   auto output = writes ? argv[first + 1] : "";
   if (writes && llvm::sys::fs::equivalent(path, output)) {
     llvm::errs() << "output must differ from the input file\n";
+    return 2;
+  }
+  std::string deps(depfile);
+  if (!deps.empty() &&
+      (deps == output || llvm::sys::fs::equivalent(path, deps) ||
+       llvm::sys::fs::equivalent(output, deps))) {
+    llvm::errs() << "dependency file must differ from the input and output\n";
     return 2;
   }
   auto file = llvm::MemoryBuffer::getFileOrSTDIN(path);
@@ -222,9 +272,19 @@ int main(int argc, char **argv) {
         }
         analysis.linkInputs.push_back(
             std::filesystem::absolute(extra).string());
+        tree.addInput(analysis.linkInputs.back());
       }
-      if (mode != "check")
-        return generate(tree, analysis, diag, mode, output);
+      if (mode == "check")
+        return 0;
+      for (auto &input : tree.inputs)
+        if (!deps.empty() && llvm::sys::fs::equivalent(input, deps)) {
+          llvm::errs() << "dependency file would overwrite " << input << "\n";
+          return 2;
+        }
+      int status = generate(tree, analysis, diag, mode, output);
+      if (status || deps.empty())
+        return status;
+      return writeDependencies(deps, output, tree.inputs);
     }
   }
 }

@@ -149,8 +149,11 @@ class Checker {
   }
   void declare(Scope &scope, Id id) {
     Text key = nodes[id].value;
-    if (!scope.emplace(key, id).second)
-      error(id, "duplicate declaration of '" + std::string(key) + "'");
+    auto [it, added] = scope.emplace(key, id);
+    if (added)
+      return;
+    error(id, "duplicate declaration of '" + std::string(key) + "'");
+    diag.previous(nodes[it->second].span);
   }
   std::optional<Id> lookup(Text key) const {
     for (auto it = scopes.rbegin(); it != scopes.rend(); ++it)

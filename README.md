@@ -96,6 +96,9 @@ build/alloyc test examples/metaprogramming/device.alloy
 build/alloyc test examples/metaprogramming/layout.alloy
 ```
 
+Generators build declarations from [validated parts](docs/generators.md#structured-declarations),
+and errors point back at the input file. Use `--depfile=PATH` with `object` or `build`
+to track generator inputs.
 See the [generator guide](docs/generators.md) for staging, input restrictions,
 diagnostics and limits. The host compiler uses libxml2 for XML input.
 
@@ -177,7 +180,7 @@ errors. Diagnostics go to stderr with one-based line and column numbers.
 - [Lexer](src/Lexer.cpp) retains literal spellings and skips comments.
 - [Parser](src/Parser.cpp) uses recursive descent for declarations and statements
   and a precedence-based expression parser. It recovers at statement boundaries.
-- [Source diagnostics and AST](src/Frontend.h) use LLVM Support and a flat
+- [Source diagnostics](src/Diagnostics.cpp) and the [AST](src/Frontend.h) use LLVM Support and a flat
   vector of nodes linked by indices. Keep the source buffer alive for as long
   as tokens or nodes reference its text.
 - [Generators](src/Generator.cpp) evaluate module-level `#run` blocks before

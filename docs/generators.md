@@ -47,14 +47,14 @@ Generated identifiers resolve in ordinary module scope. Prefix generated
 names to avoid collisions. Use `identifier(text)` for data that becomes a
 name and `quote(text)` for data that becomes a string literal. Treat code
 passed to `syntax` or `#insert` as source code, including any `#unsafe` it
-contains. Diagnostics for generated code include a source location for
-the generation site.
+contains. Prefer [structured declarations](#structured-declarations) when
+names or values come from a file.
 
 ## Writing a generator
 
 Generator values are checked as the block executes. They include unsigned
 64-bit integers, booleans, byte strings, lists, declaration references,
-XML elements and syntax trees. The interpreter supports the following
+XML elements, syntax trees and structured declarations. The interpreter supports the following
 statements inside generator blocks and helpers.
 
 - Inferred bindings such as `x := 1;`, `mut i := 0;` and `N :: 16;`.
@@ -76,6 +76,8 @@ by zero and shifts of 64 or more are errors. Bitwise operations and rotates use 
 words. Logical operators short-circuit. String `+` concatenates bytes. Use
 `.len` and `[index]` on strings and lists, and `[start..end]` on strings.
 A string index gives an unsigned byte. A slice copies the selected bytes.
+`[a, b]` makes a list of any values and `[]` an empty one. `+` joins two lists,
+and `list += [item];` extends a mutable list. Lists nest up to 64 levels.
 The generator can call builtins and `#meta` helpers. Use the separate
 [typed evaluator](language.md#compile-time-execution) to call ordinary
 Alloy functions at compile time.
@@ -95,6 +97,8 @@ Alloy functions at compile time.
 | `contains(s, sep)`, `split(s, sep)`, `replace(s, sep, value)` | Substring test, list of pieces including empty ones, or all non-overlapping replacements. Separators must be nonempty. |
 | `identifier(s)`, `quote(s)`, `syntax(s)` | Validated identifier, escaped string literal source, or parsed declaration tree |
 | `xml(s)` | Root element of a UTF-8 XML document without a DTD |
+| `read_xml(path)` | Root element of an XML file, under the same path rules as `read_file` but with a larger size limit |
+| `xml_attribute(node, name)` | Attribute value, or an empty string if it is absent |
 | `xml_children(node, name)`, `xml_child(node, name)` | Direct matching children or exactly one matching child |
 | `xml_text(node, name)` | Trimmed plain text of exactly one named child |
 
@@ -104,6 +108,55 @@ parameters, variant payloads and function returns. Implicit void returns
 give `"void"`. Unavailable types give an empty string. Reflection runs
 before inference and sees neither generated declarations nor instantiated
 generic bodies.
+
+## Structured declarations
+
+These builtins create a declaration from separate parts. Pass the result, or
+a list of results, to `#insert`.
+
+```alloy
+#run {
+    mut out := [];
+    for name in split(trim(read_file("channels.txt")), ",") {
+        out += [constant_decl(upper(trim(name)) + "_MASK", "u32", 1 << out.len)];
+    }
+    #insert out;
+    #insert struct_decl("Sample", [["channel", "u8"], ["reading", "i32"]]);
+}
+```
+
+| Builtin | Declaration |
+|---|---|
+| `constant_decl(name, type, value)` | `name: type : value;`, or `name :: value;` for an empty type |
+| `table_decl(name, type, values)` | `name: [N]type = [...];` with the length of the list |
+| `register_decl(name, access, address, type)` | `#register(access, address) name: type;` |
+| `struct_decl(name, fields)` | A struct from a list of `[name, type]` pairs |
+| `enum_decl(name, storage, members)` | An enum from a list of `[name, value]` pairs |
+
+Names must be Alloy identifiers. A value is an integer, boolean, string or
+nested list, and strings become escaped literals. A type is a type name, a
+`type_info` descriptor or a reflected declaration, and a type string cannot
+contain anything that ends a declaration. Data passed to these builtins can
+therefore never add other code. Negative and floating-point values, functions
+and attributes still need `syntax`.
+
+## Error locations
+
+An error in a generator, or later in the code it generated, lists the input
+that caused it, the generation site and the calls leading there. Duplicate
+names also show the earlier declaration with its own input and call sites.
+
+```text
+main.alloy:2:12: error: invalid generated identifier 'BAD-NAME_ID'
+names.txt:3:3: note: input is here
+main.alloy:4:33: note: called from here
+main.alloy:6:58: note: called from here
+```
+
+Text from `read_file` keeps its position through slicing, joining, splitting,
+trimming, replacing and case conversion. XML text points to its element, or
+to the line of it. Integers carry no position, so an error about a number
+shows the inputs of the declaration's name.
 
 ## Example device description
 
@@ -125,18 +178,29 @@ build/alloyc test examples/metaprogramming/device.alloy
 File names must be relative. The resolved path must remain under the
 calling source file's directory, including through symlinks. Standard
 input uses the working directory. Imported helpers resolve paths at their
-own definition. This restriction applies to `read_file`. Existing module
-imports have their own resolution rules. Generators have no file-writing,
-process or network API. Track generator inputs as dependencies in external
-build scripts.
+own definition. This restriction applies to `read_file` and `read_xml`.
+Existing module imports have their own resolution rules. Generators have no
+file-writing, process or network API. A compilation reads each file once.
 
-Limits are shared across a compilation. The interpreter allows 100,000
+Pass `--depfile=PATH` to `object` or `build` to record every file that
+determined the output. This covers Alloy modules, package manifests, C
+headers, linked C files and the files generators actually opened. The rule
+works with Make and Ninja, and is written only after a successful build.
+
+```sh
+build/alloyc object --depfile=build/device.d --target=thumbv8m.main-none-eabi examples/metaprogramming/device.alloy build/device.o
+```
+
+Limits are shared across a compilation. The interpreter allows 2,000,000
 steps, 256 nested expressions and blocks, 64 active helper calls and 65,536
 entries per list. It charges 16 MiB cumulatively for byte operations and
 list entries. This budget does not measure total compiler memory. Each file,
-allocation via `alloc`, XML document or generated source is limited to 1 MiB.
+allocation via `alloc`, XML string or generated source is limited to 1 MiB.
+Files opened with `read_xml` may total 32 MiB, outside the 16 MiB budget.
+Parsing one needs several times its size in host memory.
 Up to 1,024 syntax parses, 200,000 generated tokens and 200,000 inserted
-nodes are allowed. A generator can issue up to 32 warnings. Diagnostic
+nodes are allowed. Neighbouring structured declarations in one inserted list
+share a parse. A generator can issue up to 32 warnings. Diagnostic
 messages may contain up to 4,096 bytes and cannot contain a zero byte.
 
 ## Target type descriptors

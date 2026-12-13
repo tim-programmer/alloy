@@ -8,17 +8,18 @@
 
 #meta generate_register :: (peripheral, reg) {
     prefix := xml_text(peripheral, "name");
-    name := identifier(upper(prefix + "_" + xml_text(reg, "name")));
+    name := upper(prefix + "_" + xml_text(reg, "name"));
     base := parse_int(xml_text(peripheral, "baseAddress"));
     address := base + parse_int(xml_text(reg, "addressOffset"));
     width := parse_int(xml_text(reg, "size"));
     mode := access_mode(xml_text(reg, "access"));
     #assert(width == 8 || width == 16 || width == 32, "unsupported width for " + name);
-    return syntax("#register(" + mode + ", " + str(address) + ") " + name + ": u" + str(width) + ";");
+    // The helper checks each part, so the description cannot inject code.
+    return register_decl(name, mode, address, "u" + str(width));
 }
 
 #run {
-    device := xml(read_file("demo.svd"));
+    device := read_xml("demo.svd");
     #assert(xml_text(device, "addressUnitBits") == "8", "expected byte addressing");
     for peripheral in xml_children(xml_child(device, "peripherals"), "peripheral") {
         for reg in xml_children(xml_child(peripheral, "registers"), "register") {

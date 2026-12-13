@@ -91,7 +91,9 @@ struct Session {
     s.diagnostics.push_back(
         Object{{"range", range(line, col, 0)},
                {"source", "alloy"},
-               {"severity", d.getKind() == SourceMgr::DK_Error ? 1 : 2},
+               {"severity", d.getKind() == SourceMgr::DK_Error  ? 1
+                            : d.getKind() == SourceMgr::DK_Note ? 3
+                                                                : 2},
                {"message", fixUTF8(message)}});
   }
   Session(const Documents &docs, std::string file, Target target)

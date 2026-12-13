@@ -356,8 +356,12 @@ public:
       auto &n = nodes[id];
       if (n.kind != "generic")
         continue;
-      if (!templates.emplace(n.value, id).second)
-        fail(id, "duplicate generic declaration");
+      auto [known, added] = templates.emplace(n.value, id);
+      if (!added) {
+        diag.error(n.span, "duplicate generic declaration");
+        diag.previous(nodes[known->second].span);
+        throw Failed{};
+      }
       std::set<Text> names{n.value};
       for (auto child : n.children) {
         auto &p = nodes[child];
@@ -575,8 +579,10 @@ Tree expand(Tree tree, Diagnostics &diag, Target target) {
       auto out = Expander(tree, diag).run(tree.root);
       if (hasFields(out))
         out = Expander(out, diag).fields(out.root);
-      if (!inference.resolve(out, target, round))
+      if (!inference.resolve(out, target, round)) {
+        out.inputs = std::move(tree.inputs);
         return out;
+      }
     }
   } catch (Failed &) {
     return {};
