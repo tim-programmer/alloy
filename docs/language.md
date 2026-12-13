@@ -158,7 +158,7 @@ statement   = declaration | "return" [expr] ";" | "#unsafe" block
             | "while" "(" expr ")" block
             | expr [("=" | "+=" | "-=" | "*=" | "/=") expr] ";" ;
 expr        = unary {binary unary} ;
-unary       = ("-" | "!" | "*" | "&" ["mut"] | "#unsafe") unary
+unary       = ("#run" | "-" | "!" | "*" | "&" ["mut"] | "#unsafe") unary
             | primary {postfix} ;
 primary     = name | integer | float | string | "true" | "false" | "null"
             | "(" expr ")" ;
@@ -182,7 +182,7 @@ the left operand is writable belongs to semantic analysis.
 
 The current parser limits recursive nesting to 256 active block, type and
 expression levels. The driver displays up to 20 errors per input. Compile-time
-execution, reflection, code insertion and C header imports are future work.
+execution is limited to the subset below. Reflection, code insertion and C header imports remain future work.
 
 ## Aggregate values
 
@@ -216,3 +216,15 @@ This conservative analysis treats fields as one location. It does not
 implement general lifetime constraints, alias analysis of unsafe pointers,
 or path-sensitive liveness. Reference reassignment and constructing
 aggregates containing references are restricted.
+
+## Compile-time execution
+
+`#run` evaluates its unary operand at compile time, including calls.
+Parenthesize a whole expression to include binary operations. The evaluator
+supports integer and boolean expressions, local bindings, assignments,
+branches, loops and calls to ordinary value-returning functions. It rejects
+unsafe operations, foreign calls and reads of runtime bindings. Evaluation
+is limited to 100,000 expression visits and 256 nested expressions per
+directive. Results are substituted in LLVM IR. See
+[comptime.alloy](../examples/comptime.alloy). Array lengths still require
+literal sizes or literal constants during type resolution.

@@ -241,6 +241,8 @@ class Backend {
     return slot;
   }
   Value *expr(Id id) {
+    if (a.computed.contains(id))
+      return ConstantInt::get(type(id), a.computed.at(id));
     auto &n = nodes[id];
     auto &c = n.children;
     Text op = n.value;
@@ -279,7 +281,7 @@ class Backend {
         if (global.kind != "constant" && global.kind != "binding")
           fail(id, "mutable globals are not supported by the LLVM backend");
         auto init = global.children.back();
-        if (nodes[init].kind != "literal")
+        if (nodes[init].kind != "literal" && !a.computed.contains(init))
           fail(id, "only literal module initializers are supported by the LLVM "
                    "backend");
         return expr(init);
@@ -455,7 +457,8 @@ public:
         for (Id id : nodes[tree.root].children) {
           auto &n = nodes[id];
           if (n.kind == "mut" || (n.kind == "binding" &&
-                                  nodes[n.children.back()].kind != "literal"))
+                                  nodes[n.children.back()].kind != "literal" &&
+                                  !a.computed.contains(n.children.back())))
             fail(id, "LLVM module bindings must be immutable literals");
           if (n.kind == "function")
             declare(id);

@@ -277,6 +277,8 @@ class Checker {
     auto &n = nodes[id];
     Id arg = n.children[0];
     Text op = n.value;
+    if (op == "#run")
+      return {expr(arg, hint).type, false, false, true};
     if (op == "#unsafe") {
       llvm::SaveAndRestore guard(unsafe, true);
       return expr(arg, hint);
@@ -591,6 +593,8 @@ Analysis check(const Tree &tree, Diagnostics &diag) {
     checkOwnership(tree, analysis, diag);
   if (!diag.errors)
     checkBorrows(tree, analysis, diag);
+  if (!diag.errors)
+    evaluate(tree, analysis, diag);
   return analysis;
 }
 } // namespace alloy

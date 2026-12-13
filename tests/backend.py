@@ -95,6 +95,29 @@ class Backend(unittest.TestCase):
         self.assertIn("array index out of bounds", result.stderr)
         self.invoke("f :: () { a: [2]int = [1]; }", "check", status=1)
 
+    def test_comptime(self):
+        source = example.with_name("comptime.alloy").read_text()
+        self.invoke(source)
+        ir = self.invoke(source, "ir").stdout.split("define i32 @answer")[1]
+        self.assertIn("ret i32 720", ir)
+        self.assertNotIn("call ", ir)
+        self.invoke("""fib :: (n: int) -> int {
+            if (n < 2) { return n; }
+            return fib(n - 1) + fib(n - 2);
+        }
+        #test folded :: () { #assert(#run (fib(8) == 21)); }""")
+        for src, msg in [
+            ("x :: #run (1 / 0);", "compile-time division"),
+            ("x: u8 : #run (255 + 1);", "overflow"),
+            ("f :: (n: int) { x := #run n; }", "capture runtime"),
+            ("x :: #run 1.5;", "integer and boolean"),
+            ("f :: () -> int { return f(); } x :: #run f();", "limit"),
+            ("f :: () -> int { while (true) {} return 1; } x :: #run f();", "limit"),
+            ('#foreign "C" { f :: () -> int; } x :: #run #unsafe f();', "unsafe"),
+        ]:
+            with self.subTest(source=src):
+                self.assertIn(msg, self.invoke(src, "check", status=1).stderr)
+
     def test_ir(self):
         result = self.invoke(example.read_text(), "ir")
         self.assertIn("define i32 @square", result.stdout)

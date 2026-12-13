@@ -1,0 +1,18 @@
+factorial :: (mut n: u32) -> u32 {
+    mut product: u32 = 1;
+    while (n > 1) {
+        product *= n;
+        n -= 1;
+    }
+    return product;
+}
+
+FACT :: #run factorial(6);
+
+answer :: () -> u32 {
+    return FACT;
+}
+
+#test computed :: () {
+    #assert(answer() == 720);
+}

@@ -109,7 +109,8 @@ class Parser {
     } else if (eat("(")) {
       left = expression();
       expect(")");
-    } else if (eat("-") || eat("!") || eat("*") || eat("&") || eat("#unsafe")) {
+    } else if (eat("-") || eat("!") || eat("*") || eat("&") || eat("#unsafe") ||
+               eat("#run")) {
       Text op = t.text;
       if (op == "&" && eat("mut"))
         op = "&mut";
