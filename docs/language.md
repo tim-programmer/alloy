@@ -262,10 +262,14 @@ loop back edges. An input reference can be returned when there is exactly
 one reference parameter, and a returned borrow keeps its source live in
 the caller. Returning an address of a local is rejected.
 
-This conservative analysis treats fields as one location. It does not
-implement general lifetime constraints, alias analysis of unsafe pointers,
-or path-sensitive liveness. Reference reassignment and constructing
-aggregates containing references are restricted.
+Separate fields and disjoint literal index ranges can be borrowed independently.
+Whole-value moves and overlapping accesses still conflict. Unknown bounds
+are conservative, and nested indexing tracks the first array dimension.
+Local structs may hold shared references and shared slices. Moving the struct
+or copying out a reference preserves its loans. These structs cannot be
+passed or returned by value. See [borrows.alloy](../examples/borrows.alloy).
+Reference reassignment, arbitrary nested references, general lifetime
+constraints and interrupt-safe sharing remain outside the checked subset.
 
 ## Compile-time execution
 

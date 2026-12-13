@@ -1,0 +1,19 @@
+Pair :: struct { left: int; right: int; }
+View :: struct { value: &int; }
+
+#test independent_places :: () {
+    mut pair := Pair.{1, 2};
+    left := &mut pair.left;
+    right := &mut pair.right;
+    *left += *right;
+    view := View.{&pair.left};
+    pair.right = 10;
+    #assert(*view.value == 3);
+
+    mut data := [1, 2, 3, 4];
+    first := data[mut ..2];
+    second := data[mut 2..];
+    first[0] += second[0];
+    second[1] += first[1];
+    #assert(data[0] == 4 && data[3] == 6);
+}

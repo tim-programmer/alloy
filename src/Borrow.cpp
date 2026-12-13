@@ -1,14 +1,36 @@
 #include "Frontend.h"
 #include <algorithm>
+#include <charconv>
 #include <optional>
 #include <set>
 
 namespace alloy {
 namespace {
-// Loans are attached to the local that carries the reference. The source
-// declaration is the unit of exclusion, including all its fields and indices.
+// A projection covers a field path and optionally an interval in its
+// first array. Unknown indices conservatively cover the entire array.
+struct Place {
+  Id root;
+  std::vector<Text> fields;
+  uint64_t begin = 0, end = UINT64_MAX;
+  Place(Id root) : root(root) {}
+  auto operator<=>(const Place &) const = default;
+  bool overlaps(const Place &other) const {
+    if (root != other.root)
+      return false;
+    auto common = std::min(fields.size(), other.fields.size());
+    if (!std::equal(fields.begin(), fields.begin() + common,
+                    other.fields.begin()))
+      return false;
+    return fields.size() != other.fields.size() ||
+           (begin < other.end && other.begin < end);
+  }
+};
 struct Loan {
-  std::set<Id> roots;
+  std::set<Place> roots;
+  bool keeps(Id holder) const {
+    return std::ranges::any_of(roots,
+                               [&](auto &p) { return p.root == holder; });
+  }
   bool exclusive;
 };
 using Loans = std::map<Id, Loan>;
@@ -42,25 +64,56 @@ class BorrowChecker {
     for (auto child : n.children)
       uses(child, loop);
   }
-  void conflict(const Loans &loans, Id id, Id root, bool write) {
+  void conflict(const Loans &loans, Id id, const Place &place, bool write) {
     for (auto &[holder, loan] : loans)
-      if (loan.roots.contains(root) && (write || loan.exclusive)) {
+      if ((write || loan.exclusive) &&
+          std::ranges::any_of(loan.roots,
+                              [&](auto &p) { return p.overlaps(place); })) {
         error(id, "access conflicts with an active borrow");
         return;
       }
   }
-  // Borrowing through a local reference freezes that reference until the
-  // reborrow ends. Preserve the chain for return-origin checks.
-  Id rootOf(Id id) {
-    for (;;) {
+  uint64_t bound(Id id, uint64_t fallback) const {
+    auto &n = nodes[id];
+    if (n.kind != "literal")
+      return fallback;
+    auto text = n.value;
+    bool hex = text.starts_with("0x");
+    if (hex)
+      text.remove_prefix(2);
+    uint64_t value;
+    auto [ptr, ec] =
+        std::from_chars(text.begin(), text.end(), value, hex ? 16 : 10);
+    return ec == std::errc{} && ptr == text.end() ? value : fallback;
+  }
+  Place placeOf(Id id) const {
+    std::vector<Id> path;
+    while (true) {
       auto &n = nodes[id];
-      if (n.kind == "name")
-        return a.declarations[id];
       if (n.kind != "slice" && n.kind != "member" && n.kind != "index" &&
           n.kind != "unary")
-        return id;
-      id = n.children[0];
+        break;
+      path.push_back(id);
+      id = n.children.front();
     }
+    Place p(nodes[id].kind == "name" ? a.declarations[id] : id);
+    for (auto it = path.rbegin(); it != path.rend(); ++it) {
+      auto &n = nodes[*it];
+      if (n.kind == "member")
+        p.fields.push_back(n.value);
+      if (n.kind == "index" || n.kind == "slice") {
+        p.begin = bound(n.children[1], 0);
+        if (n.kind == "slice")
+          p.end = bound(n.children[2], UINT64_MAX);
+        else {
+          auto index = bound(n.children[1], UINT64_MAX);
+          if (index != UINT64_MAX)
+            p.end = index + 1;
+        }
+        break;
+      }
+    }
+    return p;
   }
   std::optional<Loan> visit(Loans &loans, Id id, bool write = false) {
     auto &n = nodes[id];
@@ -75,9 +128,9 @@ class BorrowChecker {
       bool moving = a.records.contains(t) || t == "[]<fixed>" || t == "&mut" ||
                     t == "[]mut";
       conflict(loans, id, decl, write || moving);
+      if (loans.contains(decl))
+        return loans.at(decl);
       if (ref(id)) {
-        if (loans.contains(decl))
-          return loans.at(decl);
         return Loan{{decl}, t == "&mut" || t == "[]mut"};
       }
       return {};
@@ -94,7 +147,8 @@ class BorrowChecker {
       bool borrow =
           n.kind == "slice" ||
           (n.kind == "unary" && (n.value == "&" || n.value == "&mut"));
-      auto root = rootOf(id);
+      auto place = placeOf(id);
+      auto root = place.root;
       if (nodes[root].kind == "call" || nodes[root].kind == "construct" ||
           nodes[root].kind == "elements") {
         visit(loans, root);
@@ -102,7 +156,7 @@ class BorrowChecker {
           error(id, "cannot borrow a temporary");
       }
       bool exclusive = n.value == "&mut" || n.value == "[]mut";
-      conflict(loans, id, root, write || exclusive);
+      conflict(loans, id, place, write || exclusive);
       for (Id part = id;
            nodes[part].kind == "slice" || nodes[part].kind == "index" ||
            nodes[part].kind == "member" || nodes[part].kind == "unary";
@@ -114,9 +168,13 @@ class BorrowChecker {
       if (borrow && n.kind != "slice" && ref(c[0]))
         error(id, "nested reference borrowing is unsupported");
       if (borrow)
-        return Loan{{root}, exclusive};
-      if (ref(id))
+        return Loan{{place}, exclusive};
+      if (ref(id)) {
+        if (n.kind == "member" && loans.contains(root) &&
+            a.records.contains(a.types[root]) && !loans.at(root).exclusive)
+          return loans.at(root);
         error(id, "extracting stored references is unsupported");
+      }
       return {};
     }
     std::optional<Loan> result;
@@ -126,8 +184,14 @@ class BorrowChecker {
       auto loan = visit(live, arg);
       if (!loan)
         continue;
-      if (n.kind == "construct" || n.kind == "elements")
-        error(arg, "storing references in aggregates is unsupported");
+      if (n.kind == "construct" || n.kind == "elements") {
+        if (n.kind != "construct" || !ref(arg) || loan->exclusive)
+          error(arg, "only shared references in local structs are supported");
+        if (!result)
+          result = Loan{{}, false};
+        result->roots.insert(loan->roots.begin(), loan->roots.end());
+        live[arg] = *loan;
+      }
       if (n.kind == "volatile")
         live[arg] = *loan;
       if (n.kind == "call") {
@@ -141,6 +205,8 @@ class BorrowChecker {
         }
       }
     }
+    if (n.kind == "construct")
+      return result;
     if (ref(id)) {
       if (!result)
         error(id, "cannot infer reference origin");
@@ -171,18 +237,21 @@ class BorrowChecker {
       } else if (n.kind == "assign") {
         if (ref(c[0]))
           error(child, "reference reassignment is unsupported");
-        visit(loans, c[1]);
+        if (visit(loans, c[1]) && !ref(c[1]))
+          error(child, "cannot assign a struct containing references");
         visit(loans, c[0], true);
       } else if (!c.empty()) {
         auto origin = visit(loans, c.back());
         if (n.kind == "return" && origin) {
+          if (!ref(c.back()))
+            error(child, "cannot return a struct containing references");
           // Reborrows always point to earlier bindings, so visit newest
           // first to avoid re-walking shared ancestors.
           auto pending = origin->roots;
           while (!pending.empty()) {
-            auto root = *pending.rbegin();
+            auto root = pending.rbegin()->root;
             pending.erase(root);
-            if (loans.contains(root)) {
+            if (ref(root) && loans.contains(root)) {
               const auto &parents = loans.at(root).roots;
               pending.insert(parents.begin(), parents.end());
             } else if (!sources[function].contains(root)) {
@@ -191,7 +260,8 @@ class BorrowChecker {
               break;
             }
           }
-        } else if (ref(child) && origin) {
+        } else if (origin &&
+                   (ref(child) || a.records.contains(a.types[child]))) {
           loans[child] = *origin;
         }
       }
@@ -200,7 +270,7 @@ class BorrowChecker {
         --it;
         auto holder = it->first;
         if (last[holder] <= child && !std::ranges::any_of(loans, [&](auto &p) {
-              return p.second.roots.contains(holder);
+              return p.second.keeps(holder);
             }))
           it = loans.erase(it);
       }
@@ -222,6 +292,11 @@ public:
       std::map<Text, Id> inputs;
       bool explicitOrigins = false;
       for (auto p : n.children) {
+        if ((nodes[p].kind == "param" || nodes[p].kind == "mut-param") &&
+            a.records.contains(a.types[p]) &&
+            std::ranges::any_of(nodes[a.records.at(a.types[p])].children,
+                                [&](Id field) { return ref(field); }))
+          error(p, "structs containing references are local only");
         if (ref(p))
           inputs.emplace(nodes[p].value, p);
         if (nodes[p].kind != "origin")

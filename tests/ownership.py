@@ -1,5 +1,6 @@
 import subprocess
 import sys
+from pathlib import Path
 import unittest
 
 compiler = sys.argv.pop(1)
@@ -58,6 +59,31 @@ class Ownership(unittest.TestCase):
         self.check("", "duplicate lifetime", both.replace("from(x,y)", "from(x,x)"))
         self.check("", "parameter", both.replace("from(x,y)", "from(nope)"))
         self.check("", "escapes", "fwd :: (x:&int) -> &int { y:=1; return pick(x,&y); }" + both)
+
+    def test_disjoint_places(self):
+        example = Path(__file__).resolve().parents[1] / "examples/borrows.alloy"
+        subprocess.run([compiler, "test", example], check=True, timeout=10)
+        start = "mut a := [1,2,3,4]; p := a[mut ..2];"
+        self.check(start + "a[2] = 0; p[0];")
+        for access in ["a[1] = 0;", "a[mut 1..3];", "i := 3; a[i];",
+                       "a = [0;4];", "a[..];"]:
+            self.check(start + access + "p[1];", "active borrow")
+        pair = "Pair :: struct { x: int; y: int; }"
+        self.check("mut p := Pair.{0,1}; a := &mut p.x; p.x; *a;", "active borrow", pair)
+        self.check("mut p := Pair.{0,1}; a := &mut p.x; q := p; *a;", "active borrow", pair)
+
+    def test_struct_reference_lifetime(self):
+        view = "View :: struct { r: &int; other: int; }"
+        start = "mut x := 1; v := View.{&x, 0};"
+        self.check(start + "w := v; r := w.r; x = 2; *r;", "active borrow", view)
+        self.check(start + "r := v.r; *r; x = 2;", extra=view)
+        self.check("", "escapes", view +
+                   "bad :: (x:&int) -> &int { v := View.{x, 0}; return &v.other; }")
+        self.check("", "local only", view + "leak :: (v:View) -> View { return v; }")
+        self.check("", "cannot return", view +
+                   "bad :: () -> View { x := 0; return View.{&x,0}; }")
+        self.check("mut x := 0; v := Box.{&mut x};", "only shared",
+                   "Box :: struct { r: &mut int; }")
 
     def test_moves(self):
         start = "mut t := Token.{1};"
