@@ -110,3 +110,17 @@ checks the exception number and verifies the mailbox and GPIO state at
 build/alloyc project --target=thumbv8m.main-none-eabi
 timeout 15 arm-none-eabi-gdb -nx -batch build/alloy/thumbv8m.main-none-eabi/blink.elf -x examples/frdm-mcxn947/verify.gdb
 ```
+
+### Debug Alloy source
+
+With a fresh LinkServer session, build and run the smaller diagnostic.
+
+```sh
+build/alloyc project -g --target=thumbv8m.main-none-eabi
+timeout 15 arm-none-eabi-gdb -nx -batch build/alloy/thumbv8m.main-none-eabi/diagnostic.elf -x examples/frdm-mcxn947/debug.gdb
+```
+
+This checks the local array and status pointer at line 11 of
+`diagnostic.alloy` before continuing to `finished` in the startup assembly.
+The final mailbox value should be `0x414c4c59`. If the diagnostic source
+changes, keep the breakpoint immediately before the call to `sum`.

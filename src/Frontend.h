@@ -78,6 +78,7 @@ struct TypeLayout {
   uint64_t size = 0, alignment = 0;
 };
 struct Analysis {
+  bool debug = false;
   std::vector<TypeLayout> layouts;
   std::map<Id, uint64_t> offsets, discriminants;
   std::map<Text, Id> namedTypes;
@@ -126,7 +127,7 @@ Text targetName(Target target);
 void runGenerators(Tree &tree, Diagnostics &diag, Target target,
                    BuildPlan *plan = nullptr);
 int project(Tree &tree, Diagnostics &diag, Target target, Text path,
-            const char *argv0);
+            const char *argv0, bool debug);
 Tree expand(Tree tree, Diagnostics &diag, Target target);
 Tree loadImports(Tree tree, Text path, Target target, Diagnostics &diag);
 Analysis check(const Tree &tree, Diagnostics &diag, Target target);

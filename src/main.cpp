@@ -9,8 +9,17 @@ int main(int argc, char **argv) {
   Text mode = argc > 1 ? argv[1] : "";
   Target target = Target::Host;
   int first = 2;
-  if (argc > 2 && Text(argv[2]).starts_with("--target=")) {
-    Text name = Text(argv[2]).substr(9);
+  bool debug = false;
+  while (first < argc) {
+    Text option = argv[first];
+    if (option == "-g") {
+      debug = true;
+      ++first;
+      continue;
+    }
+    if (!option.starts_with("--target=") || target != Target::Host)
+      break;
+    Text name = option.substr(9);
     if (name == "thumbv7em-none-eabi")
       target = Target::CortexM4;
     else if (name == "thumbv8m.main-none-eabi")
@@ -25,20 +34,27 @@ int main(int argc, char **argv) {
   }
   bool writes = mode == "build" || mode == "object";
   bool cross = target != Target::Host;
-  if (mode == "project"
-          ? (argc < first || argc > first + 1)
-          : (mode == "build" ? argc < first + 2 : argc != first + 1 + writes) ||
-                (cross && mode != "object" && mode != "ir" &&
-                 mode != "expand" && mode != "check") ||
-                (!cross && mode != "build" && mode != "test" &&
-                 mode != "expand" && mode != "ir" && mode != "check" &&
-                 mode != "tokens" && mode != "parse" && mode != "ast")) {
+  bool valid = false;
+  if (mode == "project")
+    valid = argc == first || argc == first + 1;
+  else if (writes)
+    valid = mode == "object" ? cross && argc == first + 2
+                             : !cross && argc >= first + 2;
+  else if (argc == first + 1)
+    valid = mode == "ir" ||
+            (!debug && (mode == "expand" || mode == "check" ||
+                        (!cross && (mode == "test" || mode == "tokens" ||
+                                    mode == "parse" || mode == "ast"))));
+  if (!valid) {
     llvm::errs()
-        << "usage: alloyc project [--target=TRIPLE] [build.alloy]\n"
+        << "usage: alloyc project [-g] [--target=TRIPLE] [build.alloy]\n"
            "       alloyc {test|parse|ast|tokens} <file.alloy|->\n"
-           "       alloyc {ir|check|expand} [--target=TRIPLE] <file.alloy|->\n"
-           "       alloyc object --target=TRIPLE <file.alloy|-> <output.o>\n"
-           "       alloyc build <file.alloy|-> <output> [driver.c|driver.o "
+           "       alloyc ir [-g] [--target=TRIPLE] <file.alloy|->\n"
+           "       alloyc {check|expand} [--target=TRIPLE] <file.alloy|->\n"
+           "       alloyc object [-g] --target=TRIPLE <file.alloy|-> "
+           "<output.o>\n"
+           "       alloyc build [-g] <file.alloy|-> <output> "
+           "[driver.c|driver.o "
            "...]\n"
            "targets: thumbv7em-none-eabi, thumbv8m.main-none-eabi, "
            "riscv32-unknown-elf\n";
@@ -79,7 +95,7 @@ int main(int argc, char **argv) {
       if (diag.errors)
         return 1;
       if (mode == "project")
-        return project(tree, diag, target, path, argv[0]);
+        return project(tree, diag, target, path, argv[0], debug);
       tree = expand(std::move(tree), diag, target);
       if (diag.errors)
         return 1;
@@ -88,6 +104,7 @@ int main(int argc, char **argv) {
         return 0;
       }
       auto analysis = check(tree, diag, target);
+      analysis.debug = debug;
       if (diag.errors)
         return 1;
       for (int i = first + 2; i < argc; ++i) {

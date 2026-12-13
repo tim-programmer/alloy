@@ -34,6 +34,7 @@ struct Staging {
 class Project {
   Diagnostics &diag;
   Target target;
+  bool debug;
   fs::path root, output;
   std::string compiler;
   Staging staging;
@@ -99,7 +100,10 @@ class Project {
       inputs.insert(args[i]);
     }
   }
-  void run(const Args &command) {
+  void run(Args command) {
+    if (debug && command.front() == compiler &&
+        (command[1] == "object" || command[1] == "build"))
+      command.insert(command.begin() + 2, "-g");
     auto tool = llvm::sys::findProgramByName(command.front());
     if (!tool)
       fail("cannot locate " + command.front());
@@ -146,6 +150,8 @@ class Project {
     auto base = (staging.path / args[1]).string();
     run({compiler, "object", triple, args[0], obj});
     Args assemble{"clang", triple};
+    if (debug)
+      assemble.push_back("-g");
     if (target == Target::RV32IM)
       assemble.insert(assemble.end(), {"-march=rv32im", "-mabi=ilp32"});
     else
@@ -161,8 +167,8 @@ class Project {
   }
 
 public:
-  Project(Diagnostics &diag, Target target, const char *argv0)
-      : diag(diag), target(target),
+  Project(Diagnostics &diag, Target target, const char *argv0, bool debug)
+      : diag(diag), target(target), debug(debug),
         compiler(llvm::sys::fs::getMainExecutable(
             argv0, reinterpret_cast<void *>(&project))) {}
   int build(BuildPlan &plan, Text file, Text source) {
@@ -204,7 +210,7 @@ public:
 };
 } // namespace
 int project(Tree &tree, Diagnostics &diag, Target target, Text path,
-            const char *argv0) {
+            const char *argv0, bool debug) {
   BuildPlan plan;
   runGenerators(tree, diag, target, &plan);
   if (diag.errors)
@@ -215,6 +221,6 @@ int project(Tree &tree, Diagnostics &diag, Target target, Text path,
                "project files accept only #run blocks and #meta helpers");
     return 1;
   }
-  return Project(diag, target, argv0).build(plan, path, module.span);
+  return Project(diag, target, argv0, debug).build(plan, path, module.span);
 }
 } // namespace alloy

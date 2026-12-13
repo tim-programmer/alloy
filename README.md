@@ -257,3 +257,22 @@ build/alloyc check --target=thumbv8m.main-none-eabi examples/reflection.alloy
 Use [generic templates](examples/generics.alloy) to specialize functions
 and structs with `#insert`. Check target-specific sizes, offsets, alignment
 and field counts with [compile-time assertions](examples/reflection.alloy).
+
+## Debug an Alloy program
+
+Pass `-g` to `build`, `object`, `ir` or `project` to emit source locations
+and variable information. Install `llvm-dwarfdump` for the debug regression tests.
+
+```sh
+build/alloyc build -g examples/math.alloy build/math
+gdb -nx -batch build/math -ex 'break math.alloy:2' -ex run -ex 'print x'
+```
+
+GDB should stop in `square` with `x = 6`. Alloy uses C-compatible DWARF
+and GDB's C expression syntax. Inspect parameters and locals including
+scalars, pointers, ordinary structs, fixed arrays and slices (data and len).
+Tagged sums and SoA storage are opaque. Generated code may point to
+synthetic source files. Embedded debug builds use `-O0` in place of the
+default `-O2`, so check image size and timing before using them on a device.
+See the [FRDM-MCXN947 instructions](examples/frdm-mcxn947/README.md#debug-alloy-source)
+for a RAM-only hardware check.

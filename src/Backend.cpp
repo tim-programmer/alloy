@@ -1,5 +1,8 @@
 #include "Frontend.h"
 #include <algorithm>
+#include <filesystem>
+#include <llvm/IR/DIBuilder.h>
+#include <llvm/IR/DebugInfo.h>
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/Module.h>
 #include <llvm/IR/Verifier.h>
@@ -731,23 +734,152 @@ class Backend {
     }
     return binary(id, op, x, expr(c[1]), a.types[c[0]].starts_with('i'));
   }
-  void bind(Id id, Value *value) {
+  std::unique_ptr<DIBuilder> di;
+  std::map<unsigned, DIFile *> files;
+  std::map<Id, DIType *> debugTypes;
+  DILocalScope *scope = nullptr;
+
+  DIFile *sourceFile(unsigned buffer) {
+    auto &file = files[buffer];
+    if (!file) {
+      auto name = diag.source.getMemoryBuffer(buffer)->getBufferIdentifier();
+      auto path = std::filesystem::absolute(name.str());
+      file =
+          di->createFile(path.filename().string(), path.parent_path().string());
+    }
+    return file;
+  }
+  struct Position {
+    DIFile *file;
+    unsigned line, column;
+  };
+  Position position(Id id) {
+    auto loc = SMLoc::getFromPointer(nodes[id].span.data());
+    auto buffer = diag.source.FindBufferContainingLoc(loc);
+    if (!buffer)
+      return {sourceFile(1), 0, 0};
+    auto [line, column] = diag.source.getLineAndColumn(loc, buffer);
+    return {sourceFile(buffer), line, column};
+  }
+  void locate(Id id) {
+    auto p = position(id);
+    DILocalScope *at = scope;
+    if (scope->getFile() != p.file)
+      at = di->createLexicalBlockFile(scope, p.file);
+    b.SetCurrentDebugLocation(DILocation::get(context, p.line, p.column, at));
+  }
+  DIType *debugType(Id id, Id index) {
+    if (debugTypes.contains(index))
+      return debugTypes.at(index);
+    auto shape = a.shapes[index];
+    auto name = shape.name;
+    auto ty = lowerType(id, index);
+    if (ty->isVoidTy())
+      return nullptr;
+    auto &dl = module.getDataLayout();
+    uint64_t size = dl.getTypeAllocSizeInBits(ty);
+    unsigned align = dl.getABITypeAlign(ty).value() * 8;
+    // A pointer back to an in-progress type can still be displayed as void*.
+    auto &result = debugTypes[index];
+    if (ty->isPointerTy())
+      result = di->createPointerType(debugType(id, shape.element), size);
+    else if (ty->isArrayTy()) {
+      auto range = di->getOrCreateSubrange(0, shape.length);
+      result = di->createArrayType(size, align, debugType(id, shape.element),
+                                   di->getOrCreateArray({range}));
+    } else if (ty->isStructTy()) {
+      SmallVector<Metadata *> members;
+      auto decl = a.records.contains(name) ? a.records.at(name) : id;
+      auto p = position(decl);
+      if (name == "[]" || name == "[]mut") {
+        auto bits = a.pointerBits();
+        auto data = di->createPointerType(debugType(id, shape.element), bits);
+        auto length =
+            di->createBasicType("usize", bits, dwarf::DW_ATE_unsigned);
+        members.push_back(di->createMemberType(p.file, "data", p.file, p.line,
+                                               bits, align, 0, DINode::FlagZero,
+                                               data));
+        members.push_back(di->createMemberType(p.file, "len", p.file, p.line,
+                                               bits, align, bits,
+                                               DINode::FlagZero, length));
+      } else if (a.records.contains(name)) {
+        auto layout = dl.getStructLayout(cast<StructType>(ty));
+        for (auto field : nodes[decl].children) {
+          auto f = position(field);
+          auto ft = type(field);
+          members.push_back(di->createMemberType(
+              p.file, StringRef(nodes[field].value), f.file, f.line,
+              dl.getTypeAllocSizeInBits(ft), dl.getABITypeAlign(ft).value() * 8,
+              layout->getElementOffsetInBits(members.size()), DINode::FlagZero,
+              debugType(field, a.typeIds[field])));
+        }
+      }
+      result = di->createStructType(p.file, StringRef(name), p.file, p.line,
+                                    size, align, DINode::FlagZero, nullptr,
+                                    di->getOrCreateArray(members));
+    } else {
+      auto encoding = ty->isFloatingPointTy() ? dwarf::DW_ATE_float
+                      : name == "bool"        ? dwarf::DW_ATE_boolean
+                      : name.starts_with('i') && !a.enumWidths.contains(name)
+                          ? dwarf::DW_ATE_signed
+                          : dwarf::DW_ATE_unsigned;
+      result = di->createBasicType(StringRef(name), size, encoding);
+    }
+    return result;
+  }
+  void debugFunction(Id id) {
+    auto p = position(id);
+    SmallVector<Metadata *> signature{debugType(id, a.typeIds[id])};
+    for (auto &arg : fn->args()) {
+      auto param = nodes[id].children[arg.getArgNo()];
+      signature.push_back(debugType(param, a.typeIds[param]));
+    }
+    auto sub = di->createFunction(
+        p.file, fn->getName(), fn->getName(), p.file, p.line,
+        di->createSubroutineType(di->getOrCreateTypeArray(signature)), p.line,
+        DINode::FlagZero, DISubprogram::SPFlagDefinition);
+    fn->setSubprogram(sub);
+    scope = sub;
+    locate(id);
+  }
+  void bind(Id id, Value *value, unsigned param = 0) {
     IRBuilder<> alloc(&fn->getEntryBlock(), fn->getEntryBlock().begin());
     auto slot =
         alloc.CreateAlloca(type(id), nullptr, StringRef(nodes[id].value));
     locals[id] = slot;
+    if (di) {
+      auto p = position(id);
+      auto ty = debugType(id, a.typeIds[id]);
+      StringRef name(nodes[id].value);
+      auto var = param
+                     ? di->createParameterVariable(scope, name, param, p.file,
+                                                   p.line, ty)
+                     : di->createAutoVariable(scope, name, p.file, p.line, ty);
+      di->insertDeclare(slot, var, di->createExpression(),
+                        b.getCurrentDebugLocation().get(), b.GetInsertBlock());
+    }
     b.CreateStore(value, slot);
   }
   void block(Id id) {
+    auto outer = scope;
+    auto previous = b.getCurrentDebugLocation();
+    if (di) {
+      auto p = position(id);
+      scope = di->createLexicalBlock(scope, p.file, p.line, p.column);
+    }
     auto first = deferred.size();
     for (auto child : nodes[id].children) {
       if (b.GetInsertBlock()->hasTerminator())
         break;
+      if (di)
+        locate(child);
       statement(child);
     }
     if (!b.GetInsertBlock()->hasTerminator())
       cleanup(first);
     deferred.resize(first);
+    scope = outer;
+    b.SetCurrentDebugLocation(previous);
   }
   void statement(Id id) {
     auto &n = nodes[id];
@@ -841,9 +973,11 @@ class Backend {
     entry = a.target == Target::Host && fn->getName() == "main";
     locals.clear();
     b.SetInsertPoint(label("entry"));
+    if (di)
+      debugFunction(id);
     auto &parts = nodes[id].children;
     for (auto &arg : fn->args())
-      bind(parts[arg.getArgNo()], &arg);
+      bind(parts[arg.getArgNo()], &arg, arg.getArgNo() + 1);
     block(parts.back());
     if (!b.GetInsertBlock()->hasTerminator()) {
       if (a.types[id] != "void")
@@ -853,6 +987,7 @@ class Backend {
       else
         b.CreateRetVoid();
     }
+    b.SetCurrentDebugLocation({});
   }
   int execute(Text output) {
     auto tool = sys::findProgramByName(testing ? "lli" : "clang");
@@ -877,8 +1012,11 @@ class Backend {
     }
     if (!testing) {
       SmallVector<StringRef> args{*tool, "-Wno-override-module"};
+      if (a.debug)
+        args.push_back("-g");
       if (a.target != Target::Host) {
-        args.append({"-ffreestanding", "-c", "-O2", "-ffunction-sections"});
+        args.append({"-ffreestanding", "-c", a.debug ? "-O0" : "-O2",
+                     "-ffunction-sections"});
         if (a.target == Target::CortexM33)
           args.append({"--target=thumbv8m.main-none-eabi", "-mcpu=cortex-m33",
                        "-mfloat-abi=soft"});
@@ -1017,8 +1155,18 @@ public:
       }
       // Calls enqueue helpers lazily so unused firmware and its external
       // dependencies never enter the host test module.
+      if (a.debug) {
+        module.addModuleFlag(Module::Warning, "Debug Info Version",
+                             DEBUG_METADATA_VERSION);
+        module.addModuleFlag(Module::Warning, "Dwarf Version", 4);
+        di = std::make_unique<DIBuilder>(module);
+        di->createCompileUnit(dwarf::DW_LANG_C11, sourceFile(1), "Alloy", false,
+                              "", 0);
+      }
       for (size_t i = 0; i < pending.size(); ++i)
         lower(pending[i]);
+      if (di)
+        di->finalize();
     } catch (Unsupported &) {
       return 1;
     }
