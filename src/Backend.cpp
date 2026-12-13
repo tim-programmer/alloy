@@ -275,6 +275,10 @@ class Backend {
       return b.CreateOr(x, y);
     if (op == "^")
       return b.CreateXor(x, y);
+    // Funnel shifts take the count modulo the width, so no guard is needed.
+    if (op == "<<<" || op == ">>>")
+      return b.CreateIntrinsic(op == "<<<" ? Intrinsic::fshl : Intrinsic::fshr,
+                               {x->getType()}, {x, x, y});
     if (op == "<<" || op == ">>") {
       auto width =
           ConstantInt::get(y->getType(), x->getType()->getIntegerBitWidth());

@@ -556,7 +556,7 @@ class Checker {
     else if ((!numeric(t) && !(equality && (t == "bool" || pointer(t) ||
                                             variants.contains(t)))) ||
              ((op == "%" || op == "&" || op == "|" || op == "^" || op == "<<" ||
-               op == ">>") &&
+               op == ">>" || op == "<<<" || op == ">>>") &&
               !integer(t)))
       return error(id, "invalid operands for '" + std::string(op) + "'");
     return {compare || logic ? intern("bool") : left.type, false, false,
@@ -940,7 +940,8 @@ class Checker {
       writable(c[0], lhs);
       match(c[1], lhs.type, expr(c[1], lhs.type).type);
       if ((n.value == "%=" || n.value == "&=" || n.value == "|=" ||
-           n.value == "^=" || n.value == "<<=" || n.value == ">>=") &&
+           n.value == "^=" || n.value == "<<=" || n.value == ">>=" ||
+           n.value == "<<<=" || n.value == ">>>=") &&
           lhs.type && !integer(shapes[lhs.type].name))
         error(id, "bitwise or remainder assignment requires integer operands");
       else if (n.value != "=" && lhs.type && !numeric(shapes[lhs.type].name))

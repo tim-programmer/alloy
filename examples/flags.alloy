@@ -20,3 +20,14 @@ set_ready :: (flags: u16, mode: Mode) -> u16 {
     flags >>= 1;
     #assert(set_ready(flags, Mode.stopped) == 0);
 }
+
+// Rotates keep every bit. The count wraps at the operand width.
+ROTATED: u32 : 0x80000001 <<< 4;
+#assert(ROTATED == 0x18);
+
+#test rotates :: () {
+    mut word: u32 = 0x80000001;
+    word <<<= 4;
+    #assert(word == 0x18);
+    #assert(word >>> 4 == 0x80000001);
+}

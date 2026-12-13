@@ -72,7 +72,7 @@ statements inside generator blocks and helpers.
   block may insert declarations.
 
 Integer addition, subtraction and multiplication check overflow. Division
-by zero and shifts of 64 or more are errors. Bitwise operations use 64-bit
+by zero and shifts of 64 or more are errors. Bitwise operations and rotates use 64-bit
 words. Logical operators short-circuit. String `+` concatenates bytes. Use
 `.len` and `[index]` on strings and lists, and `[start..end]` on strings.
 A string index gives an unsigned byte. A slice copies the selected bytes.

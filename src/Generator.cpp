@@ -1,5 +1,6 @@
 #include "Frontend.h"
 #include <algorithm>
+#include <bit>
 #include <charconv>
 #include <filesystem>
 #include <fstream>
@@ -622,6 +623,10 @@ class Generator {
       return a & b;
     if (op == "^")
       return a ^ b;
+    if (op == "<<<")
+      return std::rotl(a, static_cast<int>(b % 64));
+    if (op == ">>>")
+      return std::rotr(a, static_cast<int>(b % 64));
     if ((op == "<<" || op == ">>") && b >= 64)
       fail(id, "generator shift out of range");
     if (op == "<<")

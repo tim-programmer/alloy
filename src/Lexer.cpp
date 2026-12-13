@@ -146,7 +146,11 @@ std::vector<Token> lex(Text input, Diagnostics &diag) {
     static constexpr Text pairs[] = {
         "=>", "<<", ">>", "|=", "&=", "^=", "%=", "..", "::", ":=", "->",
         "==", "!=", "<=", ">=", "+=", "-=", "*=", "/=", "&&", "||"};
-    if (input.substr(start, 3) == "<<=" || input.substr(start, 3) == ">>=")
+    auto three = input.substr(start, 3), four = input.substr(start, 4);
+    if (four == "<<<=" || four == ">>>=")
+      i += 3;
+    else if (three == "<<<" || three == ">>>" || three == "<<=" ||
+             three == ">>=")
       i += 2;
     else if (std::ranges::find(pairs, input.substr(start, 2)) !=
              std::end(pairs))

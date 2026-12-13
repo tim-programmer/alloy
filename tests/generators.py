@@ -166,6 +166,7 @@ read :: (h: &Header) -> u16 { return h.bytes[0]; }
             ('x := 0 - 1;', "overflow"),
             ('x := 1/0;', "division by zero"),
             ('x := 2 << 64;', "shift out of range"),
+            ('#assert((1 >>> 1) == 0x8000000000000000); #assert((3 <<< 65) == 6); #error("rotated");', "rotated"),
             ('x := xml("<wrong>");', "invalid generator XML"),
             ('x := xml("<!DOCTYPE root><root/>");', "without a DTD"),
             ('x := xml_text(xml("<a/>"), "b");', "exactly one XML child"),

@@ -124,7 +124,7 @@ safety or compatibility with a particular C library.
 - Keywords are `mut return if else while true false null struct enum union match defer`. Type names
   are ordinary identifiers.
 - Space, tab, CR, LF, line comments (`//`) and non-nesting block comments
-  (`/* ... */`) separate tokens. Two-character operators take priority, so
+  (`/* ... */`) separate tokens. The longest operator takes priority, so
   write `& &T` for nested shared references.
 - Integers use decimal digits or `0x` followed by hexadecimal digits.
   Decimal floats use a fractional part, an exponent, an `f` suffix or a
@@ -174,7 +174,7 @@ statement   = declaration | "defer" expr ";" | "return" [expr] ";" | "#unsafe" b
             | "#assert" "(" expr ")" ";"
             | "if" "(" expr ")" block ["else" block]
             | "while" "(" expr ")" block
-            | expr [("=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=") expr] ";" ;
+            | expr [("=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=" | "<<<=" | ">>>=") expr] ";" ;
 expr        = unary {binary unary} ;
 unary       = ("#run" | "~" | "-" | "!" | "*" | "&" ["mut"] | "#unsafe") unary
             | primary {postfix} ;
@@ -199,7 +199,7 @@ Binary operators associate left. Precedence increases down the table.
 | 5 | `&` |
 | 6 | `==` `!=` |
 | 7 | `<` `<=` `>` `>=` |
-| 8 | `<<` `>>` |
+| 8 | `<<` `>>` `<<<` `>>>` |
 | 9 | `+` `-` |
 | 10 | `*` `/` `%` |
 
@@ -402,6 +402,11 @@ Integer bitwise operations and shifts use matching operand types. Right
 shift sign-extends signed values. Left shift discards shifted-out bits.
 Negative counts and counts at least as large as the width fail at compile
 time during constant evaluation or dynamically at runtime.
+`<<<` and `>>>` rotate left and right, as do `<<<=` and `>>>=`. Bits leaving
+one end enter at the other, for signed values too. The count wraps at the
+operand width, so any count is valid and a negative one rotates the other
+way. `>>>` is not the logical right shift it denotes in Java or JavaScript.
+Use `>>` on an unsigned value for that.
 See [flags.alloy](../examples/flags.alloy).
 
 ## Scope cleanup

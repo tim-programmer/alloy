@@ -18,7 +18,7 @@ int precedence(Text op) {
     return 6;
   if (op == "<" || op == ">" || op == "<=" || op == ">=")
     return 7;
-  if (op == "<<" || op == ">>")
+  if (op == "<<" || op == ">>" || op == "<<<" || op == ">>>")
     return 8;
   if (op == "+" || op == "-")
     return 9;
@@ -646,7 +646,7 @@ class Parser {
     Text op = at();
     if (eat("=") || eat("+=") || eat("-=") || eat("*=") || eat("/=") ||
         eat("%=") || eat("|=") || eat("&=") || eat("^=") || eat("<<=") ||
-        eat(">>=")) {
+        eat(">>=") || eat("<<<=") || eat(">>>=")) {
       Id rhs = expression();
       expect(";");
       return node(start, "assign", op, {lhs, rhs});

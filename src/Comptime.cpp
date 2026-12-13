@@ -87,6 +87,11 @@ class Evaluator {
       return x | y;
     if (op == "^")
       return x ^ y;
+    if (op == "<<<" || op == ">>>") {
+      // Widths are powers of two, so negative counts wrap correctly as well.
+      unsigned amount = y.getZExtValue() % x.getBitWidth();
+      return op == "<<<" ? x.rotl(amount) : x.rotr(amount);
+    }
     if (op == "<<" || op == ">>") {
       if (y.uge(x.getBitWidth()))
         fail(id, "shift count out of range");

@@ -277,6 +277,44 @@ check :: (n: u32) -> bool {
                     self.assertNotIn(b"memset", obj.read_bytes())
                     self.assertNotIn(b"memcpy", obj.read_bytes())
 
+    def test_rotates(self):
+        # Compare runtime and compile-time results with an independent model.
+        lines, constants = [], []
+        for width in (8, 16, 32, 64):
+            mask = (1 << width) - 1
+            value = 0x8123456789ABCDE5 & mask
+            for count in (0, 1, width // 2 + 1, width - 1, width, width + 3, 100):
+                k = count % width
+                left = (value << k | value >> (width - k)) & mask
+                right = (value >> k | value << (width - k)) & mask
+                for op, want in (("<<<", left), (">>>", right)):
+                    ty, name = f"u{width}", f"C{len(constants)}"
+                    constants.append(f"{name}: {ty} : #run r{width}{'l' if op == '<<<' else 'r'}({value}, {count});")
+                    lines.append(f"#assert(r{width}{'l' if op == '<<<' else 'r'}({value}, {count}) == {want});")
+                    lines.append(f"#assert({name} == {want});")
+            constants += [f"r{width}l :: (x: u{width}, n: u{width}) -> u{width} {{ return x <<< n; }}",
+                          f"r{width}r :: (x: u{width}, n: u{width}) -> u{width} {{ mut y := x; y >>>= n; return y; }}"]
+        self.invoke("\n".join(constants) + "#test model :: () {" + "\n".join(lines) + "}")
+        self.invoke("""
+back :: (x: i8, n: i8) -> i8 { return x <<< n; }
+SIGNED :: #run back(-127, -1);
+#test signed :: () {
+    #assert(back(-127, 1) == 3 && back(-127, -1) == -64 && SIGNED == -64);
+    x: u8 = 0x81;
+    #assert(x >>> 1 + 3 == 0x18);
+    #assert((x <<< 1 | 0x40) == 0x43);
+}""")
+        for body in ["x := 1.0; x <<< 2.0;", "mut x := 1.0; x >>>= 1.0;", "true <<< true;"]:
+            with self.subTest(body=body):
+                self.invoke("f :: () {" + body + "}", "check", status=1)
+        with tempfile.TemporaryDirectory() as directory:
+            path, out = Path(directory) / "r.alloy", Path(directory) / "r.o"
+            path.write_text("f :: (x: u32, n: u32) -> u32 { return x >>> n; }")
+            subprocess.run([compiler, "object", "--target=thumbv8m.main-none-eabi", path, out], check=True)
+            asm = subprocess.run(["llvm-objdump", "-d", "--no-show-raw-insn", out], check=True,
+                                 capture_output=True, text=True).stdout
+            self.assertRegex(asm, r"\brors?(\.w)?\b")
+
     def test_negative_literal_first(self):
         self.invoke("""
 A :: -1 == -1;
