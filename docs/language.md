@@ -185,7 +185,7 @@ the left operand is writable belongs to semantic analysis.
 
 The current parser limits recursive nesting to 256 active block, type and
 expression levels. The driver displays up to 20 errors per input. Compile-time
-execution is limited to the subset below. Reflection, code insertion and C header imports remain future work.
+execution is limited to the subset below. Code insertion and C header imports remain future work.
 
 ## Aggregate values
 
@@ -259,7 +259,7 @@ aggregates containing references are restricted.
 
 `#run` evaluates its unary operand at compile time, including calls.
 Parenthesize a whole expression to include binary operations. The evaluator
-supports integer and boolean expressions, local bindings, assignments,
+supports numeric and boolean expressions, local bindings, assignments,
 branches, loops and calls to ordinary value-returning functions. It rejects
 unsafe operations, foreign calls and reads of runtime bindings. Evaluation
 is limited to 100,000 expression visits and 256 nested expressions per
@@ -286,3 +286,18 @@ Each return must be derived from those parameters. Callers keep every
 listed source borrowed through the last use of the result. Parameters
 omitted from the list do not extend the result lifetime. See
 [lifetimes.alloy](../examples/lifetimes.alloy).
+
+## Reflection and static assertions
+
+At module scope, `#assert(condition);` evaluates a boolean during compilation.
+In a test body it still checks the condition at runtime. The built-ins
+`size_of(T)`, `align_of(T)`, `offset_of(T, field)` and `field_count(T)`
+produce a `usize` using the selected LLVM target layout. Only structs have
+fields. For example, `#assert(size_of(usize) == 4);` checks a 32-bit
+configuration. The [reflection example](../examples/reflection.alloy)
+compares SoA and AoS padding.
+
+The evaluator supports `f32` and `f64` through LLVM's floating-point
+operations with nearest-even rounding. It preserves the bit pattern when
+substituting the result. Numeric and boolean constants are checked at
+compile time, including arithmetic overflow.

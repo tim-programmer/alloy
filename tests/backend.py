@@ -110,13 +110,21 @@ class Backend(unittest.TestCase):
             ("x :: #run (1 / 0);", "compile-time division"),
             ("x: u8 : #run (255 + 1);", "overflow"),
             ("f :: (n: int) { x := #run n; }", "capture runtime"),
-            ("x :: #run 1.5;", "integer and boolean"),
+            ('x :: #run "hello";', "numeric and boolean"),
+            ("#assert(1 == 2);", "compile-time assertion failed"),
+            ("#assert(offset_of(i32, x) == 0);", "expected a struct"),
             ("f :: () -> int { return f(); } x :: #run f();", "limit"),
             ("f :: () -> int { while (true) {} return 1; } x :: #run f();", "limit"),
             ('#foreign "C" { f :: () -> int; } x :: #run #unsafe f();', "unsafe"),
         ]:
             with self.subTest(source=src):
                 self.assertIn(msg, self.invoke(src, "check", status=1).stderr)
+
+    def test_layout_queries(self):
+        self.invoke(example.with_name("reflection.alloy").read_text())
+        self.invoke("x :: #run (0.5 * 3.0); #assert(x == 1.5);", "check")
+        self.invoke("x :: #run (16777216.0f + 1.0f); #assert(x == 16777216.0f);", "check")
+        self.invoke("#assert(size_of(usize) == size_of(*void));", "check")
 
     def test_ir(self):
         result = self.invoke(example.read_text(), "ir")

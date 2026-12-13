@@ -81,6 +81,7 @@ void checkBorrows(const Tree &tree, const Analysis &analysis,
                   Diagnostics &diag);
 void checkOwnership(const Tree &tree, const Analysis &analysis,
                     Diagnostics &diag);
+void reflect(const Tree &tree, Analysis &analysis, Diagnostics &diag);
 void evaluate(const Tree &tree, Analysis &analysis, Diagnostics &diag);
 Analysis check(const Tree &tree, Diagnostics &diag, Target target);
 int generate(const Tree &tree, const Analysis &analysis, Diagnostics &diag,

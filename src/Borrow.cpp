@@ -65,6 +65,8 @@ class BorrowChecker {
   std::optional<Loan> visit(Loans &loans, Id id, bool write = false) {
     auto &n = nodes[id];
     auto &c = n.children;
+    if (n.kind == "query")
+      return {};
     if (n.kind == "literal" && ref(id))
       return Loan{{id}, false};
     if (n.kind == "name") {

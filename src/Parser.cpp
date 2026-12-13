@@ -104,7 +104,20 @@ class Parser {
     Text layout = arrayLayout();
     auto t = current();
     Id left;
-    if (at() == "[" || (t.kind == Kind::Name && at(1) == "." && at(2) == "{")) {
+    if (layout.empty() && at(1) == "(" &&
+        (at() == "size_of" || at() == "align_of" || at() == "offset_of" ||
+         at() == "field_count")) {
+      pos += 2;
+      std::vector<Id> args{type()};
+      if (t.text == "offset_of") {
+        expect(",");
+        size_t p = pos;
+        args.push_back(node(p, "field-name", name()));
+      }
+      expect(")");
+      left = node(start, "query", t.text, std::move(args));
+    } else if (at() == "[" ||
+               (t.kind == Kind::Name && at(1) == "." && at(2) == "{")) {
       bool array = eat("[");
       if (!array)
         pos += 3;
@@ -204,6 +217,13 @@ class Parser {
   }
   Id declaration() {
     size_t start = pos;
+    if (eat("#assert")) {
+      expect("(");
+      Id test = expression();
+      expect(")");
+      expect(";");
+      return node(start, "static-assert", {}, {test});
+    }
     if (eat("#test")) {
       Text label = name();
       expect("::");

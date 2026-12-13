@@ -1,4 +1,5 @@
 #include "Frontend.h"
+#include <llvm/ADT/APFloat.h>
 #include <llvm/ADT/APInt.h>
 #include <llvm/Support/SaveAndRestore.h>
 #include <optional>
@@ -6,6 +7,7 @@
 
 namespace alloy {
 namespace {
+using Float = llvm::APFloat;
 using Int = llvm::APInt;
 using Frame = std::map<Id, Int>;
 struct Failed {};
@@ -28,15 +30,52 @@ class Evaluator {
       return 8;
     if (t == "i16" || t == "u16")
       return 16;
-    if (t == "i32" || t == "u32")
+    if (t == "i32" || t == "u32" || t == "f32")
       return 32;
     if (t == "isize" || t == "usize")
       return a.pointerBits();
-    if (t == "i64" || t == "u64")
+    if (t == "i64" || t == "u64" || t == "f64")
       return 64;
-    fail(id, "#run supports integer and boolean values only");
+    fail(id, "#run supports numeric and boolean values only");
+  }
+  bool floating(Id id) const {
+    return a.types[id] == "f32" || a.types[id] == "f64";
+  }
+  const llvm::fltSemantics &format(Id id) const {
+    return a.types[id] == "f32" ? Float::IEEEsingle() : Float::IEEEdouble();
+  }
+  // Keep raw bits between operations to preserve the target precision and
+  // signed zero independently of the host's floating-point environment.
+  Int floatBinary(Id operand, Text op, const Int &x, const Int &y) {
+    Float lhs(format(operand), x), rhs(format(operand), y);
+    constexpr auto round = Float::rmNearestTiesToEven;
+    if (op == "+")
+      lhs.add(rhs, round);
+    else if (op == "-")
+      lhs.subtract(rhs, round);
+    else if (op == "*")
+      lhs.multiply(rhs, round);
+    else if (op == "/")
+      lhs.divide(rhs, round);
+    else if (op == "==")
+      return Int(1, lhs == rhs);
+    else if (op == "!=")
+      return Int(1, lhs != rhs);
+    else if (op == "<")
+      return Int(1, lhs < rhs);
+    else if (op == ">")
+      return Int(1, lhs > rhs);
+    else if (op == "<=")
+      return Int(1, lhs <= rhs);
+    else if (op == ">=")
+      return Int(1, lhs >= rhs);
+    else
+      fail(operand, "unsupported floating-point operation");
+    return lhs.bitcastToAPInt();
   }
   Int binary(Id id, Text op, Int x, Int y) {
+    if (floating(nodes[id].children[0]))
+      return floatBinary(nodes[id].children[0], op, x, y);
     bool sign = a.types[nodes[id].children[0]].starts_with('i');
     bool overflow = false;
     if (op == "+")
@@ -90,7 +129,14 @@ class Evaluator {
     auto &c = n.children;
     auto op = n.value;
     auto bits = width(id);
+    if (a.computed.contains(id))
+      return Int(bits, a.computed.at(id));
     if (n.kind == "literal") {
+      if (floating(id)) {
+        if (op.ends_with('f'))
+          op.remove_suffix(1);
+        return Float(format(id), llvm::StringRef(op)).bitcastToAPInt();
+      }
       if (bits == 1)
         return Int(1, op == "true");
       bool hex = op.starts_with("0x");
@@ -132,6 +178,10 @@ class Evaluator {
         return ~expr(frame, c[0]);
       if (op == "-") {
         auto x = expr(frame, c[0]);
+        if (floating(id)) {
+          x.flipBit(bits - 1);
+          return x;
+        }
         if (nodes[c[0]].kind != "literal" && x.isMinSignedValue())
           fail(id, "compile-time integer overflow");
         return -x;
@@ -177,11 +227,25 @@ public:
     for (auto &n : nodes)
       if (n.kind == "unsafe")
         restricted.insert(n.children[0]);
-    for (Id id = 0; id < nodes.size(); ++id)
+    for (Id id = 0; id < nodes.size(); ++id) {
+      if (nodes[id].kind == "static-assert") {
+        Frame frame;
+        steps = 0;
+        if (expr(frame, nodes[id].children.front()).isZero())
+          fail(id, "compile-time assertion failed");
+      }
+      if (nodes[id].kind == "constant" && a.types[id] != "[]" &&
+          a.types[id] != "*" && a.types[id] != "*mut") {
+        Frame frame;
+        steps = 0;
+        Id init = nodes[id].children.back();
+        a.computed[init] = expr(frame, init).getZExtValue();
+      }
       if (nodes[id].kind == "unary" && nodes[id].value == "#run") {
         steps = 0;
         (void)compute(id);
       }
+    }
   }
 };
 } // namespace

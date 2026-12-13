@@ -3,9 +3,13 @@
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/Module.h>
 #include <llvm/IR/Verifier.h>
+#include <llvm/MC/TargetRegistry.h>
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/FileUtilities.h>
 #include <llvm/Support/Program.h>
+#include <llvm/Support/TargetSelect.h>
+#include <llvm/Target/TargetMachine.h>
+#include <llvm/TargetParser/Host.h>
 #include <llvm/TargetParser/Triple.h>
 #include <map>
 
@@ -315,7 +319,8 @@ class Backend {
       }
       bytes += ch;
     }
-    return makeSlice(id, b.CreateGlobalString(bytes, "", 0, &module), b.getInt64(bytes.size()));
+    return makeSlice(id, b.CreateGlobalString(bytes, "", 0, &module),
+                     b.getInt64(bytes.size()));
   }
   struct Projection {
     Value *base;
@@ -393,8 +398,15 @@ class Backend {
     return slot;
   }
   Value *expr(Id id) {
-    if (a.computed.contains(id))
-      return ConstantInt::get(type(id), a.computed.at(id));
+    if (a.computed.contains(id)) {
+      auto t = type(id);
+      auto bits = a.computed.at(id);
+      if (t->isFloatingPointTy())
+        return ConstantFP::get(context,
+                               APFloat(t->getFltSemantics(),
+                                       APInt(t->getScalarSizeInBits(), bits)));
+      return ConstantInt::get(t, bits);
+    }
     auto &n = nodes[id];
     auto &c = n.children;
     Text op = n.value;
@@ -648,9 +660,7 @@ class Backend {
 
 public:
   Backend(const Tree &tree, const Analysis &a, Diagnostics &diag)
-      : nodes(tree.nodes), a(a), diag(diag) {}
-  int run(const Tree &tree, Text mode, Text output, Id test = 0) {
-    testing = mode == "test";
+      : nodes(tree.nodes), a(a), diag(diag) {
     // Match the layouts used by Clang for the freestanding ABIs before
     // creating loads, stores and stack allocations.
     if (a.target == Target::CortexM4 || a.target == Target::CortexM33) {
@@ -662,7 +672,51 @@ public:
     } else if (a.target == Target::RV32IM) {
       module.setTargetTriple(Triple("riscv32-unknown-unknown-elf"));
       module.setDataLayout("e-m:e-p:32:32-i64:64-n32-S128");
+    } else {
+      static const Triple host(sys::getDefaultTargetTriple());
+      static const auto machine = [] {
+        InitializeNativeTarget();
+        std::string reason;
+        const auto *native = TargetRegistry::lookupTarget(host, reason);
+        return std::unique_ptr<TargetMachine>(
+            native ? native->createTargetMachine(host, "generic", "",
+                                                 TargetOptions{}, std::nullopt)
+                   : nullptr);
+      }();
+      if (machine) {
+        module.setTargetTriple(host);
+        module.setDataLayout(machine->createDataLayout());
+      }
     }
+  }
+  void layoutQueries(Analysis &result) {
+    auto &layout = module.getDataLayout();
+    for (Id id = 0; id < nodes.size(); ++id) {
+      auto &n = nodes[id];
+      if (n.kind != "query")
+        continue;
+      auto arg = n.children[0];
+      auto ty = type(arg);
+      uint64_t value;
+      if (n.value == "size_of")
+        value = layout.getTypeAllocSize(ty);
+      else if (n.value == "align_of")
+        value = layout.getABITypeAlign(ty).value();
+      else if (n.value == "field_count")
+        value = ty->getStructNumElements();
+      else {
+        auto field = fieldIndex(a.shapes[a.typeIds[arg]].name,
+                                nodes[n.children[1]].value);
+        value = layout.getStructLayout(cast<StructType>(ty))
+                    ->getElementOffset(field);
+      }
+      if (a.pointerBits() == 32 && value > UINT32_MAX)
+        fail(id, "layout exceeds target usize");
+      result.computed[id] = value;
+    }
+  }
+  int run(const Tree &tree, Text mode, Text output, Id test = 0) {
+    testing = mode == "test";
     try {
       if (testing)
         declare(test);
@@ -708,6 +762,15 @@ public:
   }
 };
 } // namespace
+void reflect(const Tree &tree, Analysis &analysis, Diagnostics &diag) {
+  if (!std::ranges::any_of(tree.nodes,
+                           [](auto &n) { return n.kind == "query"; }))
+    return;
+  try {
+    Backend(tree, analysis, diag).layoutQueries(analysis);
+  } catch (Unsupported &) {
+  }
+}
 int generate(const Tree &tree, const Analysis &analysis, Diagnostics &diag,
              Text mode, Text output) {
   if (mode != "test")

@@ -443,6 +443,20 @@ class Checker {
       analysis.declarations[id] = *decl;
       return values[*decl];
     }
+    if (n.kind == "query") {
+      Id arg = n.children[0];
+      auto ty = type(arg);
+      analysis.typeIds[arg] = ty;
+      auto name = shapes[ty].name;
+      if (n.value == "offset_of" || n.value == "field_count") {
+        if (!records.contains(name))
+          return error(id, "expected a struct type");
+        if (n.value == "offset_of" &&
+            !records.at(name).contains(nodes[n.children[1]].value))
+          return error(n.children[1], "unknown field");
+      }
+      return {intern("usize"), false, false, true};
+    }
     if (n.kind == "construct") {
       if (!analysis.records.contains(n.value))
         return error(id, "unknown struct type");
@@ -601,6 +615,12 @@ public:
       if (k == "binding" || k == "mut" || k == "constant")
         binding(id);
     }
+    for (auto id : items)
+      if (nodes[id].kind == "static-assert") {
+        auto condition = nodes[id].children.front();
+        auto expected = intern("bool");
+        match(condition, expected, expr(condition, expected).type);
+      }
     for (auto &[id, sig] : functions) {
       auto &fn = nodes[id];
       if (fn.kind == "prototype")
@@ -637,6 +657,8 @@ Analysis check(const Tree &tree, Diagnostics &diag, Target target) {
     checkOwnership(tree, analysis, diag);
   if (!diag.errors)
     checkBorrows(tree, analysis, diag);
+  if (!diag.errors)
+    reflect(tree, analysis, diag);
   if (!diag.errors)
     evaluate(tree, analysis, diag);
   return analysis;

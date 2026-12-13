@@ -28,6 +28,8 @@ class Ownership {
   void use(State &s, Id id, Use mode = Consume) {
     auto &n = nodes[id];
     auto &c = n.children;
+    if (n.kind == "query")
+      return;
     if (n.kind == "name") {
       Id decl = a.declarations[id];
       if (mode == Replace)

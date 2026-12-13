@@ -1,0 +1,21 @@
+Reading :: struct {
+    id: u8;
+    value: f32;
+}
+
+#assert(field_count(Reading) == 2);
+#assert(offset_of(Reading, value) == 4);
+#assert(align_of(Reading) == 4);
+#assert(size_of(#aos [4]Reading) == 32);
+#assert(size_of(#soa [4]Reading) == 20);
+
+gain :: (raw: f32) -> f32 {
+    return raw / 8.0f;
+}
+
+CALIBRATION :: #run gain(-12.0f);
+#assert(CALIBRATION == -1.5f);
+
+#test calibration :: () {
+    #assert(CALIBRATION == gain(-12.0f));
+}
