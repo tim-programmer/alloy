@@ -42,9 +42,9 @@ std::vector<Token> lex(Text input, Diagnostics &diag) {
       }
       while (word(peek()))
         ++i;
-      static constexpr Text keywords[] = {"mut",   "return", "if",
-                                          "else",  "while",  "true",
-                                          "false", "null",   "struct"};
+      static constexpr Text keywords[] = {"enum", "mut",   "return", "if",
+                                          "else", "while", "true",   "false",
+                                          "null", "struct"};
       emit(c == '#' ? Kind::Directive
            : std::ranges::find(keywords, span()) != std::end(keywords)
                ? Kind::Keyword
@@ -110,11 +110,15 @@ std::vector<Token> lex(Text input, Diagnostics &diag) {
       }
       continue;
     }
-    static constexpr Text pairs[] = {"..", "::", ":=", "->", "==", "!=", "<=",
-                                     ">=", "+=", "-=", "*=", "/=", "&&", "||"};
-    if (std::ranges::find(pairs, input.substr(start, 2)) != std::end(pairs))
+    static constexpr Text pairs[] = {
+        "<<", ">>", "|=", "&=", "^=", "%=", "..", "::", ":=", "->",
+        "==", "!=", "<=", ">=", "+=", "-=", "*=", "/=", "&&", "||"};
+    if (input.substr(start, 3) == "<<=" || input.substr(start, 3) == ">>=")
+      i += 2;
+    else if (std::ranges::find(pairs, input.substr(start, 2)) !=
+             std::end(pairs))
       ++i;
-    else if (!Text("(){}[];:,.+-*/%=!<>&").contains(c)) {
+    else if (!Text("(){}[];:,.+-*/%=!<>&|^~").contains(c)) {
       diag.error(span(), "unexpected character");
       continue;
     }

@@ -41,6 +41,8 @@ class Backend {
   Type *lowerType(Id id, Id index) {
     auto shape = a.shapes[index];
     Text n = shape.name;
+    if (a.enumWidths.contains(n))
+      return b.getIntNTy(a.enumWidths.at(n));
     if (n == "&" || n == "&mut" || n == "*" || n == "*mut")
       return b.getPtrTy();
     if (n == "[]" || n == "[]mut")
@@ -187,6 +189,20 @@ class Backend {
       if (op == "<=")
         return b.CreateFCmpOLE(x, y);
       return b.CreateFCmpOGE(x, y);
+    }
+    if (op == "&")
+      return b.CreateAnd(x, y);
+    if (op == "|")
+      return b.CreateOr(x, y);
+    if (op == "^")
+      return b.CreateXor(x, y);
+    if (op == "<<" || op == ">>") {
+      auto width =
+          ConstantInt::get(y->getType(), x->getType()->getIntegerBitWidth());
+      guard(id, b.CreateICmpUGE(y, width), "shift count out of range");
+      if (op == "<<")
+        return b.CreateShl(x, y);
+      return sign ? b.CreateAShr(x, y) : b.CreateLShr(x, y);
     }
     if (op == "+" || op == "-" || op == "*") {
       auto intr = op == "+"   ? (sign ? Intrinsic::sadd_with_overflow
@@ -508,7 +524,7 @@ class Backend {
       auto x = expr(c.front());
       if (op == "#unsafe")
         return x;
-      if (op == "!")
+      if (op == "!" || op == "~")
         return b.CreateNot(x);
       if (op != "-")
         fail(id, "reference and pointer operations are not lowered yet");
@@ -602,8 +618,9 @@ class Backend {
       auto dest = address(c[0]);
       auto rhs = expr(c[1]);
       if (n.value != "=")
-        rhs = binary(id, n.value.substr(0, 1), b.CreateLoad(type(c[0]), dest),
-                     rhs, a.types[c[0]].starts_with('i'));
+        rhs = binary(id, n.value.substr(0, n.value.size() - 1),
+                     b.CreateLoad(type(c[0]), dest), rhs,
+                     a.types[c[0]].starts_with('i'));
       b.CreateStore(rhs, dest);
     } else
       bind(id, expr(c.back()));

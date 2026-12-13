@@ -70,6 +70,7 @@ struct Analysis {
   std::vector<Shape> shapes;
   std::vector<Id> typeIds;
   std::map<Text, Id> records;
+  std::map<Text, unsigned> enumWidths;
   // Non-contiguous row expressions map to the index that selects the row.
   std::map<Id, Id> soaRows;
   std::vector<Text> types;

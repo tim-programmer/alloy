@@ -126,6 +126,32 @@ class Backend(unittest.TestCase):
         self.invoke("x :: #run (16777216.0f + 1.0f); #assert(x == 16777216.0f);", "check")
         self.invoke("#assert(size_of(usize) == size_of(*void));", "check")
 
+    def test_enums_and_bits(self):
+        self.invoke(example.with_name("flags.alloy").read_text())
+        self.invoke("""
+            #assert((-8 >> 1) == -4);
+            #assert((3 ^ 1 | 4) == 6);
+            #test bits :: () {
+                mut x: u8 = 0x80;
+                x >>= 2;
+                x |= 1;
+                x ^= 1;
+                x &= 0x7f;
+                #assert(x == 32);
+            }
+        """)
+        for source, message in [
+            ("E :: enum u8 { a=255, b }", "out of range"),
+            ("E :: enum { a=2, b=2 }", "duplicate enum value"),
+            ("E :: enum { a } x:E = 0;", "expected E"),
+            ("E :: enum { a } x := E.b;", "unknown enum member"),
+            ("x :: 1 << 32;", "shift count out of range"),
+            ("#test bad :: () { x: u8 = 1; x << 8; }", "shift count out of range"),
+            ("x := 2.0 & 3.0;", "invalid operands"),
+        ]:
+            with self.subTest(source=source):
+                self.assertIn(message, self.invoke(source, status=1).stderr)
+
     def test_ir(self):
         result = self.invoke(example.read_text(), "ir")
         self.assertIn("define i32 @square", result.stdout)

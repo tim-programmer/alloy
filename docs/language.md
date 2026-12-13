@@ -96,7 +96,7 @@ At module scope, `#test` marks a named zero-argument function returning
 that perform semantic analysis. A test cannot be called directly. Only the
 test runner emits test bodies, and it does not run the program entry point.
 
-`#assert(expr);` currently belongs inside a test. It evaluates a boolean
+Inside a test, `#assert(expr);` evaluates a boolean
 expression once at runtime. A false result fails that test immediately.
 Reaching the end of the body or executing `return;` succeeds. Ordinary
 mutability and `#unsafe` rules apply throughout the test.
@@ -121,7 +121,7 @@ safety or compatibility with a particular C library.
 - Case-sensitive ASCII identifiers start with a letter or underscore and
   continue with letters, underscores or decimal digits. A directive starts
   with an adjacent `#` and identifier.
-- Keywords are `mut return if else while true false null struct`. Type names
+- Keywords are `mut return if else while true false null struct enum`. Type names
   are ordinary identifiers.
 - Space, tab, CR, LF, line comments (`//`) and non-nesting block comments
   (`/* ... */`) separate tokens. Two-character operators take priority, so
@@ -139,7 +139,15 @@ Braces denote repetition, brackets denote optional elements, and quotes
 denote literal tokens. The C ABI string token includes both double quotes.
 
 ```ebnf
-module      = { declaration | foreign | "#unsafe" function | "#test" function } ;
+module      = { declaration | foreign | "#unsafe" function | "#test" function
+            | ("#import" | "#c_import") string ";" | "#assert" "(" expr ")" ";"
+            | enumeration | generic | insertion } ;
+enumeration = name "::" "enum" [name] "{" variant {"," variant} [","] "}" ;
+variant     = name ["=" integer] ;
+generic     = "#generic" "(" formal {"," formal} ")" (structure | function) ;
+formal      = name ":" ("type" | "usize") ;
+insertion   = "#insert" name "(" argument {"," argument} ")" "as" name ";" ;
+argument    = type | integer ;
 declaration = binding | constant | function | structure ;
 binding     = ["mut"] name (":=" | ":" type "=") expr ";" ;
 constant    = name ("::" | ":" type ":") expr ";" ;
@@ -156,9 +164,9 @@ statement   = declaration | "return" [expr] ";" | "#unsafe" block
             | "#assert" "(" expr ")" ";"
             | "if" "(" expr ")" block ["else" block]
             | "while" "(" expr ")" block
-            | expr [("=" | "+=" | "-=" | "*=" | "/=") expr] ";" ;
+            | expr [("=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=") expr] ";" ;
 expr        = unary {binary unary} ;
-unary       = ("#run" | "-" | "!" | "*" | "&" ["mut"] | "#unsafe") unary
+unary       = ("#run" | "~" | "-" | "!" | "*" | "&" ["mut"] | "#unsafe") unary
             | primary {postfix} ;
 primary     = name | integer | float | string | "true" | "false" | "null"
             | name "." "{" [expr {"," expr} [","]] "}"
@@ -174,10 +182,14 @@ Binary operators associate left. Precedence increases down the table.
 |---|---|
 | 1 | `||` |
 | 2 | `&&` |
-| 3 | `==` `!=` |
-| 4 | `<` `<=` `>` `>=` |
-| 5 | `+` `-` |
-| 6 | `*` `/` `%` |
+| 3 | `\|` |
+| 4 | `^` |
+| 5 | `&` |
+| 6 | `==` `!=` |
+| 7 | `<` `<=` `>` `>=` |
+| 8 | `<<` `>>` |
+| 9 | `+` `-` |
+| 10 | `*` `/` `%` |
 
 Postfix operations bind more tightly than unary operators, which bind more
 tightly than binary operators. Assignment is a statement. Checking whether
@@ -345,3 +357,17 @@ Each specialization follows the same safety checks as ordinary source.
 `alloyc expand` prints the merged tree after specialization and before
 checking. This subset does not accept arbitrary text from a build script
 or implement general compile-time AST manipulation.
+
+## Enumerations and bit operations
+
+`Mode :: enum u8 { idle, sampling = 3, stopped }` defines a distinct
+copyable type. Storage defaults to `u32`. Allowed widths are 8, 16, 32
+and 64 unsigned bits. Values begin at zero and increment unless overridden.
+Discriminants must be unique and fit their storage. Refer to a value as
+`Mode.sampling`. Compare enum values with equality and inequality.
+
+Integer bitwise operations and shifts use matching operand types. Right
+shift sign-extends signed values. Left shift discards shifted-out bits.
+Negative counts and counts at least as large as the width fail at compile
+time during constant evaluation or dynamically at runtime.
+See [flags.alloy](../examples/flags.alloy).

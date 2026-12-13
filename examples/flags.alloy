@@ -1,0 +1,22 @@
+Mode :: enum u8 { idle, sampling = 3, stopped }
+
+READY: u16 : 1 << 3;
+#assert(size_of(Mode) == 1);
+#assert(Mode.idle != Mode.sampling);
+#assert(READY == 8);
+
+set_ready :: (flags: u16, mode: Mode) -> u16 {
+    if (mode == Mode.sampling) {
+        return flags | READY;
+    }
+    return flags & ~READY;
+}
+
+#test flag_updates :: () {
+    mut flags := set_ready(0, Mode.sampling);
+    #assert((flags & READY) != 0);
+    flags <<= 1;
+    #assert(flags == 16);
+    flags >>= 1;
+    #assert(set_ready(flags, Mode.stopped) == 0);
+}

@@ -24,6 +24,8 @@ class Evaluator {
   }
   unsigned width(Id id) {
     Text t = a.types[id];
+    if (a.enumWidths.contains(t))
+      return a.enumWidths.at(t);
     if (t == "bool")
       return 1;
     if (t == "i8" || t == "u8")
@@ -77,6 +79,20 @@ class Evaluator {
     if (floating(nodes[id].children[0]))
       return floatBinary(nodes[id].children[0], op, x, y);
     bool sign = a.types[nodes[id].children[0]].starts_with('i');
+    if (op == "&")
+      return x & y;
+    if (op == "|")
+      return x | y;
+    if (op == "^")
+      return x ^ y;
+    if (op == "<<" || op == ">>") {
+      if (y.uge(x.getBitWidth()))
+        fail(id, "shift count out of range");
+      auto amount = y.getZExtValue();
+      if (op == "<<")
+        return x.shl(amount);
+      return sign ? x.ashr(amount) : x.lshr(amount);
+    }
     bool overflow = false;
     if (op == "+")
       x = sign ? x.sadd_ov(y, overflow) : x.uadd_ov(y, overflow);
@@ -174,7 +190,7 @@ class Evaluator {
     if (n.kind == "unary") {
       if (op == "#run")
         return compute(id);
-      if (op == "!")
+      if (op == "!" || op == "~")
         return ~expr(frame, c[0]);
       if (op == "-") {
         auto x = expr(frame, c[0]);
@@ -203,8 +219,10 @@ class Evaluator {
           fail(child, "#run assignment requires a local");
         auto rhs = expr(frame, c[1]);
         auto &slot = frame.at(dest);
-        slot = n.value == "=" ? rhs
-                              : binary(child, n.value.substr(0, 1), slot, rhs);
+        slot = n.value == "="
+                   ? rhs
+                   : binary(child, n.value.substr(0, n.value.size() - 1), slot,
+                            rhs);
       } else if (n.kind == "if") {
         auto branch = expr(frame, c[0]).isZero() ? 2u : 1u;
         if (branch < c.size())

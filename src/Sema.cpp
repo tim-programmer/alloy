@@ -5,6 +5,7 @@
 #include <llvm/Support/SaveAndRestore.h>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 
 namespace alloy {
@@ -59,6 +60,46 @@ class Checker {
   std::vector<Value> values;
   std::map<Id, Signature> functions;
   std::map<Text, Scope> records;
+  std::map<Text, std::map<Text, uint64_t>> variants;
+  void enumeration(Id id) {
+    auto &n = nodes[id];
+    if (builtin(n.value))
+      error(id, "cannot redefine primitive type");
+    declare(scopes.front(), id);
+    auto storage = nodes[n.children.front()].value;
+    unsigned width = storage == "u8"    ? 8
+                     : storage == "u16" ? 16
+                     : storage == "u32" ? 32
+                     : storage == "u64" ? 64
+                                        : 0;
+    if (!width) {
+      error(id, "enum storage must be u8, u16, u32 or u64");
+      return;
+    }
+    analysis.enumWidths[n.value] = width;
+    auto &members = variants[n.value];
+    std::set<uint64_t> used;
+    auto max = UINT64_MAX >> (64 - width);
+    std::optional<uint64_t> next = 0;
+    for (size_t i = 1; i < n.children.size(); ++i) {
+      auto item = n.children[i];
+      auto &v = nodes[item];
+      if (!v.children.empty())
+        next = magnitude(nodes[v.children[0]].value);
+      if (!next || *next > max) {
+        error(item, "enum value out of range");
+        return;
+      }
+      if (!members.emplace(v.value, *next).second)
+        error(item, "duplicate enum member");
+      if (!used.insert(*next).second)
+        error(item, "duplicate enum value");
+      if (*next == max)
+        next.reset();
+      else
+        ++*next;
+    }
+  }
   std::map<Id, uint64_t> lengths;
   // Only type resolution can see later module-level literal lengths.
   std::map<Text, uint64_t> moduleLengths;
@@ -134,7 +175,7 @@ class Checker {
         name = "u32";
       if (name == "void" && !allowVoid)
         return error(id, "void is not a value type").type;
-      if (!builtin(name) && !records.contains(name))
+      if (!builtin(name) && !records.contains(name) && !variants.contains(name))
         return error(id, "unknown type '" + std::string(name) + "'").type;
       return intern(name);
     }
@@ -303,7 +344,7 @@ class Checker {
     }
     Value v = op == "-" && nodes[arg].kind == "literal"
                   ? literal(arg, hint, true)
-                  : expr(arg, op == "-" ? hint : 0);
+                  : expr(arg, op == "-" || op == "~" ? hint : 0);
     analysis.typeIds[arg] = v.type;
     analysis.types[arg] = shapes[v.type].name;
     if (!v.type)
@@ -329,6 +370,11 @@ class Checker {
       bool shared = reference(s.name) && (v.shared || s.name == "&");
       return {s.element, true, s.name.ends_with("mut") && !shared, false,
               shared};
+    }
+    if (op == "~") {
+      if (!integer(s.name))
+        return error(id, "expected integer operand");
+      return {v.type, false, false, v.constant};
     }
     if (op == "!")
       match(arg, intern("bool"), v.type);
@@ -356,14 +402,29 @@ class Checker {
     Text t = shapes[left.type].name;
     if (logic)
       match(a, intern("bool"), left.type);
-    else if ((!numeric(t) && !(equality && (t == "bool" || pointer(t)))) ||
-             (op == "%" && !integer(t)))
+    else if ((!numeric(t) && !(equality && (t == "bool" || pointer(t) ||
+                                            variants.contains(t)))) ||
+             ((op == "%" || op == "&" || op == "|" || op == "^" || op == "<<" ||
+               op == ">>") &&
+              !integer(t)))
       return error(id, "invalid operands for '" + std::string(op) + "'");
     return {compare || logic ? intern("bool") : left.type, false, false,
             left.constant && right.constant};
   }
   Value access(Id id) {
     auto &n = nodes[id];
+    auto &baseNode = nodes[n.children[0]];
+    if (n.kind == "member" && baseNode.kind == "name" &&
+        variants.contains(baseNode.value)) {
+      auto symbol = lookup(baseNode.value);
+      if (symbol && nodes[*symbol].kind == "enum") {
+        auto &members = variants.at(baseNode.value);
+        if (!members.contains(n.value))
+          return error(id, "unknown enum member");
+        analysis.computed[id] = members.at(n.value);
+        return {intern(baseNode.value), false, false, true};
+      }
+    }
     Value base = expr(n.children[0]);
     if (!base.type)
       return {};
@@ -442,7 +503,8 @@ class Checker {
       auto decl = lookup(n.value);
       if (!decl)
         return error(id, "unknown name '" + std::string(n.value) + "'");
-      if (functions.contains(*decl) || nodes[*decl].kind == "struct")
+      if (functions.contains(*decl) || nodes[*decl].kind == "struct" ||
+          nodes[*decl].kind == "enum")
         return error(id, "expected a value");
       if (nodes[*decl].kind == "mut" && scopes.front().contains(n.value) &&
           scopes.front().at(n.value) == *decl && !unsafe)
@@ -575,11 +637,15 @@ class Checker {
       Value lhs = expr(c[0]);
       writable(c[0], lhs);
       match(c[1], lhs.type, expr(c[1], lhs.type).type);
-      if (n.value != "=" && lhs.type && !numeric(shapes[lhs.type].name))
+      if ((n.value == "%=" || n.value == "&=" || n.value == "|=" ||
+           n.value == "^=" || n.value == "<<=" || n.value == ">>=") &&
+          lhs.type && !integer(shapes[lhs.type].name))
+        error(id, "bitwise or remainder assignment requires integer operands");
+      else if (n.value != "=" && lhs.type && !numeric(shapes[lhs.type].name))
         error(id, "compound assignment requires numeric operands");
     } else if (n.kind == "expr")
       expr(c[0]);
-    else if (n.kind == "function" || n.kind == "struct")
+    else if (n.kind == "function" || n.kind == "struct" || n.kind == "enum")
       error(id, "nested functions and types are unsupported");
     else
       binding(id);
@@ -604,7 +670,9 @@ public:
     auto &items = nodes[root].children;
     for (Id id : items) {
       auto &n = nodes[id];
-      if (n.kind == "struct") {
+      if (n.kind == "enum")
+        enumeration(id);
+      else if (n.kind == "struct") {
         if (builtin(n.value))
           error(id, "cannot redefine primitive type");
         declare(scopes.front(), id);

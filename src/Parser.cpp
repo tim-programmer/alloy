@@ -7,14 +7,22 @@ int precedence(Text op) {
     return 1;
   if (op == "&&")
     return 2;
-  if (op == "==" || op == "!=")
+  if (op == "|")
     return 3;
-  if (op == "<" || op == ">" || op == "<=" || op == ">=")
+  if (op == "^")
     return 4;
-  if (op == "+" || op == "-")
+  if (op == "&")
     return 5;
-  if (op == "*" || op == "/" || op == "%")
+  if (op == "==" || op == "!=")
     return 6;
+  if (op == "<" || op == ">" || op == "<=" || op == ">=")
+    return 7;
+  if (op == "<<" || op == ">>")
+    return 8;
+  if (op == "+" || op == "-")
+    return 9;
+  if (op == "*" || op == "/" || op == "%")
+    return 10;
   return 0;
 }
 
@@ -134,12 +142,12 @@ class Parser {
     } else if (eat("(")) {
       left = expression();
       expect(")");
-    } else if (eat("-") || eat("!") || eat("*") || eat("&") || eat("#unsafe") ||
-               eat("#run")) {
+    } else if (eat("-") || eat("~") || eat("!") || eat("*") || eat("&") ||
+               eat("#unsafe") || eat("#run")) {
       Text op = t.text;
       if (op == "&" && eat("mut"))
         op = "&mut";
-      left = node(start, "unary", op, {expression(7)});
+      left = node(start, "unary", op, {expression(11)});
     } else if (t.kind == Kind::Name) {
       left = node(start, "name", name());
     } else if (t.kind == Kind::Integer || t.kind == Kind::Float ||
@@ -307,6 +315,26 @@ class Parser {
     bool mut = eat("mut");
     Text label = name();
     if (!mut && eat("::")) {
+      if (eat("enum")) {
+        size_t p = pos;
+        Text storage = at() == "{" ? Text{"u32"} : name();
+        std::vector<Id> parts{node(p, "storage", storage)};
+        expect("{");
+        do {
+          auto field = pos;
+          auto key = name();
+          std::vector<Id> value;
+          if (eat("=")) {
+            if (current().kind != Kind::Integer)
+              fail("expected integer enum discriminant");
+            auto v = pos++;
+            value.push_back(node(v, "literal", tokens[v].text));
+          }
+          parts.push_back(node(field, "variant", key, std::move(value)));
+        } while (eat(",") && at() != "}");
+        expect("}");
+        return node(start, "enum", label, std::move(parts));
+      }
       if (eat("struct")) {
         expect("{");
         std::vector<Id> fields;
@@ -380,7 +408,9 @@ class Parser {
     }
     Id lhs = expression();
     Text op = at();
-    if (eat("=") || eat("+=") || eat("-=") || eat("*=") || eat("/=")) {
+    if (eat("=") || eat("+=") || eat("-=") || eat("*=") || eat("/=") ||
+        eat("%=") || eat("|=") || eat("&=") || eat("^=") || eat("<<=") ||
+        eat(">>=")) {
       Id rhs = expression();
       expect(";");
       return node(start, "assign", op, {lhs, rhs});
