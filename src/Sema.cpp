@@ -1309,8 +1309,17 @@ class Checker {
     auto &n = nodes[id];
     auto &c = n.children;
     if (n.kind == "match") {
-      auto subject = expr(c[0]).type;
+      auto value = expr(c[0]);
+      auto subject = value.type;
       auto t = shapes[subject].name;
+      // Matching a borrowed union lends its payload to the arm.
+      Text borrow;
+      if (reference(t) &&
+          analysis.sums.contains(shapes[shapes[subject].element].name)) {
+        borrow = t == "&mut" && !value.shared ? "&mut" : "&";
+        subject = shapes[subject].element;
+        t = shapes[subject].name;
+      }
       bool aggregate = analysis.records.contains(t) || t == "[]<fixed>";
       std::map<Text, Variant> remaining;
       std::set<uint64_t> seen;
@@ -1378,8 +1387,12 @@ class Checker {
         scopes.emplace_back();
         if (bool(payload) != (arm.children.size() == 2))
           error(c[i], "wrong match payload count");
+        else if (payload && !borrow.empty() &&
+                 nodes[arm.children.front()].kind != "pattern")
+          error(arm.children.front(), "a borrowed payload needs a single name");
         else if (payload)
-          pattern(arm.children.front(), payload);
+          pattern(arm.children.front(),
+                  borrow.empty() ? payload : intern(borrow, payload));
         returns = block(arm.children.back(), false) && returns;
         scopes.pop_back();
       }
@@ -1400,6 +1413,8 @@ class Checker {
       match(c[0], boolean, expr(c[0], boolean).type);
       return false;
     }
+    if (n.kind == "trap")
+      return true;
     if (n.kind == "defer") {
       auto v = expr(c[0]);
       if (analysis.dynamicCalls.contains(c[0]) || nodes[c[0]].kind != "call" ||

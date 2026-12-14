@@ -178,7 +178,7 @@ layout      = "#aos" | "#soa" ;
 block       = "{" {statement} "}" ;
 statement   = declaration | "defer" expr ";" | "return" [expr] ";" | ("#unsafe" | "critical") block
             | "match" "(" expr ")" "{" arm {"," arm} [","] "}"
-            | "#assert" "(" expr ")" ";"
+            | "#assert" "(" expr ")" ";" | "#trap" "(" string ")" ";"
             | "if" "(" expr ")" block ["else" block]
             | "while" "(" expr ")" block | ("break" | "continue") ";"
             | "for" "(" name "in" (expr ".." expr | "&" ["mut"] unary) ")" block
@@ -732,6 +732,28 @@ or array and copies a scalar. Cover every variant, both boolean values or
 every integer value, or finish with a catch-all `_`. Duplicate, out-of-range
 and unreachable arms are errors. Each arm contains a block or a single
 expression with discarded result.
+
+Match a reference to a union to look at its payload in place. The arm then
+binds a reference of the same kind, and the union keeps its value.
+
+```alloy
+level :: (slot: &mut Option(Token)) -> &mut u32 {
+    match (slot) {
+        .Some(token) => { return &mut token.level; },
+        .None => { #trap("the slot is empty"); },
+    }
+}
+```
+
+Write `match (&slot)` or `match (&mut slot)` for a variable. The union stays
+borrowed as long as the arm uses the payload. A borrowed payload takes a
+single name or `_`, without nested patterns.
+
+`#trap("message");` stops the program, for states that only a programming
+error can reach. It behaves like a failed bounds check. Tests report the
+message, other builds contain only a trap instruction, and nothing is cleaned
+up. No `return` is needed after it. In `#run` it is a compile error with that
+message.
 
 Positional struct and fixed-array patterns bind immutable locals in the
 arm. They work directly on aggregates and inside variant payloads.

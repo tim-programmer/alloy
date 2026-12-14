@@ -19,12 +19,16 @@ one in a local, a struct or a task.
 Only the constructor needs an `#insert`, because nothing in a call to it names
 the element type. Write the type as `Vector(u32, 8)` in fields and signatures.
 
+[sample_queue.alloy](../examples/sample_queue.alloy) uses both collections for
+samples that own a limited resource.
+
 ## Vector
 
 | Function | Result | Time |
 |---|---|---|
 | `vector_new()` | An empty vector | Capacity |
 | `vector_len(&v)`, `vector_capacity(&v)` | `usize` | Constant |
+| `vector_get(&v, i)`, `vector_get_mut(&mut v, i)` | `&T` or `&mut T`, traps from the length on | Constant |
 | `vector_push(&mut v, value)` | `.Ok(new length)`, or `.Err(value)` if full | Constant |
 | `vector_pop(&mut v)` | `.Some(last)`, or `.None` if empty | Constant |
 | `vector_clear(&mut v)` | Destroys all values, the last one first | Length |
@@ -40,6 +44,8 @@ ones, the last one first.
 |---|---|---|
 | `ring_new()` | An empty ring | Capacity |
 | `ring_len(&r)`, `ring_capacity(&r)` | `usize` | Constant |
+| `ring_front(&r)`, `ring_front_mut(&mut r)` | `&T` or `&mut T` to the oldest value, traps if empty | Constant |
+| `ring_get(&r, i)`, `ring_get_mut(&mut r, i)` | The same for the value `i` places behind the front | Constant |
 | `ring_enqueue(&mut r, value)` | `.Ok(new length)`, or `.Err(value)` if full | Constant |
 | `ring_dequeue(&mut r)` | `.Some(oldest)`, or `.None` if empty | Constant |
 | `ring_clear(&mut r)` | Destroys all values, the oldest one first | Length |
@@ -52,6 +58,30 @@ comparison and no division, and the index arithmetic cannot overflow.
 At the end of its life a ring destroys its slots in reverse order of their
 index, which is not the order of arrival after a wraparound. Call `ring_clear`
 first if the order matters.
+
+## Borrowed elements
+
+A returned reference borrows the whole collection. While it is in use, the
+compiler rejects every change to the collection, and after `_mut` every other
+use as well. The reference cannot outlive the collection.
+
+```alloy
+peak := vector_get(&samples, 0);
+vector_push(&mut samples, 41); // error, if peak is used again below
+```
+
+Access out of bounds stops the program like an array index out of bounds, so
+compare with the length first. `Option(&T)` would be an alternative, but a union
+cannot contain a borrow. Visit all elements with an index range, as in
+`for (i in 0..vector_len(&v)) { total += *vector_get(&v, i); }`.
+
+## Destruction
+
+Every value is destroyed exactly once, by its new owner after a removal or a
+rejected insertion and otherwise by the collection. This also holds for an
+early return with `?`, for moves of the collection and for a cancelled task.
+Assigning through `vector_get_mut` destroys the replaced value. A trap stops
+the program without destroying anything.
 
 ## Storage
 
@@ -66,6 +96,10 @@ so it hands every value back.
 ## Limitations
 
 - The capacity is at most 65,536 and is part of the type.
+- Only one exclusive element reference can exist at a time, even for different
+  positions. Two elements can be read together.
+- `for (x in &v)` does not work on a collection, as its slots are not plain
+  elements.
 - Elements cannot be references, slices or structs that contain them.
 - The fields are private to the module, and module-level storage needs literal
   initializers, so a collection cannot be a global or `#protected` state.

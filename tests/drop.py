@@ -21,7 +21,7 @@ def run(*args, source=None, error=None):
 
 
 assert "PASS releases_on_both_paths" in run("test", example)
-assert "15 passed" in run("test", fixture)
+assert "16 passed" in run("test", fixture)
 record = "Token :: struct { n:u32; } "
 impl = "#impl Drop for Token { drop = release; } "
 release = "release :: (t:&mut Token) {} "
@@ -42,6 +42,23 @@ for src, reason in [
     (good + "bad := [Token.{1}];", "module storage"),
     (good + "bad :: () { t:=Token.{1}; a:=t; b:=t; }", "moved value"),
     (good + "bad :: () { mut t:=Token.{1}; p:=&t; t=Token.{2}; p.n; }", "active borrow"),
+    (good + "bad :: () { mut o:Option(Token)=.Some(Token.{1}); match (&mut o) "
+     "{ .Some(t) => { o=.None; t.n; }, .None => {} } }", "active borrow"),
+    (good + "bad :: () { mut o:Option(Token)=.Some(Token.{1}); match (&o) "
+     "{ .Some(t) => { while (true) { t.n; o=.None; } }, .None => {} } }", "active borrow"),
+    (good + "take :: (o:Option(Token)) {} bad :: (o:Option(Token)) { match (&o) "
+     "{ .Some(t) => { take(o); t.n; }, .None => {} } }", "active borrow"),
+    (good + "bad :: (o:&Option(Token)) { match (o) { .Some(t) => { t.n=1; }, .None => {} } }", "immutable"),
+    (good + "bad :: (o:&Option(Token)) { match (o) { .Some(t) => { x:=*t; }, .None => {} } }", "cannot move out"),
+    (good + "bad :: (o:&Option(Token)) { match (o) { .Some(Token.{n}) => {}, .None => {} } }",
+     "a borrowed payload needs a single name"),
+    (good + "bad :: (o:&Option(Token)) { match (o) { .Some(t) => {} } }", "missing .None"),
+    (good + "bad :: (p:&Token) -> &Token { o:Option(Token)=.None; match (&o) "
+     "{ .Some(t) => { return t; }, .None => { return p; } } }", "reference escapes function"),
+    ("bad :: (p:&u32) { match (p) { 1 => {}, _ => {} } }", "match requires"),
+    ("bad :: (a:u32) -> u32 { if (a == 1) { #trap(\"x\"); } }", "not all paths return"),
+    ("bad :: () { #trap(1); }", "expected a quoted message"),
+    ("f :: (a:u32) -> u32 { if (a == 1) { return 2; } #trap(\"bad input\"); } X :: #run f(3);", "bad input"),
     (good + "bad :: (a:&mut Token, t:Token) { b:=#exchange(a, t); t.n; }", "moved value"),
     (good + "bad :: (a:&Token, t:Token) { b:=#exchange(a, t); }", "requires an exclusive reference"),
     (good + "bad :: (a:&mut Token) { b:=#exchange(a, 3); }", "expected Token, found i32"),
@@ -83,7 +100,8 @@ with tempfile.TemporaryDirectory() as tmp:
         obj = root / "app.o"
         # RV32IM lacks the atomic instructions used by the event recorder.
         src = good + "use :: (t:Token) {}" if target.startswith("riscv") else fixture.read_text()
-        run("object", "-Oz", "-g", "--target=" + target, "-", obj, source=src)
-        assert not subprocess.check_output(["llvm-nm", "-u", obj])
+        for level in ("-O0", "-Oz"):
+            run("object", level, "-g", "--target=" + target, "-", obj, source=src)
+            assert not subprocess.check_output(["llvm-nm", "-u", obj]), level
         subprocess.run(["llvm-dwarfdump", "--verify", obj], check=True,
                        stdout=subprocess.DEVNULL)

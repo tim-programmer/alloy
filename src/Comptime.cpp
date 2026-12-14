@@ -365,6 +365,8 @@ class Evaluator {
         }
         if (result)
           return result;
+      } else if (n.kind == "trap") {
+        fail(child, decodeString(n.value));
       } else if (n.kind == "break" || n.kind == "continue") {
         leaving = n.kind == "break" ? Exit::Break : Exit::Continue;
       } else

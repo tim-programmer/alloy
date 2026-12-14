@@ -216,3 +216,35 @@ slots :: () {
     slots();
     #assert(atomic_load(history) == 7861);
 }
+
+// A borrowed union keeps its payload, and the arm works on it in place.
+peek :: (o: &Option(Token)) -> u32 {
+    match (o) { .Some(t) => { return t.id; }, .None => { return 0; }, }
+}
+inner :: (o: &mut Option(Token)) -> &mut Token {
+    match (o) { .Some(t) => { return t; }, _ => { #trap("expected a token"); }, }
+}
+Choice :: union { Many([100]u32), One(Token), Nothing }
+#test borrowed_match :: () {
+    if (true) {
+        mut o: Option(Token) = .Some(Token.{1});
+        #assert(peek(&o) == 1);
+        inner(&mut o).id = 2;
+        match (&mut o) { .Some(t) => { *t = Token.{3}; }, .None => {}, }
+        #assert(peek(&o) == 3 && atomic_load(history) == 2);
+        // The payload is free again after its last use.
+        match (&mut o) { .Some(t) => { t.id = 4; o = .None; }, .None => {}, }
+        #assert(peek(&o) == 0 && atomic_load(history) == 24);
+        mut several := [Choice.Many([7; 100]), Choice.One(Token.{5}), Choice.Nothing];
+        mut sum: u32 = 0;
+        for (c in &mut several) {
+            match (c) {
+                .Many(data) => { data[99] = 8; sum += data[0] + data[99]; },
+                .One(t) => { sum += t.id; },
+                .Nothing => { sum += 100; },
+            }
+        }
+        #assert(sum == 120);
+    }
+    #assert(atomic_load(history) == 245);
+}

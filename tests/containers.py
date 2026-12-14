@@ -266,5 +266,256 @@ next :: (r: &mut Ring(u32, {capacity})) -> u32 {{
 """)
 
 
+# Both collections through one set of names, so each test covers the two.
+KINDS = {
+    "vector": ("Vector", "vector_new", "vector_push", "vector_pop", "vector_clear", "vector_get", "vector_len"),
+    "ring": ("Ring", "ring_new", "ring_enqueue", "ring_dequeue", "ring_clear", "ring_get", "ring_len"),
+}
+
+
+class Ownership(Base):
+    def both(self, text, check):
+        for kind, names in KINDS.items():
+            self.module = kind
+            with self.subTest(kind=kind):
+                source = text
+                for old, new in zip(("TYPE", "NEW", "ADD", "REMOVE", "CLEAR", "GET", "LEN"), names):
+                    source = source.replace(old, new)
+                check(OWNER + "#insert " + names[1] + "(Owner, 3) as empty;\n" + source)
+
+    def rejected(self, text, reason):
+        self.both(text, lambda source: self.rejects(source, reason))
+
+    def test_access(self):
+        self.both("""
+rename :: (c: &mut TYPE(Owner, 3), from: u32, to: u32) -> bool {
+    for (i in 0..LEN(&*c)) {
+        o := GET_mut(&mut *c, i);
+        if (o.id == from) { o.id = to; return true; }
+    }
+    return false;
+}
+#test check :: () {
+    mut c := empty();
+    ADD(&mut c, own(1));
+    ADD(&mut c, own(2));
+    #assert(GET(&c, 0).id == 1 && GET(&c, 1).id == 2);
+    #assert(rename(&mut c, 2, 7) && !rename(&mut c, 2, 8) && GET(&c, 1).id == 7);
+    // Replacing an element through its borrow destroys the old one only.
+    *GET_mut(&mut c, 0) = own(5);
+    #assert(order() == 1 && GET(&c, 0).id == 5 && LEN(&c) == 2);
+    a := GET(&c, 0);
+    b := GET(&c, 1);
+    #assert(a.id + b.id == 12);
+    CLEAR(&mut c);
+    #assert(balanced());
+}
+""", self.passes)
+
+    def test_front(self):
+        self.module = "ring"
+        self.passes(OWNER + """
+#insert ring_new(Owner, 3) as empty;
+#test check :: () {
+    mut r := empty();
+    first: u32 = 1;
+    for (id in first..8) {
+        ring_enqueue(&mut r, own(id));
+        ring_front_mut(&mut r).id += 0;
+        #assert(ring_front(&r).id == id && ring_get(&r, 0).id == id);
+        match (ring_dequeue(&mut r)) { .Some(o) => { #assert(o.id == id); }, .None => { #assert(false); }, }
+    }
+    // The positions count from the front, across the end of the storage.
+    for (id in first..4) { ring_enqueue(&mut r, own(id)); }
+    #assert(ring_get(&r, 0).id == 1 && ring_get(&r, 1).id == 2 && ring_get(&r, 2).id == 3);
+    _ := order();
+    ring_clear(&mut r);
+    #assert(order() == 123 && balanced());
+}
+""")
+
+    def test_traps(self):
+        for kind, body, message in [
+            ("vector", "vector_push(&mut c, own(1)); vector_get(&c, 1);", "vector index out of bounds"),
+            ("vector", "vector_push(&mut c, own(1)); vector_pop(&mut c); vector_get_mut(&mut c, 0);", "vector index out of bounds"),
+            ("vector", "vector_get(&c, 3);", "array index out of bounds"),
+            ("ring", "ring_front(&c);", "ring position out of bounds"),
+            ("ring", "ring_front_mut(&mut c);", "ring position out of bounds"),
+            ("ring", "ring_enqueue(&mut c, own(1)); ring_get(&c, 1);", "ring position out of bounds"),
+            ("ring", "ring_get(&c, 5);", "ring position out of bounds"),
+        ]:
+            self.module = kind
+            with self.subTest(body=body):
+                text = OWNER + f"#insert {kind}_new(Owner, 3) as empty;\n#test t :: () {{ mut c := empty(); {body} }}"
+                result = self.run_tool("test", "-", text=text, code=1)
+                self.assertIn(message, result.stderr)
+
+    def test_loans(self):
+        active = "access conflicts with an active borrow"
+        f = "f :: () { mut c := empty(); p := GET(&c, 0); q := p; %s q.id; }"
+        for change in ("ADD(&mut c, own(1));", "REMOVE(&mut c);", "CLEAR(&mut c);", "c = empty();",
+                       "GET_mut(&mut c, 1);", "take(c);"):
+            self.rejected("take :: (_: TYPE(Owner, 3)) { }" + f % change, active)
+        self.rejected("f :: () { mut c := empty(); p := GET_mut(&mut c, 0); _ := LEN(&c); p.id = 1; }", active)
+        self.rejected("f :: () { mut c := empty(); p := GET_mut(&mut c, 0); q := GET_mut(&mut c, 1); p.id = q.id; }", active)
+        self.both(f % "LEN(&c); GET(&c, 1);" + "g :: () { mut c := empty(); GET(&c, 0); CLEAR(&mut c); }",
+                  lambda source: self.run_tool("check", "-", text=source))
+        self.module = "ring"
+        self.rejects(OWNER + "#insert ring_new(Owner, 3) as empty; f :: () { mut c := empty();"
+                     "p := ring_front(&c); ring_dequeue(&mut c); _ := p.id; }", active)
+
+    def test_escapes(self):
+        self.rejected("f :: (o: &Owner) -> &Owner { c := empty(); if (o.id == 1) { return o; } return GET(&c, 0); }",
+                      "reference escapes function")
+        self.rejected("f :: (c: TYPE(Owner, 3)) -> &Owner { return GET(&c, 0); }", "reference return needs one reference input")
+        self.rejected("f :: (c: &TYPE(Owner, 3)) { o := *GET(c, 0); }", "cannot move out")
+        self.rejected("f :: (c: &TYPE(Owner, 3)) { GET(c, 0).id = 1; }", "immutable")
+        self.rejected("Keep :: struct { o: &Owner; } f :: () { mut c := empty(); k := Keep.{GET(&c, 0)}; CLEAR(&mut c); _ := k.o.id; }",
+                      "access conflicts with an active borrow")
+        self.both("f :: (c: &TYPE(Owner, 3)) -> &Owner { return GET(c, 0); }",
+                  lambda source: self.run_tool("check", "-", text=source))
+
+    def test_moves_and_propagation(self):
+        self.both("""
+Holder :: struct { c: TYPE(Owner, 3); extra: Owner; }
+fill :: (count: u32) -> TYPE(Owner, 3) {
+    mut c := empty();
+    one: u32 = 1;
+    for (id in one..count + 1) { ADD(&mut c, own(id)); }
+    return c;
+}
+consume :: (c: TYPE(Owner, 3)) -> usize { return LEN(&c); }
+// Adds one value more than fits, and forwards the rejected one.
+overflow :: () -> Result(usize, Owner) {
+    mut c := fill(2);
+    defer note_defer();
+    mut id: u32 = 3;
+    while (true) { _ := ADD(&mut c, own(id))?; id += 1; }
+    return .Ok(0);
+}
+note_defer :: () { atomic_store(trace, atomic_load(trace) * 10); }
+drain :: (c: TYPE(Owner, 3)) -> Option(u32) {
+    mut own_c := c;
+    mut sum: u32 = 0;
+    for (_ in 0..4) { o := REMOVE(&mut own_c)?; sum += o.id; }
+    return .Some(sum);
+}
+early :: (stop: bool) {
+    mut c := fill(2);
+    if (stop) { return; }
+    CLEAR(&mut c);
+}
+#test moved :: () {
+    if (true) {
+        a := fill(3);
+        b := a;
+        #assert(order() == 0);
+        mut h := Holder.{b, own(4)};
+        // Assignment destroys the old contents once.
+        h.c = fill(1);
+        #assert(order() == 321);
+        old := #exchange(&mut h.c, empty());
+        #assert(LEN(&h.c) == 0 && LEN(&old) == 1 && order() == 0);
+        #assert(consume(old) == 1 && order() == 1);
+    }
+    #assert(order() == 4 && balanced());
+}
+#test forwarded :: () {
+    match (overflow()) { .Ok(_) => { #assert(false); }, .Err(o) => { #assert(o.id == 4 && order() == 321); }, }
+    #assert(order() == 4 && balanced());
+    match (drain(fill(3))) { .Some(_) => { #assert(false); }, .None => {}, }
+    #assert(balanced() && atomic_load(made) == 7);
+}
+#test exits :: () {
+    early(true);
+    #assert(order() == 21);
+    early(false);
+    #assert(balanced() && atomic_load(made) == 4);
+    _ := fill(2);
+    fill(1);
+    #assert(atomic_load(made) == 7);
+}
+""", self.passes)
+
+    def test_every_value_once(self):
+        """A random script tracks each value from creation to its one drop."""
+        rng = random.Random(51)
+        for kind, names in KINDS.items():
+            self.module = kind
+            lines, dropped, held, number = [], 0, [], 0
+
+            def expect():
+                lines.append(f"#assert(atomic_load(made) == {number} && atomic_load(dropped) == {dropped} && {names[6]}(&c) == {len(held)});")
+
+            for step in range(200):
+                action = rng.choice("aaaarrrxgt" + "c" * (step % 25 == 0))
+                if action == "a":
+                    number += 1
+                    if len(held) == 3:
+                        dropped += 1
+                    else:
+                        held.append(number)
+                    lines.append(f"{names[2]}(&mut c, own({number}));")
+                elif action == "r":
+                    if held:
+                        value = held.pop(0 if kind == "ring" else -1)
+                        dropped += 1
+                        lines.append(f"#assert(removed({names[3]}(&mut c)) == {value});")
+                    else:
+                        lines.append(f"#assert(removed({names[3]}(&mut c)) == 0);")
+                elif action == "x" and held:
+                    i = rng.randrange(len(held))
+                    number += 1
+                    dropped += 1
+                    held[i] = number
+                    lines.append(f"*{names[5]}_mut(&mut c, {i}) = own({number});")
+                elif action == "g" and held:
+                    i = rng.randrange(len(held))
+                    lines.append(f"#assert({names[5]}(&c, {i}).id == {held[i]});")
+                elif action == "t":
+                    lines.append("c = pass(c);")
+                elif action == "c":
+                    dropped += len(held)
+                    held.clear()
+                    lines.append(f"{names[4]}(&mut c);")
+                expect()
+            self.passes(OWNER.replace("* 10 + o.id", "<<< 1") + f"""
+#insert {names[1]}(Owner, 3) as empty;
+pass :: (c: {names[0]}(Owner, 3)) -> {names[0]}(Owner, 3) {{ return c; }}
+removed :: (o: Option(Owner)) -> u32 {{ match (o) {{ .Some(v) => {{ return v.id; }}, .None => {{ return 0; }}, }} }}
+#test check :: () {{
+    if (true) {{
+        mut c := empty();
+        """ + "\n        ".join(lines) + "\n    }\n    #assert(balanced());\n}\n")
+
+    def test_tasks(self):
+        """A cancelled task destroys what its collection still holds."""
+        self.both("""
+#executor(1);
+#async worker :: () {
+    mut c := empty();
+    mut id: u32 = 0;
+    while (true) { id += 1; ADD(&mut c, own(id)); await yield(); if (id == 5) { REMOVE(&mut c); } }
+}
+#test cancelled :: () {
+    match (task_spawn(worker())) {
+        .Some(id) => { for (_ in 0..7) { #assert(task_poll()); } #assert(task_cancel(id)); },
+        .None => { #assert(false); },
+    }
+    #assert(atomic_load(made) == 7 && balanced());
+}
+""", self.passes)
+
+    def test_image(self):
+        """Nothing is left for a heap or a C library to provide."""
+        sample = repo / "examples/sample_queue.alloy"
+        with tempfile.TemporaryDirectory() as tmp:
+            for target in targets:
+                for level in ("-O0", "-Os", "-O2"):
+                    obj = Path(tmp) / "queue.o"
+                    self.run_tool("object", level, f"--target={target}", sample, obj)
+                    self.assertEqual(subprocess.check_output(["llvm-nm", "-u", obj]), b"", (target, level))
+
+
 if __name__ == "__main__":
     unittest.main()

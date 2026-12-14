@@ -38,6 +38,36 @@ _ring_slot :: (first: usize, distance: usize, capacity: usize) -> usize {
     return distance - before_end;
 }
 
+/// Borrows the value that is `position` places from the front. Traps if there
+/// is no such value, like an array index out of bounds.
+#generic(T: type, N: usize)
+ring_get :: (r: &Ring(T, N), position: usize) -> &T {
+    if (position >= r.used) { #trap("ring position out of bounds"); }
+    match (&r.slots[_ring_slot(r.first, position, r.slots.len)]) {
+        .Some(value) => { return value; },
+        .None => { #trap("ring slot is empty"); },
+    }
+}
+
+/// Like `ring_get`, with exclusive access to the value.
+#generic(T: type, N: usize)
+ring_get_mut :: (r: &mut Ring(T, N), position: usize) -> &mut T {
+    if (position >= r.used) { #trap("ring position out of bounds"); }
+    match (&mut r.slots[_ring_slot(r.first, position, r.slots.len)]) {
+        .Some(value) => { return value; },
+        .None => { #trap("ring slot is empty"); },
+    }
+}
+
+/// Borrows the value that has waited longest, which `ring_dequeue` returns
+/// next. Traps if the ring is empty.
+#generic(T: type, N: usize)
+ring_front :: (r: &Ring(T, N)) -> &T { return ring_get(r, 0); }
+
+/// Like `ring_front`, with exclusive access to the value.
+#generic(T: type, N: usize)
+ring_front_mut :: (r: &mut Ring(T, N)) -> &mut T { return ring_get_mut(r, 0); }
+
 /// Adds a value behind all others and returns the new length. A full ring is
 /// left unchanged and gives the value back as the error.
 #generic(T: type, N: usize)

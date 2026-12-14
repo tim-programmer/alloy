@@ -64,6 +64,8 @@ class BorrowChecker {
   // loop body is its condition, and returns have no successor.
   using Set = std::set<Id>;
   std::map<Id, Set> live, predecessors, callers;
+  // The match statement that binds a payload. Others bind themselves.
+  std::map<Id, Id> introduced;
   Set pinned, inferred;
   bool inferring = false;
   void uses(Id id, Id statement) {
@@ -115,14 +117,18 @@ class BorrowChecker {
         edge(c.size() == 3 ? flow(c[2], next) : next);
       } else if (n.kind == "match") {
         uses(c[0], id);
-        for (size_t i = 1; i < c.size(); ++i)
-          edge(flow(nodes[c[i]].children.back(), next));
+        for (size_t i = 1; i < c.size(); ++i) {
+          auto &arm = nodes[c[i]].children;
+          if (arm.size() == 2)
+            introduced[arm.front()] = id;
+          edge(flow(arm.back(), next));
+        }
       } else if (n.kind == "unsafe" || n.kind == "scope" ||
                  n.kind == "critical")
         edge(flow(c[0], next));
       else {
         uses(id, id);
-        if (n.kind != "return")
+        if (n.kind != "return" && n.kind != "trap")
           edge(next);
       }
       next = id;
@@ -137,8 +143,10 @@ class BorrowChecker {
     while (!work.empty()) {
       auto [stmt, holder] = work.back();
       work.pop_back();
+      auto arm = introduced.find(holder);
+      auto start = arm == introduced.end() ? holder : arm->second;
       for (auto prev : predecessors[stmt])
-        if (prev != holder && live[prev].insert(holder).second)
+        if (prev != start && live[prev].insert(holder).second)
           work.emplace_back(prev, holder);
     }
     predecessors.clear();
@@ -418,10 +426,17 @@ class BorrowChecker {
       auto &n = nodes[child];
       auto &c = n.children;
       if (n.kind == "match") {
-        if (visit(loans, c[0]))
+        auto loan = visit(loans, c[0]);
+        bool borrowed = ref(c[0]);
+        if (loan && !borrowed)
           error(child, "cannot match a struct containing references");
-        for (size_t i = 1; i < c.size(); ++i)
-          block(loans, nodes[c[i]].children.back());
+        for (size_t i = 1; i < c.size(); ++i) {
+          auto inner = loans;
+          auto &arm = nodes[c[i]].children;
+          if (loan && borrowed && arm.size() == 2)
+            inner[arm.front()] = *loan;
+          block(inner, arm.back());
+        }
       } else if (n.kind == "if" || n.kind == "while") {
         visit(loans, c[0]);
         block(loans, c[1]);

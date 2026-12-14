@@ -586,6 +586,10 @@ class Backend {
         Function::Create(signature, Function::InternalLinkage,
                          "alloy.drop." + std::to_string(index), module);
     dropHelpers[index] = helper;
+    if (a.target != Target::Host) {
+      helper->setDoesNotThrow();
+      helper->addFnAttr("no-builtins");
+    }
     SaveAndRestore current(fn, helper);
     b.SetCurrentDebugLocation({});
     b.SetInsertPoint(label("entry"));
@@ -2287,6 +2291,13 @@ class Backend {
       auto unused = dyn_cast_or_null<LoadInst>(expr(c.front()));
       if (unused && unused->use_empty() && large(unused->getType()))
         unused->eraseFromParent();
+    } else if (n.kind == "trap") {
+      if (testing)
+        testFailure(id, decodeString(n.value));
+      else {
+        b.CreateIntrinsic(Intrinsic::trap, {});
+        b.CreateUnreachable();
+      }
     } else if (n.kind == "assert") {
       auto good = label("pass"), bad = label("fail");
       b.CreateCondBr(expr(c.front()), good, bad);
@@ -2311,8 +2322,10 @@ class Backend {
       }
       Held value{};
       Value *tag;
-      if (a.sums.contains(a.types[c[0]])) {
-        value = hold(c[0]);
+      bool borrowed = a.types[c[0]] == "&" || a.types[c[0]] == "&mut";
+      if (borrowed || a.sums.contains(a.types[c[0]])) {
+        value = borrowed ? Held{expr(c[0]), lowerType(id, receiverType(c[0]))}
+                         : hold(c[0]);
         tag = tagOf(value);
       } else
         tag = expr(c[0]);
@@ -2337,7 +2350,9 @@ class Backend {
               target);
           if (v.payload) {
             auto p = arm.children.front();
-            bindPattern(p, unpack(value, type(p)));
+            bindPattern(p, borrowed
+                               ? b.CreateStructGEP(value.type, value.slot, 2)
+                               : unpack(value, type(p)));
           }
         }
         block(arm.children.back(), first);

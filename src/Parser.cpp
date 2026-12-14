@@ -797,6 +797,15 @@ class Parser {
       expect(";");
       return node(start, "assert", {}, {condition});
     }
+    if (!generating && eat("#trap")) {
+      expect("(");
+      if (current().kind != Kind::String)
+        fail("expected a quoted message");
+      auto message = tokens[pos++].text;
+      expect(")");
+      expect(";");
+      return node(start, "trap", message);
+    }
     if (eat("defer")) {
       Id call = expression();
       expect(";");

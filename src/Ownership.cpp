@@ -158,7 +158,7 @@ class Ownership {
         if (!c.empty())
           use(s, c.back());
         s.moved.erase(child);
-        s.returns = n.kind == "return";
+        s.returns = n.kind == "return" || n.kind == "trap";
       }
     }
   }

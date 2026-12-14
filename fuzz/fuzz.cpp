@@ -337,6 +337,7 @@ size_t mutateTokens(uint8_t *data, size_t size, size_t max, unsigned seed) {
                                           "for (x in &mut a)",
                                           "#exchange(&mut a, b)",
                                           "Pair(u8, 2)",
+                                          "#trap(\"x\");",
                                           "continue;"};
   for (unsigned n = 1 + rng() % 3; n; --n) {
     auto [a, b] = range();

@@ -27,6 +27,25 @@ vector_len :: (v: &Vector(T, N)) -> usize { return v.used; }
 #generic(T: type, N: usize)
 vector_capacity :: (v: &Vector(T, N)) -> usize { return v.slots.len; }
 
+/// Borrows the value at `index`, where zero is the first one pushed. Traps if
+/// there is no such value, like an array index out of bounds.
+#generic(T: type, N: usize)
+vector_get :: (v: &Vector(T, N), index: usize) -> &T {
+    match (&v.slots[index]) {
+        .Some(value) => { return value; },
+        .None => { #trap("vector index out of bounds"); },
+    }
+}
+
+/// Like `vector_get`, with exclusive access to the value.
+#generic(T: type, N: usize)
+vector_get_mut :: (v: &mut Vector(T, N), index: usize) -> &mut T {
+    match (&mut v.slots[index]) {
+        .Some(value) => { return value; },
+        .None => { #trap("vector index out of bounds"); },
+    }
+}
+
 /// Adds a value at the end and returns the new length. A full vector is left
 /// unchanged and gives the value back as the error.
 #generic(T: type, N: usize)

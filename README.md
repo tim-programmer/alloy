@@ -108,7 +108,12 @@ diagnostics and limits. The host compiler uses libxml2 for XML input.
 ## Store values without a heap
 
 [Fixed-capacity collections](docs/collections.md) keep a bounded number of values,
-including ones with destructors, in storage their owner provides.
+including ones with destructors, in storage their owner provides. [The sample
+queue](examples/sample_queue.alloy) batches samples that each own a buffer.
+
+```sh
+build/alloyc test examples/sample_queue.alloy
+```
 
 ## Generate a lookup table
 

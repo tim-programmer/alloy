@@ -1,0 +1,80 @@
+// Samples wait in a bounded ring until a batch is ready. The batch is a
+// vector, and every sample owns one of a limited number of DMA buffers.
+#import "../std/ring.alloy";
+#import "../std/vector.alloy";
+
+#shared free_buffers: u32 = 6;
+
+#opaque Buffer :: struct { channel: u32; level: u32; }
+buffer_release :: (_b: &mut Buffer) { atomic_add(free_buffers, 1); }
+#impl Drop for Buffer { drop = buffer_release; }
+
+capture :: (channel: u32, level: u32) -> Option(Buffer) {
+    if (atomic_load(free_buffers) == 0) { return .None; }
+    atomic_store(free_buffers, atomic_load(free_buffers) - 1);
+    return .Some(Buffer.{channel, level});
+}
+
+Queue :: struct { waiting: Ring(Buffer, 4); lost: u32; }
+#insert ring_new(Buffer, 4) as new_waiting;
+#insert vector_new(Buffer, 3) as new_batch;
+
+// A full queue loses the newest sample. Its buffer is free again at once.
+record :: (queue: &mut Queue, sample: Buffer) {
+    match (ring_enqueue(&mut queue.waiting, sample)) {
+        .Ok(_) => {},
+        .Err(_) => { queue.lost += 1; },
+    }
+}
+
+// Takes three samples in order of arrival. With fewer it returns .None, and
+// the batch collected so far goes out of scope together with its buffers.
+next_batch :: (queue: &mut Queue) -> Option(Vector(Buffer, 3)) {
+    mut batch := new_batch();
+    while (vector_len(&batch) < vector_capacity(&batch)) {
+        sample := ring_dequeue(&mut queue.waiting)?;
+        vector_push(&mut batch, sample);
+    }
+    return .Some(batch);
+}
+
+// Borrows from the batch, so the batch outlives the result.
+loudest :: (batch: &Vector(Buffer, 3)) -> &Buffer {
+    mut best: usize = 0;
+    for (i in 0..vector_len(batch)) {
+        if (vector_get(batch, i).level > vector_get(batch, best).level) { best = i; }
+    }
+    return vector_get(batch, best);
+}
+
+#test batches_in_order :: () {
+    mut queue := Queue.{new_waiting(), 0};
+    levels: [5]u32 = [10, 70, 30, 20, 90];
+    mut channel: u32 = 0;
+    for (level in &levels) {
+        match (capture(channel, *level)) {
+            .Some(sample) => { record(&mut queue, sample); },
+            .None => { #assert(false); },
+        }
+        channel += 1;
+    }
+    // Four fit, and the fifth gave its buffer back.
+    #assert(queue.lost == 1 && ring_len(&queue.waiting) == 4 && atomic_load(free_buffers) == 2);
+    #assert(ring_front(&queue.waiting).channel == 0);
+    ring_front_mut(&mut queue.waiting).level = 80;
+
+    match (next_batch(&mut queue)) {
+        .Some(batch) => {
+            peak := loudest(&batch);
+            #assert(peak.channel == 0 && peak.level == 80);
+            #assert(vector_get(&batch, 2).level == 30);
+        },
+        .None => { #assert(false); },
+    }
+    #assert(atomic_load(free_buffers) == 5);
+    match (next_batch(&mut queue)) {
+        .Some(_) => { #assert(false); },
+        .None => {},
+    }
+    #assert(ring_len(&queue.waiting) == 0 && atomic_load(free_buffers) == 6);
+}

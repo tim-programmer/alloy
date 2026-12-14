@@ -1,0 +1,2 @@
+// error: access conflicts with an active borrow
+f :: (n: u32) { mut a: Option(u32) = .Some(n); match (&a) { .Some(p) => { a = .None; _ := *p; }, .None => {} } }

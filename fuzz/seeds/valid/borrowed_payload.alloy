@@ -1,0 +1,21 @@
+#shared log: u32 = 0;
+Owner :: struct { id: u32; }
+owner_drop :: (o: &mut Owner) { atomic_store(log, atomic_load(log) * 10 + o.id); }
+#impl Drop for Owner { drop = owner_drop; }
+held :: (slot: &mut Option(Owner)) -> &mut Owner {
+    match (slot) { .Some(o) => { return o; }, .None => { #trap("empty"); }, }
+}
+#test works_in_place :: () {
+    if (true) {
+        mut slots := [empty(), full()];
+        for (slot in &mut slots) {
+            match (&*slot) { .Some(o) => { #assert(o.id == 1); }, .None => { continue; }, }
+            held(&mut *slot).id = 2;
+            *held(&mut *slot) = Owner.{3};
+            match (slot) { .Some(o) => { o.id += 1; }, .None => {}, }
+        }
+    }
+    #assert(atomic_load(log) == 24);
+}
+empty :: () -> Option(Owner) { return .None; }
+full :: () -> Option(Owner) { return .Some(Owner.{1}); }
