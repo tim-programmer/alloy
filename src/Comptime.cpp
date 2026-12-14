@@ -14,6 +14,10 @@ using Int = llvm::APInt;
 using Value = Folded;
 using Frame = std::map<Id, Value>;
 struct Failed {};
+// Thrown by ? to return an absence or error from the enclosing function.
+struct Propagated {
+  Value value;
+};
 class Evaluator {
   const std::vector<Node> &nodes;
   Analysis &a;
@@ -156,10 +160,43 @@ class Evaluator {
     if (!active.insert(id).second)
       fail(id, "cyclic compile-time dependency");
     Frame frame;
-    auto value = eval(frame, nodes[id].children[0]);
-    active.erase(id);
-    remember(id, value);
-    return value;
+    try {
+      auto value = eval(frame, nodes[id].children[0]);
+      active.erase(id);
+      remember(id, value);
+      return value;
+    } catch (Propagated &) {
+      fail(id, "? cannot return through #run");
+    }
+  }
+  void bindPattern(Frame &frame, Id id, Value value) {
+    auto &n = nodes[id];
+    if (n.kind == "pattern") {
+      frame.insert_or_assign(id, std::move(value));
+      return;
+    }
+    for (size_t i = 0; i < n.children.size(); ++i)
+      bindPattern(frame, n.children[i], std::move(value.items.at(i)));
+  }
+  std::optional<Value> match(Frame &frame, Id id) {
+    auto &c = nodes[id].children;
+    auto value = eval(frame, c[0]);
+    for (auto child : llvm::ArrayRef<Id>(c).drop_front()) {
+      auto &arm = nodes[child];
+      if (arm.kind == "destructure")
+        bindPattern(frame, arm.children.front(), std::move(value));
+      else if (arm.kind != "wildcard") {
+        auto &variant = a.cases.at(child);
+        if (Int(64, variant.tag).trunc(value.number.getBitWidth()) !=
+            value.number)
+          continue;
+        if (variant.payload)
+          bindPattern(frame, arm.children.front(),
+                      std::move(value.items.at(0)));
+      }
+      return block(frame, arm.children.back());
+    }
+    fail(id, "no match arm for this value");
   }
   Int expr(Frame &frame, Id id) {
     auto value = eval(frame, id);
@@ -348,9 +385,21 @@ class Evaluator {
       Frame args;
       for (size_t i = 1; i < c.size(); ++i)
         args.emplace(fn.children[i - 1], eval(frame, c[i]));
-      if (auto result = block(args, fn.children.back()))
-        return std::move(*result);
+      try {
+        if (auto result = block(args, fn.children.back()))
+          return std::move(*result);
+      } catch (Propagated &early) {
+        return std::move(early.value);
+      }
       fail(id, "missing compile-time result");
+    }
+    if (n.kind == "propagate") {
+      auto value = eval(frame, c[0]);
+      auto &cases = a.sums.at(a.types[c[0]]);
+      auto &good = cases.at(cases.contains("Some") ? "Some" : "Ok");
+      if (value.number != good.tag)
+        throw Propagated{std::move(value)};
+      return std::move(value.items.at(0));
     }
     if (n.kind == "binary") {
       auto x = expr(frame, c[0]);
@@ -413,6 +462,9 @@ class Evaluator {
         if (branch < c.size())
           if (auto result = block(frame, c[branch]))
             return result;
+      } else if (n.kind == "match") {
+        if (auto result = match(frame, child))
+          return result;
       } else if (n.kind == "while") {
         std::optional<Value> result;
         while (!expr(frame, c[0]).isZero() && repeat(frame, c[1], result))

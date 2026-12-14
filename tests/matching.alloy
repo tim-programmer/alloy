@@ -1,0 +1,75 @@
+// The same functions give the same results at compile time and at run time.
+Color :: enum { Red, Green, Blue }
+Shape :: union { Circle(u32), Box(Size), Empty }
+Size :: struct { width: u32; height: u32; }
+
+shade :: (c: Color) -> i32 {
+    match (c) { .Red => { return -1; }, .Green => { return 2; }, .Blue => { return 3; }, }
+}
+area :: (s: Shape) -> u32 {
+    match (s) {
+        .Circle(r) => { return 3 * r * r; },
+        .Box(Size.{w, h}) => { return w * h; },
+        .Empty => { return 0; },
+    }
+}
+digit :: (x: i8) -> i32 {
+    mut result: i32 = 0;
+    match (x) { -128 => { result = 1; }, -1 => { result = 2; }, 7 => { result = 3; }, _ => { result = 4; }, }
+    return result;
+}
+flag :: (b: bool) -> u32 { match (b) { true => { return 1; }, false => { return 0; }, } }
+sum :: () -> u32 {
+    match ([1, 2, 3]) { [a, _, c] => { return narrow(u32, a + c); }, }
+}
+half :: (x: u32) -> Option(u32) {
+    if (x % 2 == 1) { return .None; }
+    return .Some(x / 2);
+}
+quarter :: (x: u32) -> Option(u32) { return .Some(half(half(x)?)?); }
+or :: (o: Option(u32), other: u32) -> u32 {
+    match (o) { .Some(x) => { return x; }, .None => { return other; }, }
+}
+parse :: (x: u32) -> Result(u32, Color) {
+    if (x > 9) { return .Err(Color.Blue); }
+    return .Ok(x);
+}
+twice :: (x: u32) -> Result(u64, Color) {
+    y := parse(x)?;
+    return .Ok(widen(u64, y) * 2);
+}
+outcome :: (x: u32) -> u64 {
+    match (twice(x)) { .Ok(y) => { return y; }, .Err(c) => { return narrow(u64, widen(i64, shade(c))) + 100; }, }
+}
+first_odd :: () -> u32 {
+    mut i: u32 = 0;
+    while (true) {
+        i += 2;
+        match (half(i / 2)) { .Some(_) => { continue; }, .None => { break; }, }
+    }
+    return i;
+}
+
+SHADE: i32 : #run (shade(Color.Red) * 10 + shade(Color.Blue));
+CIRCLE: u32 : #run area(.Circle(2));
+BOX: u32 : #run area(.Box(Size.{3, 4}));
+EMPTY: u32 : #run area(.Empty);
+QUARTER :: #run quarter(12);
+#assert(shade(Color.Red) == -1 && shade(Color.Green) == 2);
+#assert(digit(-128) == 1 && digit(-1) == 2 && digit(7) == 3 && digit(8) == 4);
+#assert(flag(true) == 1 && flag(false) == 0 && sum() == 4);
+#assert(or(quarter(12), 9) == 3 && or(quarter(6), 9) == 9 && or(quarter(5), 9) == 9);
+#assert(outcome(4) == 8 && outcome(10) == 103 && first_odd() == 2);
+
+#test constants :: () {
+    #assert(CIRCLE == 12 && BOX == 12 && EMPTY == 0 && SHADE == -7);
+    match (QUARTER) { .Some(x) => { #assert(x == 3); }, .None => { #trap("none"); }, }
+}
+#test same_at_runtime :: () {
+    #assert(shade(Color.Red) == -1 && shade(Color.Green) == 2);
+    #assert(area(.Circle(2)) == 12 && area(.Box(Size.{3, 4})) == 12 && area(.Empty) == 0);
+    #assert(digit(-128) == 1 && digit(-1) == 2 && digit(7) == 3 && digit(8) == 4);
+    #assert(flag(true) == 1 && flag(false) == 0 && sum() == 4);
+    #assert(or(quarter(12), 9) == 3 && or(quarter(6), 9) == 9 && or(quarter(5), 9) == 9);
+    #assert(outcome(4) == 8 && outcome(10) == 103 && first_odd() == 2);
+}

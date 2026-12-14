@@ -87,6 +87,16 @@ class Syntax(unittest.TestCase):
         self.run_tool("check", "-", text=source)
         self.assertIn("exceeds target usize", self.run_tool("check", target, "-", text=source, code=1))
 
+    def test_compile_time_match(self):
+        self.assertIn("2 passed, 0 failed", self.run_tool("test", repo / "tests/matching.alloy"))
+        half = "half :: (x: u32) -> Option(u32) { if (x % 2 == 1) { return .None; } return .Some(x / 2); } "
+        for source, error in [
+            ("f :: () -> Option(u32) { return .Some(#run (half(1)?)); }", "cannot return through #run"),
+            ("g :: (x: u32) -> u32 { match (half(x)) { .Some(y) => { return y; }, .None => { #trap(\"odd\"); }, } }"
+             " X: u32 : #run g(3);", "odd"),
+        ]:
+            self.assertIn(error, self.run_tool("check", "-", text=half + source, code=1))
+
     def test_rejected(self):
         cases = {name: (DEVICE + "f :: (d: &mut dyn Device) { " + body + " }", error)
                  for name, (body, error) in rejected.items()} | sources

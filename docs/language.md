@@ -392,10 +392,9 @@ subset, helper functions, reflection and file access.
 Parenthesize a whole expression to include binary operations. The evaluator
 supports numbers, booleans and enums, and structs, unions and arrays of them,
 also nested. It runs local bindings, assignments to variables, fields and
-elements, branches, loops over ranges and calls to ordinary value-returning
-functions. It rejects references, `match`, unsafe operations, foreign calls and
-reads of runtime bindings. Evaluation
-is limited to 100,000 steps and 256 nested expressions per
+elements, branches, `match`, `?`, loops over ranges and calls to ordinary
+value-returning functions. It rejects references, unsafe operations, foreign
+calls and reads of runtime bindings. Evaluation is limited to 100,000 steps and 256 nested expressions per
 directive. Results are substituted in LLVM IR. See
 [comptime.alloy](../examples/comptime.alloy). Array lengths cannot use
 `#run`, because types are resolved first.
@@ -829,9 +828,8 @@ the same family, and Result error types must match exactly. The success
 types may differ. There is no automatic error conversion or heap allocation.
 
 These types follow the same move and payload restrictions as tagged unions.
-They support nesting and generic type parameters. Union construction,
-matching and propagation are currently runtime operations outside the
-`#run` interpreter. See [results.alloy](../examples/results.alloy).
+They support nesting and generic type parameters. `#run` can construct, match
+and propagate them, except through references. See [results.alloy](../examples/results.alloy).
 
 ## Memory-mapped registers
 
