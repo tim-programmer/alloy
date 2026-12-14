@@ -94,16 +94,13 @@ Cache::Cache(fs::path path, bool explain)
   root = fs::absolute(root);
   if (fs::is_symlink(root))
     throw std::runtime_error(root.string() + " cannot be a symlink");
-  if (fs::exists(root, ec) && !fs::exists(root / marker) &&
-      (!fs::is_directory(root) || !fs::is_empty(root)))
+  // Other builds may be creating the same cache. The marker is its first file,
+  // so a folder that has files is checked for the marker afterwards.
+  bool used =
+      fs::exists(root, ec) && (!fs::is_directory(root) || !fs::is_empty(root));
+  if (used && !fs::exists(root / marker))
     throw std::runtime_error(root.string() + " is not an Alloy build cache");
   fs::create_directories(root);
-  for (auto folder : folders) {
-    if (fs::is_symlink(root / folder))
-      throw std::runtime_error((root / folder).string() +
-                               " cannot be a symlink");
-    fs::create_directory(root / folder);
-  }
   if (!fs::exists(root / marker)) {
     llvm::raw_fd_ostream out((root / marker).string(), ec);
     out << "Build cache of alloyc. Use alloyc cache clear to empty it.\n";
@@ -113,6 +110,12 @@ Cache::Cache(fs::path path, bool explain)
       out.clear_error();
       throw std::runtime_error(root.string() + ": " + ec.message());
     }
+  }
+  for (auto folder : folders) {
+    if (fs::is_symlink(root / folder))
+      throw std::runtime_error((root / folder).string() +
+                               " cannot be a symlink");
+    fs::create_directory(root / folder);
   }
 }
 
