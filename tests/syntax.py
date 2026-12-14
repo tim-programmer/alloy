@@ -67,6 +67,10 @@ sources = {
     "reversed array slice": ("f :: (x: &[4]u8) { _ := x[3..2]; }", "ends before it starts"),
     "reversed slice": ("f :: (x: []u8) { _ := x[3..2]; }", "ends before it starts"),
     "negative slice": ("f :: (x: []u8) { _ := x[-1..]; }", "negative slice bound"),
+    "read discard": ("f :: () -> u32 { _ := 1; return _; }", "unknown name '_'"),
+    "read discarded parameter": ("f :: (_: u32) -> u32 { return _; }", "unknown name '_'"),
+    "duplicate parameter": ("f :: (a: u32, a: u32) {}", "duplicate declaration of 'a'"),
+    "duplicate local": ("f :: () { a := 1; a := 2; }", "duplicate declaration of 'a'"),
     "unstable constant": ("N: u8 : 200 + 100; f :: (x: [N]u8) {}", "integer overflow"),
     "widen float": ("f :: (x: f32) -> i64 { return widen(i64, x); }", "requires integers"),
     "narrow signed at compile time": ("X :: #run narrow(i8, f()); f :: () -> i32 { return -129; }",
@@ -94,6 +98,18 @@ class Syntax(unittest.TestCase):
         source = "f :: (x: &[1 << 32]u8) {}"
         self.run_tool("check", "-", text=source)
         self.assertIn("exceeds target usize", self.run_tool("check", target, "-", text=source, code=1))
+
+    def test_discard(self):
+        """Discarded values are dropped in the usual order."""
+        source = """
+            #shared order: u32 = 0;
+            Token :: struct { n: u32; }
+            #impl Drop for Token { drop = release; }
+            release :: (t: &mut Token) { atomic_store(order, atomic_load(order) * 10 + t.n); }
+            run :: (_: u32, _: bool) -> u32 { _ := Token.{1}; _ := Token.{2}; _: u32 = 5; mut _ := 6; return 7; }
+            #test t :: () { #assert(run(1, true) == 7 && atomic_load(order) == 21); }
+        """
+        self.assertIn("1 passed", self.run_tool("test", "-", text=source))
 
     def test_compile_time_match(self):
         self.assertIn("2 passed, 0 failed", self.run_tool("test", repo / "tests/matching.alloy"))

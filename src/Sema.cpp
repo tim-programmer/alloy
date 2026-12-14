@@ -416,7 +416,8 @@ class Checker {
         sig.result = type(p.children[0], true);
         break;
       }
-      declare(params, child);
+      if (nodes[child].value != "_")
+        declare(params, child);
       Type t = type(p.children[0]);
       values[child] = {t, true, p.kind == "mut-param"};
       sig.params.push_back(t);
@@ -1360,7 +1361,9 @@ class Checker {
     bool constant = n.kind == "constant";
     if (constant && v.type && !v.constant)
       error(init, "expected constant initializer");
-    declare(scopes.back(), id);
+    // Nothing can refer to `_`, so that a scope can discard several values.
+    if (n.value != "_" || scopes.size() == 1)
+      declare(scopes.back(), id);
     values[id] = {expected ? expected : v.type, true, n.kind == "mut", constant,
                   v.shared};
     if (constant && integer(shapes[v.type].name))
@@ -1737,7 +1740,8 @@ public:
         scopes.emplace_back();
         for (size_t i = 0; i < sig.params.size(); ++i) {
           Id param = fn.children[i];
-          scopes.back().emplace(nodes[param].value, param);
+          if (nodes[param].value != "_")
+            scopes.back().emplace(nodes[param].value, param);
         }
         inTest = std::ranges::binary_search(analysis.tests, id);
         inAsync = fn.async;

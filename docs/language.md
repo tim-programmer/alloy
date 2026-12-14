@@ -53,6 +53,8 @@ Module value initializers see previously declared values. Function bodies see
 all module bindings. Parameters and the outer function block share a scope.
 Each nested block creates a scope. A declaration can shadow an outer name,
 and its initializer sees the outer binding. Duplicates in one scope are errors.
+The name `_` discards a value, as in `_ := next();` or for a parameter. It can
+be used repeatedly and cannot be read.
 The checker currently requires function and structure definitions at module
 scope. Only direct calls to named functions are supported.
 
