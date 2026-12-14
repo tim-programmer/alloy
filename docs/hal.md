@@ -38,7 +38,7 @@ python3 examples/hal/compare/compare.py build/alloyc
 the handle is the right to use the device.
 
 ```alloy
-clocks := clocks_open()?;
+clocks := clocks_open()?;        // 12 MHz, or clocks_open_fast for 150
 mut led := led_open(&clocks)?;   // a second call returns .Err(.InUse)
 led_toggle(&mut led);
 led_close(led);                  // led is gone, led_open works again
@@ -62,8 +62,8 @@ core. They do not cover the second core.
 Only [hal.alloy](../examples/frdm-mcxn947/hal.alloy) contains unsafe code for
 the devices. It relies on these conditions.
 
-- `clocks_configure`, `led_configure` and `uart_configure` change clocks,
-  resets and pins without asking for a handle. They are `#unsafe` functions
+- `clocks_configure`, `clocks_configure_fast`, `led_configure` and
+  `uart_configure` change clocks, the core voltage, resets and pins without asking for a handle. They are `#unsafe` functions
   for use by the open functions only. All need core 0 in secure privileged
   mode.
 - `led_configure` updates the shared direction register of GPIO0 in two
@@ -97,14 +97,16 @@ none of the five contains a call. At `-Oz` LLVM keeps the function
 that forwards to a generic one, or moves shared instructions into a helper, which adds
 a jump. At `-O0` nothing is inlined and every operation is a real call.
 
-There is no heap, no vtable and no indirect call. Handles are empty, but
-a reference to one still occupies an argument register in functions that are
+There is no heap, no vtable and no indirect call. The device handles are empty,
+but a reference to one still occupies an argument register in functions that are
 not inlined.
 
-Opening devices does cost something. The complete echo firmware has 1,341
-bytes of code at `-O2` and 1,127 without the HAL, or 693 and 477 at `-Oz`.
-Of those 214 bytes at `-O2`, 172 are the three atomic claims, which also
-use 12 bytes of RAM. The rest reports failures. This code runs once.
+Opening devices does cost something. The complete echo firmware has 837 bytes
+of code at `-Oz` and 477 without the HAL. The difference is the three atomic
+claims, which also use 12 bytes of RAM, the reports of failures, and waiting
+functions shared with the fast clock. This code runs once. At `-O2` the HAL has
+845 bytes and the direct version 1,127, because LLVM unrolls the waiting loops
+of the direct one.
 
 ## Add a device
 

@@ -166,6 +166,51 @@ SPDX-License-Identifier: BSD-3-Clause
       </registers>
     </peripheral>
     <peripheral>
+      <name>FMU0</name>
+      <description>Flash</description>
+      <groupName>MSF1_B</groupName>
+      <baseAddress>0x40043000</baseAddress>
+      <addressBlock>
+        <offset>0</offset>
+        <size>0x30</size>
+        <usage>registers</usage>
+      </addressBlock>
+      <registers>
+        <register>
+          <name>FCTRL</name>
+          <description>Flash Control Register</description>
+          <addressOffset>0x8</addressOffset>
+          <size>32</size>
+          <access>read-write</access>
+          <resetValue>0</resetValue>
+          <resetMask>0xFFFFFFF0</resetMask>
+          <fields>
+            <field>
+              <name>RWSC</name>
+              <description>Read Wait-State Control</description>
+              <bitOffset>0</bitOffset>
+              <bitWidth>4</bitWidth>
+              <access>read-write</access>
+            </field>
+            <field>
+              <name>FDFD</name>
+              <description>Force Double Bit Fault Detect</description>
+              <bitOffset>16</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-write</access>
+            </field>
+            <field>
+              <name>ABTREQ</name>
+              <description>Abort Request</description>
+              <bitOffset>24</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-write</access>
+            </field>
+          </fields>
+        </register>
+      </registers>
+    </peripheral>
+    <peripheral>
       <name>SCG0</name>
       <description>SCG</description>
       <groupName>SCG</groupName>
@@ -176,6 +221,38 @@ SPDX-License-Identifier: BSD-3-Clause
         <usage>registers</usage>
       </addressBlock>
       <registers>
+        <register>
+          <name>TRIM_LOCK</name>
+          <description>Trim Lock register</description>
+          <addressOffset>0x8</addressOffset>
+          <size>32</size>
+          <access>read-write</access>
+          <resetValue>0</resetValue>
+          <resetMask>0xFFFFFFFF</resetMask>
+          <fields>
+            <field>
+              <name>TRIM_UNLOCK</name>
+              <description>TRIM_UNLOCK</description>
+              <bitOffset>0</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-write</access>
+            </field>
+            <field>
+              <name>IFR_DISABLE</name>
+              <description>IFR_DISABLE</description>
+              <bitOffset>1</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-write</access>
+            </field>
+            <field>
+              <name>TRIM_LOCK_KEY</name>
+              <description>TRIM_LOCK_KEY</description>
+              <bitOffset>16</bitOffset>
+              <bitWidth>16</bitWidth>
+              <access>read-write</access>
+            </field>
+          </fields>
+        </register>
         <register>
           <name>CSR</name>
           <description>Clock Status Register</description>
@@ -208,6 +285,737 @@ SPDX-License-Identifier: BSD-3-Clause
               <description>System Clock Source</description>
               <bitOffset>24</bitOffset>
               <bitWidth>4</bitWidth>
+              <access>read-write</access>
+            </field>
+          </fields>
+        </register>
+        <register>
+          <name>FIRCCSR</name>
+          <description>FIRC Control Status Register</description>
+          <addressOffset>0x300</addressOffset>
+          <size>32</size>
+          <access>read-write</access>
+          <resetValue>0x3000031</resetValue>
+          <resetMask>0x7FFFFFFF</resetMask>
+          <fields>
+            <field>
+              <name>FIRCEN</name>
+              <description>FIRC Enable</description>
+              <bitOffset>0</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-write</access>
+            </field>
+            <field>
+              <name>FIRCSTEN</name>
+              <description>FIRC Stop Enable</description>
+              <bitOffset>1</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-write</access>
+            </field>
+            <field>
+              <name>FIRC_SCLK_PERIPH_EN</name>
+              <description>FIRC 48 MHz Clock to peripherals Enable</description>
+              <bitOffset>4</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-write</access>
+            </field>
+            <field>
+              <name>FIRC_FCLK_PERIPH_EN</name>
+              <description>FIRC 144 MHz Clock to peripherals Enable</description>
+              <bitOffset>5</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-write</access>
+            </field>
+            <field>
+              <name>FIRCTREN</name>
+              <description>FIRC 144 MHz Trim Enable (FIRCCFG[RANGE]=1)</description>
+              <bitOffset>8</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-write</access>
+            </field>
+            <field>
+              <name>FIRCTRUP</name>
+              <description>FIRC Trim Update</description>
+              <bitOffset>9</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-write</access>
+            </field>
+            <field>
+              <name>TRIM_LOCK</name>
+              <description>FIRC TRIM LOCK</description>
+              <bitOffset>10</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-only</access>
+            </field>
+            <field>
+              <name>COARSE_TRIM_BYPASS</name>
+              <description>Coarse Auto Trim Bypass</description>
+              <bitOffset>11</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-write</access>
+            </field>
+            <field>
+              <name>LK</name>
+              <description>Lock Register</description>
+              <bitOffset>23</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-write</access>
+            </field>
+            <field>
+              <name>FIRCVLD</name>
+              <description>FIRC Valid status</description>
+              <bitOffset>24</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-only</access>
+            </field>
+            <field>
+              <name>FIRCSEL</name>
+              <description>FIRC Selected</description>
+              <bitOffset>25</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-only</access>
+            </field>
+            <field>
+              <name>FIRCERR</name>
+              <description>FIRC Clock Error</description>
+              <bitOffset>26</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-write</access>
+              <modifiedWriteValues>oneToClear</modifiedWriteValues>
+            </field>
+            <field>
+              <name>FIRCERR_IE</name>
+              <description>FIRC Clock Error Interrupt Enable</description>
+              <bitOffset>27</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-write</access>
+            </field>
+            <field>
+              <name>FIRCACC_IE</name>
+              <description>FIRC Accurate Interrupt Enable</description>
+              <bitOffset>30</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-write</access>
+            </field>
+            <field>
+              <name>FIRCACC</name>
+              <description>FIRC Frequency Accurate</description>
+              <bitOffset>31</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-only</access>
+            </field>
+          </fields>
+        </register>
+        <register>
+          <name>FIRCCFG</name>
+          <description>FIRC Configuration Register</description>
+          <addressOffset>0x308</addressOffset>
+          <size>32</size>
+          <access>read-write</access>
+          <resetValue>0</resetValue>
+          <resetMask>0xFFFFFFFF</resetMask>
+          <fields>
+            <field>
+              <name>RANGE</name>
+              <description>Frequency Range</description>
+              <bitOffset>0</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-write</access>
+            </field>
+          </fields>
+        </register>
+        <register>
+          <name>APLLCSR</name>
+          <description>APLL Control Status Register</description>
+          <addressOffset>0x500</addressOffset>
+          <size>32</size>
+          <access>read-write</access>
+          <resetValue>0</resetValue>
+          <resetMask>0xFFFFFFFF</resetMask>
+          <fields>
+            <field>
+              <name>APLLPWREN</name>
+              <description>APLL Power Enable</description>
+              <bitOffset>0</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-write</access>
+            </field>
+            <field>
+              <name>APLLCLKEN</name>
+              <description>APLL Clock Enable</description>
+              <bitOffset>1</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-write</access>
+            </field>
+            <field>
+              <name>APLLSTEN</name>
+              <description>APLL Stop Enable</description>
+              <bitOffset>2</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-write</access>
+            </field>
+            <field>
+              <name>FRM_CLOCKSTABLE</name>
+              <description>Free running mode clock stable</description>
+              <bitOffset>3</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-write</access>
+            </field>
+            <field>
+              <name>APLLCM</name>
+              <description>APLL Clock Monitor</description>
+              <bitOffset>16</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-write</access>
+            </field>
+            <field>
+              <name>APLLCMRE</name>
+              <description>APLL Clock Monitor Reset Enable</description>
+              <bitOffset>17</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-write</access>
+            </field>
+            <field>
+              <name>LK</name>
+              <description>Lock Register</description>
+              <bitOffset>23</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-write</access>
+            </field>
+            <field>
+              <name>APLL_LOCK</name>
+              <description>APLL LOCK</description>
+              <bitOffset>24</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-only</access>
+            </field>
+            <field>
+              <name>APLLSEL</name>
+              <description>APLL Selected</description>
+              <bitOffset>25</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-only</access>
+            </field>
+            <field>
+              <name>APLLERR</name>
+              <description>APLL Clock Error</description>
+              <bitOffset>26</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-write</access>
+              <modifiedWriteValues>oneToClear</modifiedWriteValues>
+            </field>
+            <field>
+              <name>APLL_LOCK_IE</name>
+              <description>APLL LOCK Interrupt Enable</description>
+              <bitOffset>30</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-write</access>
+            </field>
+          </fields>
+        </register>
+        <register>
+          <name>APLLCTRL</name>
+          <description>APLL Control Register</description>
+          <addressOffset>0x504</addressOffset>
+          <size>32</size>
+          <access>read-write</access>
+          <resetValue>0</resetValue>
+          <resetMask>0xFFFFFFFF</resetMask>
+          <fields>
+            <field>
+              <name>SELR</name>
+              <description>Bandwidth select R (resistor) value.</description>
+              <bitOffset>0</bitOffset>
+              <bitWidth>4</bitWidth>
+              <access>read-write</access>
+            </field>
+            <field>
+              <name>SELI</name>
+              <description>Bandwidth select I (integration) value.</description>
+              <bitOffset>4</bitOffset>
+              <bitWidth>6</bitWidth>
+              <access>read-write</access>
+            </field>
+            <field>
+              <name>SELP</name>
+              <description>Bandwidth select P (proportional) value.</description>
+              <bitOffset>10</bitOffset>
+              <bitWidth>5</bitWidth>
+              <access>read-write</access>
+            </field>
+            <field>
+              <name>BYPASSPOSTDIV2</name>
+              <description>Bypass of Divide-by-2 Divider</description>
+              <bitOffset>16</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-write</access>
+            </field>
+            <field>
+              <name>LIMUPOFF</name>
+              <description>Up Limiter</description>
+              <bitOffset>17</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-write</access>
+            </field>
+            <field>
+              <name>BANDDIRECT</name>
+              <description>Control of the bandwidth of the PLL.</description>
+              <bitOffset>18</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-write</access>
+            </field>
+            <field>
+              <name>BYPASSPREDIV</name>
+              <description>Bypass of the predivider</description>
+              <bitOffset>19</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-write</access>
+            </field>
+            <field>
+              <name>BYPASSPOSTDIV</name>
+              <description>Bypass of the postdivider</description>
+              <bitOffset>20</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-write</access>
+            </field>
+            <field>
+              <name>FRM</name>
+              <description>Free Running Mode Enable</description>
+              <bitOffset>22</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-write</access>
+            </field>
+            <field>
+              <name>SOURCE</name>
+              <description>Clock Source</description>
+              <bitOffset>25</bitOffset>
+              <bitWidth>2</bitWidth>
+              <access>read-write</access>
+            </field>
+          </fields>
+        </register>
+        <register>
+          <name>APLLNDIV</name>
+          <description>APLL N Divider Register</description>
+          <addressOffset>0x50C</addressOffset>
+          <size>32</size>
+          <access>read-write</access>
+          <resetValue>0x1</resetValue>
+          <resetMask>0xFFFFFFFF</resetMask>
+          <fields>
+            <field>
+              <name>NDIV</name>
+              <description>Predivider divider ratio (N-divider).</description>
+              <bitOffset>0</bitOffset>
+              <bitWidth>8</bitWidth>
+              <access>read-write</access>
+            </field>
+            <field>
+              <name>NREQ</name>
+              <description>Predivider ratio change request.</description>
+              <bitOffset>31</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-write</access>
+            </field>
+          </fields>
+        </register>
+        <register>
+          <name>APLLMDIV</name>
+          <description>APLL M Divider Register</description>
+          <addressOffset>0x510</addressOffset>
+          <size>32</size>
+          <access>read-write</access>
+          <resetValue>0x1</resetValue>
+          <resetMask>0xFFFFFFFF</resetMask>
+          <fields>
+            <field>
+              <name>MDIV</name>
+              <description>Feedback divider divider ratio (M-divider).</description>
+              <bitOffset>0</bitOffset>
+              <bitWidth>16</bitWidth>
+              <access>read-write</access>
+            </field>
+            <field>
+              <name>MREQ</name>
+              <description>Feedback ratio change request.</description>
+              <bitOffset>31</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-write</access>
+            </field>
+          </fields>
+        </register>
+        <register>
+          <name>APLLPDIV</name>
+          <description>APLL P Divider Register</description>
+          <addressOffset>0x514</addressOffset>
+          <size>32</size>
+          <access>read-write</access>
+          <resetValue>0x1</resetValue>
+          <resetMask>0xFFFFFFFF</resetMask>
+          <fields>
+            <field>
+              <name>PDIV</name>
+              <description>Postdivider divider ratio (P-divider)</description>
+              <bitOffset>0</bitOffset>
+              <bitWidth>5</bitWidth>
+              <access>read-write</access>
+            </field>
+            <field>
+              <name>PREQ</name>
+              <description>Postdivider ratio change request</description>
+              <bitOffset>31</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-write</access>
+            </field>
+          </fields>
+        </register>
+        <register>
+          <name>APLLLOCK_CNFG</name>
+          <description>APLL LOCK Configuration Register</description>
+          <addressOffset>0x518</addressOffset>
+          <size>32</size>
+          <access>read-write</access>
+          <resetValue>0x4F4C</resetValue>
+          <resetMask>0xFFFFFFFF</resetMask>
+          <fields>
+            <field>
+              <name>LOCK_TIME</name>
+              <description>Configures the number of reference clocks to count before APLL is considered locked.</description>
+              <bitOffset>0</bitOffset>
+              <bitWidth>17</bitWidth>
+              <access>read-write</access>
+            </field>
+          </fields>
+        </register>
+        <register>
+          <name>APLLSSCG0</name>
+          <description>APLL Spread Spectrum Control 0 Register</description>
+          <addressOffset>0x524</addressOffset>
+          <size>32</size>
+          <access>read-write</access>
+          <resetValue>0</resetValue>
+          <resetMask>0xFFFFFFFF</resetMask>
+          <fields>
+            <field>
+              <name>SS_MDIV_LSB</name>
+              <description>SS_MDIV</description>
+              <bitOffset>0</bitOffset>
+              <bitWidth>32</bitWidth>
+              <access>read-write</access>
+            </field>
+          </fields>
+        </register>
+        <register>
+          <name>APLLSSCG1</name>
+          <description>APLL Spread Spectrum Control 1 Register</description>
+          <addressOffset>0x528</addressOffset>
+          <size>32</size>
+          <access>read-write</access>
+          <resetValue>0x80000000</resetValue>
+          <resetMask>0xFFFFFFFF</resetMask>
+          <fields>
+            <field>
+              <name>SS_MDIV_MSB</name>
+              <description>SS_MDIV[32]</description>
+              <bitOffset>0</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-write</access>
+            </field>
+            <field>
+              <name>SS_MDIV_REQ</name>
+              <description>SS_MDIV[32:0] change request.</description>
+              <bitOffset>1</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-write</access>
+            </field>
+            <field>
+              <name>MF</name>
+              <description>Modulation Frequency Control</description>
+              <bitOffset>2</bitOffset>
+              <bitWidth>3</bitWidth>
+              <access>read-write</access>
+            </field>
+            <field>
+              <name>MR</name>
+              <description>Modulation Depth Control</description>
+              <bitOffset>5</bitOffset>
+              <bitWidth>3</bitWidth>
+              <access>read-write</access>
+            </field>
+            <field>
+              <name>MC</name>
+              <description>Modulation Waveform Control</description>
+              <bitOffset>8</bitOffset>
+              <bitWidth>2</bitWidth>
+              <access>read-write</access>
+            </field>
+            <field>
+              <name>DITHER</name>
+              <description>Dither Enable</description>
+              <bitOffset>10</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-write</access>
+            </field>
+            <field>
+              <name>SEL_SS_MDIV</name>
+              <description>SS_MDIV select.</description>
+              <bitOffset>11</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-write</access>
+            </field>
+            <field>
+              <name>SS_PD</name>
+              <description>SSCG Power Down</description>
+              <bitOffset>31</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-write</access>
+            </field>
+          </fields>
+        </register>
+        <register>
+          <name>LDOCSR</name>
+          <description>LDO Control and Status Register</description>
+          <addressOffset>0x800</addressOffset>
+          <size>32</size>
+          <access>read-write</access>
+          <resetValue>0x8</resetValue>
+          <resetMask>0xFFFFFFFF</resetMask>
+          <fields>
+            <field>
+              <name>LDOEN</name>
+              <description>LDO Enable</description>
+              <bitOffset>0</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-write</access>
+            </field>
+            <field>
+              <name>VOUT_SEL</name>
+              <description>LDO output voltage select</description>
+              <bitOffset>1</bitOffset>
+              <bitWidth>3</bitWidth>
+              <access>read-write</access>
+            </field>
+            <field>
+              <name>LDOBYPASS</name>
+              <description>LDO Bypass</description>
+              <bitOffset>4</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-write</access>
+            </field>
+            <field>
+              <name>VOUT_OK</name>
+              <description>LDO VOUT OK Inform.</description>
+              <bitOffset>31</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-only</access>
+            </field>
+          </fields>
+        </register>
+      </registers>
+    </peripheral>
+    <peripheral>
+      <name>SPC0</name>
+      <description>SPC</description>
+      <groupName>SPC</groupName>
+      <baseAddress>0x40045000</baseAddress>
+      <addressBlock>
+        <offset>0</offset>
+        <size>0x600</size>
+        <usage>registers</usage>
+      </addressBlock>
+      <registers>
+        <register>
+          <name>SC</name>
+          <description>Status Control</description>
+          <addressOffset>0x10</addressOffset>
+          <size>32</size>
+          <access>read-write</access>
+          <resetValue>0</resetValue>
+          <resetMask>0xFFFFFFFF</resetMask>
+          <fields>
+            <field>
+              <name>BUSY</name>
+              <description>SPC Busy Status Flag</description>
+              <bitOffset>0</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-only</access>
+            </field>
+            <field>
+              <name>SPC_LP_REQ</name>
+              <description>SPC Power Mode Configuration Status Flag</description>
+              <bitOffset>1</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-write</access>
+              <modifiedWriteValues>oneToClear</modifiedWriteValues>
+            </field>
+            <field>
+              <name>SPC_LP_MODE</name>
+              <description>Power Domain Low-Power Mode Request</description>
+              <bitOffset>4</bitOffset>
+              <bitWidth>4</bitWidth>
+              <access>read-only</access>
+            </field>
+            <field>
+              <name>ISO_CLR</name>
+              <description>Isolation Clear Flags</description>
+              <bitOffset>16</bitOffset>
+              <bitWidth>2</bitWidth>
+              <access>read-write</access>
+              <modifiedWriteValues>oneToClear</modifiedWriteValues>
+            </field>
+          </fields>
+        </register>
+        <register>
+          <name>SRAMCTL</name>
+          <description>SRAM Control</description>
+          <addressOffset>0x40</addressOffset>
+          <size>32</size>
+          <access>read-write</access>
+          <resetValue>0x1</resetValue>
+          <resetMask>0xFFFFFFFF</resetMask>
+          <fields>
+            <field>
+              <name>VSM</name>
+              <description>Voltage Select Margin</description>
+              <bitOffset>0</bitOffset>
+              <bitWidth>2</bitWidth>
+              <access>read-write</access>
+            </field>
+            <field>
+              <name>REQ</name>
+              <description>SRAM Voltage Update Request</description>
+              <bitOffset>30</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-write</access>
+            </field>
+            <field>
+              <name>ACK</name>
+              <description>SRAM Voltage Update Request Acknowledge</description>
+              <bitOffset>31</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-only</access>
+            </field>
+          </fields>
+        </register>
+        <register>
+          <name>ACTIVE_CFG</name>
+          <description>Active Power Mode Configuration</description>
+          <addressOffset>0x100</addressOffset>
+          <size>32</size>
+          <access>read-write</access>
+          <resetValue>0x3F100615</resetValue>
+          <resetMask>0xFFFFFFFF</resetMask>
+          <fields>
+            <field>
+              <name>CORELDO_VDD_DS</name>
+              <description>LDO_CORE VDD Drive Strength</description>
+              <bitOffset>0</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-write</access>
+            </field>
+            <field>
+              <name>CORELDO_VDD_LVL</name>
+              <description>LDO_CORE VDD Regulator Voltage Level</description>
+              <bitOffset>2</bitOffset>
+              <bitWidth>2</bitWidth>
+              <access>read-write</access>
+            </field>
+            <field>
+              <name>SYSLDO_VDD_DS</name>
+              <description>LDO_SYS VDD Drive Strength</description>
+              <bitOffset>4</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-write</access>
+            </field>
+            <field>
+              <name>SYSLDO_VDD_LVL</name>
+              <description>LDO_SYS VDD Regulator Voltage Level</description>
+              <bitOffset>6</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-write</access>
+            </field>
+            <field>
+              <name>DCDC_VDD_DS</name>
+              <description>DCDC VDD Drive Strength</description>
+              <bitOffset>8</bitOffset>
+              <bitWidth>2</bitWidth>
+              <access>read-write</access>
+            </field>
+            <field>
+              <name>DCDC_VDD_LVL</name>
+              <description>DCDC VDD Regulator Voltage Level</description>
+              <bitOffset>10</bitOffset>
+              <bitWidth>2</bitWidth>
+              <access>read-write</access>
+            </field>
+            <field>
+              <name>GLITCH_DETECT_DISABLE</name>
+              <description>Glitch Detect Disable</description>
+              <bitOffset>12</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-write</access>
+            </field>
+            <field>
+              <name>LPBUFF_EN</name>
+              <description>CMP Bandgap Buffer Enable</description>
+              <bitOffset>18</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-write</access>
+            </field>
+            <field>
+              <name>BGMODE</name>
+              <description>Bandgap Mode</description>
+              <bitOffset>20</bitOffset>
+              <bitWidth>2</bitWidth>
+              <access>read-write</access>
+            </field>
+            <field>
+              <name>VDD_VD_DISABLE</name>
+              <description>VDD Voltage Detect Disable</description>
+              <bitOffset>23</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-write</access>
+            </field>
+            <field>
+              <name>CORE_LVDE</name>
+              <description>Core Low-Voltage Detection Enable</description>
+              <bitOffset>24</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-write</access>
+            </field>
+            <field>
+              <name>SYS_LVDE</name>
+              <description>System Low-Voltage Detection Enable</description>
+              <bitOffset>25</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-write</access>
+            </field>
+            <field>
+              <name>IO_LVDE</name>
+              <description>IO Low-Voltage Detection Enable</description>
+              <bitOffset>26</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-write</access>
+            </field>
+            <field>
+              <name>CORE_HVDE</name>
+              <description>Core High-Voltage Detection Enable</description>
+              <bitOffset>27</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-write</access>
+            </field>
+            <field>
+              <name>SYS_HVDE</name>
+              <description>System High-Voltage Detection Enable</description>
+              <bitOffset>28</bitOffset>
+              <bitWidth>1</bitWidth>
+              <access>read-write</access>
+            </field>
+            <field>
+              <name>IO_HVDE</name>
+              <description>IO High-Voltage Detection Enable</description>
+              <bitOffset>29</bitOffset>
+              <bitWidth>1</bitWidth>
               <access>read-write</access>
             </field>
           </fields>

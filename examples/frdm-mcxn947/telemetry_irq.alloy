@@ -1,5 +1,6 @@
 // The telemetry service of telemetry.alloy behind interrupt-driven queues. A
-// step may take as long as eight bytes on the line instead of one.
+// step may take as long as eight bytes on the line instead of one. The core runs
+// at 150 MHz.
 #import "clock.alloy";
 #import "uart_irq.alloy";
 #import "../telemetry/service.alloy";
@@ -7,10 +8,10 @@
 #foreign "C" { enable_interrupts :: (); }
 
 run :: (status: &mut u32) -> Result(bool, BoardError) {
-    clocks := clocks_open()?;
+    clocks := clocks_open_fast()?;
     mut led := led_open(&clocks)?;
     mut line := line_open(uart_open(&clocks)?);
-    clock_start();
+    clock_start(clocks_hertz(&clocks));
     mut service := service_new();
     mut now: u32 = 0;
     #unsafe {

@@ -16,7 +16,16 @@
     secure := 0x10000000;
     #insert svd_registers(device, "SYSCON0", ["AHBCLKCTRLSET0", "AHBCLKCTRLSET1", "AHBCLKCTRLSET2",
         "PRESETCTRLCLR0", "PRESETCTRLCLR1", "AHBCLKDIV", "FCCLKSEL4", "FLEXCOMMCLKDIV4"], secure);
-    #insert svd_registers(device, "SCG0", ["RCCR", "CSR"], secure);
+    #insert svd_registers(device, "SCG0", ["RCCR", "CSR", "TRIM_LOCK", "FIRCCSR:read-only", "FIRCCFG", "LDOCSR",
+        "APLLCSR:read-only", "APLLCTRL", "APLLNDIV", "APLLMDIV", "APLLPDIV", "APLLLOCK_CNFG", "APLLSSCG0",
+        "APLLSSCG1"], secure);
+    #insert svd_registers(device, "SPC0", ["SC:read-only", "SRAMCTL", "ACTIVE_CFG"], secure);
+    #insert svd_registers(device, "FMU0", ["FCTRL"], secure);
+    // These mix an error flag that clears on one with settings. The driver
+    // always writes all settings at once.
+    #insert register_decl("SCG0_FIRCCSR_WRITE", "wo", 0x50044300, "u32");
+    #insert register_decl("SCG0_APLLCSR_WRITE", "wo", 0x50044500, "u32");
+    #insert register_decl("SPC0_GLITCH_DETECT_SC_WRITE", "wo", 0x50045144, "u32");
     #insert svd_registers(device, "PORT0", ["PCR10"], secure);
     #insert svd_registers(device, "PORT1", ["PCR8", "PCR9"], secure);
     // These act on the bits written as one. The description calls them
@@ -35,9 +44,19 @@
 PORT_GPIO0_BITS: u32 : 0x86000;    // PORT0, PORT1 and GPIO0
 FLEXCOMM4_BIT: u32 : 0x8000;
 SCG_BIT: u32 : 0x04000000;
+// Values of SCS, the source of the core clock.
+SCS_FRO12M: u32 : 2;
+SCS_PLL0: u32 : 5;
 LED_PIN: u32 : 0x400;              // GPIO0 pin 10
 
-#opaque BoardClocks :: struct {}
+// The responses of the glitch detectors. The description has ITRC0 in a form
+// that the generator does not support. NXP calls these OUT_SEL[4][0] and [1].
+#register(rw, 0x50026028) CHIP_RESET_SELECT0: u32;
+#register(rw, 0x5002602C) CHIP_RESET_SELECT1: u32;
+#register(wo, 0x50024008) GDET0_ENABLE: u32;
+#register(wo, 0x50025008) GDET1_ENABLE: u32;
+
+#opaque BoardClocks :: struct { hertz: u32; }
 #opaque RedLed :: struct {}
 #opaque BoardUart :: struct {}
 BoardError :: enum u8 { InUse, NotResponding }
@@ -52,27 +71,129 @@ BoardError :: enum u8 { InUse, NotResponding }
 // Callers must own the named hardware and run on core 0 in secure
 // privileged mode. Only the open and close functions below should use them.
 
+// What the clock setup waits for, with a limit.
+ClockWait :: enum u8 { Divider, Regulator, Sram, Oscillator, Pll }
+
+#unsafe clock_ready :: (wait: ClockWait) -> bool {
+    #unsafe {
+        match (wait) {
+            .Divider => { return (reg_load(SYSCON0_AHBCLKDIV) & 0x800000FF) == 0; },
+            .Regulator => { return (reg_load(SPC0_SC) & SPC0_SC_BUSY_MASK) == 0; },
+            .Sram => { return (reg_load(SPC0_SRAMCTL) & SPC0_SRAMCTL_ACK_MASK) != 0; },
+            .Oscillator => { return (reg_load(SCG0_FIRCCSR) & SCG0_FIRCCSR_FIRCVLD_MASK) != 0; },
+            .Pll => { return (reg_load(SCG0_APLLCSR) & SCG0_APLLCSR_APLL_LOCK_MASK) != 0; },
+        }
+    }
+}
+
+#unsafe clock_wait :: (wait: ClockWait) -> bool {
+    for (_ in 0..100000) { if (#unsafe clock_ready(wait)) { return true; } }
+    return false;
+}
+
+#unsafe clock_select :: (source: u32) -> bool {
+    #unsafe reg_store(SCG0_RCCR, (reg_load(SCG0_RCCR) & ~SCG0_RCCR_SCS_MASK) | (source << SCG0_RCCR_SCS_SHIFT));
+    for (_ in 0..100000) {
+        if ((#unsafe reg_load(SCG0_CSR) & SCG0_CSR_SCS_MASK) == source << SCG0_CSR_SCS_SHIFT) { return true; }
+    }
+    return false;
+}
+
 // Run the core from the 12 MHz internal oscillator, undivided.
 #unsafe clocks_configure :: () -> bool {
     #unsafe {
         reg_store(SYSCON0_AHBCLKCTRLSET2, SCG_BIT);
-        reg_store(SCG0_RCCR, (reg_load(SCG0_RCCR) & ~SCG0_RCCR_SCS_MASK) | (2 << SCG0_RCCR_SCS_SHIFT));
-        mut attempts := 100000;
-        while ((reg_load(SCG0_CSR) & SCG0_CSR_SCS_MASK) != 2 << SCG0_CSR_SCS_SHIFT) {
-            if (attempts == 0) { return false; }
-            attempts -= 1;
-        }
+        if (!clock_select(SCS_FRO12M)) { return false; }
         reg_store(SYSCON0_AHBCLKDIV, 0);
-        attempts = 100000;
         // Wait for the divider to settle at zero.
-        while ((reg_load(SYSCON0_AHBCLKDIV) & 0x800000FF) != 0) {
-            if (attempts == 0) { return false; }
-            attempts -= 1;
-        }
+        if (!clock_wait(.Divider)) { return false; }
         reg_store(SYSCON0_AHBCLKCTRLSET0, PORT_GPIO0_BITS);
         reg_store(SYSCON0_PRESETCTRLCLR0, PORT_GPIO0_BITS);
     }
     return true;
+}
+
+// The detectors take a change of the core voltage for an attack and can reset
+// the chip. NXP's startup code turns them off in the same way.
+#unsafe glitch_detectors_off :: () {
+    #unsafe {
+        // Selector 2 of inputs 0 and 9 means that they do not cause a reset.
+        reg_store(CHIP_RESET_SELECT0, (reg_load(CHIP_RESET_SELECT0) & ~0xC0003) | 0x80002);
+        reg_store(CHIP_RESET_SELECT1, (reg_load(CHIP_RESET_SELECT1) & ~0xC0003) | 0x80002);
+        reg_store(SPC0_ACTIVE_CFG, reg_load(SPC0_ACTIVE_CFG) | SPC0_ACTIVE_CFG_GLITCH_DETECT_DISABLE_MASK);
+        // No reset and no interrupt. The first write only removes the lock.
+        reg_store(SPC0_GLITCH_DETECT_SC_WRITE, 0x3C);
+        reg_store(SPC0_GLITCH_DETECT_SC_WRITE, 0x3C);
+        reg_store(SPC0_GLITCH_DETECT_SC_WRITE, 0x1003C);
+        reg_store(GDET0_ENABLE, 0);
+        reg_store(GDET1_ENABLE, 0);
+    }
+}
+
+// 1.2 V for the core, which more than 100 MHz need. Flash and SRAM have to be
+// told as well. The core has to run at 12 MHz meanwhile.
+#unsafe voltage_raise :: () -> bool {
+    #unsafe {
+        if (!clock_wait(.Regulator)) { return false; }
+        // Normal drive strength first, then one regulator after the other.
+        strength := SPC0_ACTIVE_CFG_DCDC_VDD_DS_MASK | SPC0_ACTIVE_CFG_CORELDO_VDD_DS_MASK;
+        reg_store(SPC0_ACTIVE_CFG, (reg_load(SPC0_ACTIVE_CFG) & ~strength)
+            | (2 << SPC0_ACTIVE_CFG_DCDC_VDD_DS_SHIFT) | (1 << SPC0_ACTIVE_CFG_CORELDO_VDD_DS_SHIFT));
+        reg_store(SPC0_ACTIVE_CFG, reg_load(SPC0_ACTIVE_CFG) | (3 << SPC0_ACTIVE_CFG_DCDC_VDD_LVL_SHIFT));
+        if (!clock_wait(.Regulator)) { return false; }
+        reg_store(SPC0_ACTIVE_CFG, reg_load(SPC0_ACTIVE_CFG) | (3 << SPC0_ACTIVE_CFG_CORELDO_VDD_LVL_SHIFT));
+        if (!clock_wait(.Regulator)) { return false; }
+        // Three more wait states for the flash.
+        reg_store(FMU0_FCTRL, (reg_load(FMU0_FCTRL) & ~FMU0_FCTRL_RWSC_MASK) | (3 << FMU0_FCTRL_RWSC_SHIFT));
+        reg_store(SPC0_SRAMCTL, 3 << SPC0_SRAMCTL_VSM_SHIFT);
+        reg_store(SPC0_SRAMCTL, (3 << SPC0_SRAMCTL_VSM_SHIFT) | SPC0_SRAMCTL_REQ_MASK);
+        if (!clock_wait(.Sram)) { return false; }
+        reg_store(SPC0_SRAMCTL, 3 << SPC0_SRAMCTL_VSM_SHIFT);
+    }
+    return true;
+}
+
+// 150 MHz from PLL0: the 48 MHz oscillator divided by 8, times 50, halved.
+#unsafe pll_start :: () -> bool {
+    #unsafe {
+        reg_store(SCG0_FIRCCFG, 0);
+        // The first write only removes a lock.
+        enabled := SCG0_FIRCCSR_FIRCEN_MASK | SCG0_FIRCCSR_FIRC_SCLK_PERIPH_EN_MASK
+            | SCG0_FIRCCSR_FIRC_FCLK_PERIPH_EN_MASK;
+        reg_store(SCG0_FIRCCSR_WRITE, enabled);
+        reg_store(SCG0_FIRCCSR_WRITE, enabled);
+        if (!clock_wait(.Oscillator)) { return false; }
+        reg_store(SCG0_LDOCSR, reg_load(SCG0_LDOCSR) | SCG0_LDOCSR_LDOEN_MASK);
+        // Off while the settings change. Again the first write may only unlock.
+        reg_store(SCG0_APLLCSR_WRITE, 0);
+        reg_store(SCG0_APLLCSR_WRITE, 0);
+        reg_store(SCG0_APLLCTRL, (1 << SCG0_APLLCTRL_SOURCE_SHIFT) | (27 << SCG0_APLLCTRL_SELI_SHIFT)
+            | (13 << SCG0_APLLCTRL_SELP_SHIFT));
+        // A divider takes effect with its request bit.
+        reg_store(SCG0_APLLNDIV, 8);
+        reg_store(SCG0_APLLNDIV, 8 | SCG0_APLLNDIV_NREQ_MASK);
+        reg_store(SCG0_APLLPDIV, 1);
+        reg_store(SCG0_APLLPDIV, 1 | SCG0_APLLPDIV_PREQ_MASK);
+        reg_store(SCG0_APLLMDIV, 50);
+        reg_store(SCG0_APLLMDIV, 50 | SCG0_APLLMDIV_MREQ_MASK);
+        reg_store(SCG0_APLLSSCG0, 0);
+        reg_store(SCG0_APLLSSCG1, 0);
+        reg_store(SCG0_TRIM_LOCK, 0x5A5A0001);
+        // 500 us at 6 MHz, plus 300 cycles.
+        reg_store(SCG0_APLLLOCK_CNFG, 3300);
+        reg_store(SCG0_APLLCSR_WRITE, SCG0_APLLCSR_APLLPWREN_MASK | SCG0_APLLCSR_APLLCLKEN_MASK);
+        return clock_wait(.Pll);
+    }
+}
+
+// The steps and values of BOARD_BootClockPLL150M in NXP's SDK. The voltage
+// must be up before the clock is.
+#unsafe clocks_configure_fast :: () -> bool {
+    #unsafe {
+        if (!clocks_configure()) { return false; }
+        glitch_detectors_off();
+        return voltage_raise() && pll_start() && clock_select(SCS_PLL0);
+    }
 }
 
 // PDDR holds the direction of all pins of the port. The update is not
@@ -86,7 +207,8 @@ BoardError :: enum u8 { InUse, NotResponding }
     }
 }
 
-// 115200 baud, 8N1, both directions, without FIFO, DMA or interrupts.
+// 115200 baud, 8N1, both directions, without FIFO, DMA or interrupts. The UART
+// runs from the 12 MHz oscillator at any speed of the core.
 #unsafe uart_configure :: () -> bool {
     #unsafe {
         // Input buffer enabled, alternative 2.
@@ -112,15 +234,31 @@ BoardError :: enum u8 { InUse, NotResponding }
 // another claim. A handle that merely goes out of scope stays claimed and
 // its device keeps running.
 
-// The clocks stay configured for the rest of the program.
+// The core runs at 12 MHz. The clocks stay configured for the rest of the
+// program.
 clocks_open :: () -> Result(BoardClocks, BoardError) {
     if (atomic_exchange(clocks_claimed, 1) != 0) { return .Err(.InUse); }
     if (!(#unsafe clocks_configure())) {
         atomic_store(clocks_claimed, 0);
         return .Err(.NotResponding);
     }
-    return .Ok(BoardClocks.{});
+    return .Ok(BoardClocks.{12000000});
 }
+
+// The core runs at 150 MHz and 1.2 V, without the glitch detectors. After an
+// error it runs at 12 MHz, possibly already at the higher voltage.
+clocks_open_fast :: () -> Result(BoardClocks, BoardError) {
+    if (atomic_exchange(clocks_claimed, 1) != 0) { return .Err(.InUse); }
+    if (!(#unsafe clocks_configure_fast())) {
+        #unsafe clock_select(SCS_FRO12M);
+        atomic_store(clocks_claimed, 0);
+        return .Err(.NotResponding);
+    }
+    return .Ok(BoardClocks.{150000000});
+}
+
+// The speed of the core, which SysTick also counts.
+clocks_hertz :: (clocks: &BoardClocks) -> u32 { return clocks.hertz; }
 
 // Devices need running clocks, so opening one asks for proof of them.
 led_open :: (clocks: &BoardClocks) -> Result(RedLed, BoardError) {
@@ -240,8 +378,23 @@ uart_control_bits :: (_uart: &mut BoardUart, bits: u32, on: bool) {
     }
 }
 
+// The regulator is ready at once, but the SRAM never answers.
+#test fast_clock_gives_up :: () {
+    #unsafe { reg_store(CSR_MODEL, 0x02000000); reg_store(SPC0_ACTIVE_CFG, 0x3F100615); }
+    match (clocks_open_fast()) {
+        .Ok(_) => { #assert(false); },
+        .Err(e) => { #assert(e == .NotResponding); },
+    }
+    #unsafe {
+        #assert(reg_load(SPC0_ACTIVE_CFG) == 0x3F101E1D && reg_load(FMU0_FCTRL) == 3);
+        // Neither the PLL nor the switch to it was reached.
+        #assert(reg_load(SCG0_APLLCTRL) == 0 && reg_load(SCG0_RCCR) == 0x02000000);
+    }
+    match (clocks_open()) { .Ok(clocks) => { #assert(clocks_hertz(&clocks) == 12000000); }, .Err(_) => { #assert(false); }, }
+}
+
 #test led_is_exclusive :: () {
-    clocks := BoardClocks.{};
+    clocks := BoardClocks.{12000000};
     #unsafe reg_store(GPIO0_PDDR, 1);
     match (led_open(&clocks)) {
         .Ok(led) => {
@@ -262,7 +415,7 @@ uart_control_bits :: (_uart: &mut BoardUart, bits: u32, on: bool) {
 }
 
 #test uart_transfers :: () {
-    clocks := BoardClocks.{};
+    clocks := BoardClocks.{12000000};
     match (uart_open(&clocks)) {
         .Ok(opened) => {
             mut uart := opened;

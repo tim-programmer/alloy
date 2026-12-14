@@ -55,7 +55,7 @@ class Hal(unittest.TestCase):
         return result.stdout if code == 0 else result.stderr
 
     def test_host(self):
-        for path, count in [(repo / "examples/hal/sim.alloy", 5), (board / "hal.alloy", 3)]:
+        for path, count in [(repo / "examples/hal/sim.alloy", 5), (board / "hal.alloy", 4)]:
             self.assertIn(f"{count} passed, 0 failed", self.run_compiler("test", path))
 
     def test_misuse(self):
@@ -122,7 +122,7 @@ class Hal(unittest.TestCase):
             shutil.copytree(repo / name, self.root / name)
         shutil.copy(repo / "hal.build.alloy", self.root)
         project = self.root / "hal.build.alloy"
-        self.assertIn("3 passed, 0 failed", self.run_compiler("project", project))
+        self.assertIn("4 passed, 0 failed", self.run_compiler("project", project))
         self.run_compiler("project", target, project)
         out = self.root / "build/alloy/thumbv8m.main-none-eabi"
         self.assertEqual(sorted(p.name for p in out.iterdir()), ["hal_echo.bin", "hal_echo.elf"])

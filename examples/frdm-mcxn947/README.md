@@ -163,6 +163,32 @@ On the FRDM-MCXN947 the RAM image echoed 64 KiB of continuous random data at
 framing errors. Read while sending. Otherwise the buffer of the serial port
 on the host fills after about 4 KiB and drops the rest of the echo.
 
+### Core clock
+
+`clocks_open` runs the core at 12 MHz from the internal oscillator.
+`clocks_open_fast` runs it at 150 MHz from PLL0, with the steps and values of
+`BOARD_BootClockPLL150M` in NXP's SDK. `clocks_hertz` returns the speed, which
+`clock_start` of [clock.alloy](clock.alloy) needs.
+
+The fast clock also does the following.
+
+- It raises the core voltage to 1.2 V, and adjusts the flash wait states and the
+  SRAM to that.
+- It turns off the glitch detectors, which could take the change for an attack
+  and reset the chip. NXP's startup code does the same. Do not use it where these
+  detectors have to protect the device.
+- It leaves the flash cache as it is. Code in flash therefore does not run 12.5
+  times as fast as at 12 MHz.
+
+The UART runs from the 12 MHz oscillator in both cases and keeps its settings.
+Every wait has a limit. If one fails, `clocks_open_fast` returns `.NotResponding`
+with the core at 12 MHz.
+
+In the emulator these steps leave the same settings as NXP's compiled code. On
+the board the cycle counter of the core showed 149.7 MHz, and 12.0 MHz after
+`clocks_open`, measured over 10 seconds with the clock of the host. Only
+`telemetry_irq.alloy` uses the fast clock. It has run from RAM but not from flash.
+
 `mcxn947.svd` is an extract of NXP's device description under its
 [BSD license](mcxn947.svd.LICENSE), made with
 [extract_svd.py](extract_svd.py). `check_sdk.py` also compares the generated
@@ -195,20 +221,24 @@ build/alloyc project --target=thumbv8m.main-none-eabi --stack telemetry.build.al
 python3 examples/frdm-mcxn947/check_telemetry.py /dev/ttyACM0
 ```
 
-On the FRDM-MCXN947 the RAM images built at O2 and Oz with LLVM 23 gave the
-same results. They were built before `std/crc.alloy` used its present table, and
-the test has not been repeated since.
+On the FRDM-MCXN947 the RAM images built at O2, Os and Oz with LLVM 23 passed all
+checks, both `telemetry.elf` at 12 MHz and [`telemetry-irq.elf`](#with-interrupts)
+at 150 MHz.
 
 | Check | Result |
 |---|---|
 | All 256 sequence numbers, and 300 random bursts of 1 to 4 requests | All answered in order |
 | Damaged, oversized and truncated frames | Counted, and the next request was answered |
-| 4000 requests without a pause | 2784 answered in order, 1216 dropped and counted, no receive errors |
+| 4000 requests without a pause | 2782 to 2788 answered in order, the others dropped and counted, no receive errors |
 | Framing error and receiver overrun | Reported, and the next request was answered |
-| Deepest stack use | 896 of 932 bytes at O2, 768 of 804 at Oz |
+
+| Deepest stack use in bytes | O2 | Os | Oz |
+|---|---|---|---|
+| `telemetry.elf` | 896 of 932 | 912 of 948 | 768 of 804 |
+| `telemetry-irq.elf` | 896 of 1000 | 912 of 1056 | 796 of 916 |
 
 Some requests of the long run have to be dropped, because a reply takes 13 bytes
-and a request 9. The flash image and O0 were not tested on the board.
+and a request 9. The flash images and O0 were not tested on the board.
 
 ### With interrupts
 
@@ -218,10 +248,12 @@ to the handler of interrupt 39, which is vector 55. `line_close` returns it.
 Only one `UartLine` exists, and it reads and writes the
 [queues](../../docs/streams.md#use-interrupts).
 
+The core runs at [150 MHz](#core-clock) in these images.
+
 The build command above also makes `telemetry-irq.elf` for RAM and
-`telemetry-irq-flash.elf` for flash. They have the same status values. Both pass
-in the emulator, and neither has run on the board yet. `check_telemetry.py`
-accepts the path of an image as its second argument.
+`telemetry-irq-flash.elf` for flash. They have the same status values. The image
+for RAM passed on the board, the one for flash only in the emulator. Give
+`check_telemetry.py` the path of the image as its second argument.
 
 ## UART receive over DMA
 

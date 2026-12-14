@@ -248,27 +248,29 @@ results in bytes with LLVM 23. The stack bound includes one exception.
 
 | Image | Level | In RAM, RAM | In flash, flash | In flash, RAM | Stack |
 |---|---|---|---|---|---|
-| Polled | `-O0` | 17440 | 18480 | 16 | 2972 |
-| | `-O2` | 3568 | 4608 | 16 | 932 |
-| | `-Os` | 3232 | 4272 | 16 | 940 |
-| | `-Oz` | 3088 | 4128 | 16 | 796 |
-| Interrupts | `-O0` | 20628 | 20640 | 356 | 3260 |
-| | `-O2` | 5380 | 5392 | 356 | 1000 |
-| | `-Os` | 5188 | 5200 | 356 | 1048 |
-| | `-Oz` | 4964 | 4976 | 356 | 908 |
+| Polled | `-O0` | 17856 | 18896 | 16 | 2988 |
+| | `-O2` | 3120 | 4160 | 16 | 932 |
+| | `-Os` | 3328 | 4352 | 16 | 948 |
+| | `-Oz` | 3280 | 4304 | 16 | 804 |
+| Interrupts | `-O0` | 21812 | 21824 | 356 | 3276 |
+| | `-O2` | 5684 | 5696 | 356 | 1000 |
+| | `-Os` | 5892 | 5904 | 356 | 1056 |
+| | `-Oz` | 5524 | 5536 | 356 | 916 |
 
 The queues, decoder and encoder of the service live on the stack of `run`, so
 they count there and not as RAM. The interrupt images add the 336 bytes of the
-driver's queues and a table of 172 vectors, which the polled image for RAM does
-not need. No image has undefined symbols or uses a heap, a C library or a trait
+driver's queues, a table of 172 vectors, which the polled image for RAM does
+not need, and the setup of the fast clock. No image has undefined symbols or uses a heap, a C library or a trait
 object.
 
 With the Python package `unicorn` installed, the last command also runs the
-linked images in an emulator with a simplified UART and interrupt controller.
+linked images in an emulator with a simplified UART, interrupt controller and
+clock setup. It rejects 150 MHz without the voltage, wait states and PLL settings
+that they need.
 
-The [board files](../examples/frdm-mcxn947/hal.alloy) run the core at 12 MHz and
-not at the 150 MHz that the chip can reach. At 115200 baud a byte then takes 1040
-cycles. At 150 MHz it would take about 13,000. The emulator counts instructions
+The polled images run the core at [12 MHz and the interrupt images at
+150 MHz](../examples/frdm-mcxn947/README.md#core-clock). At 115200 baud a byte
+takes 1040 cycles at 12 MHz and 13,000 at 150 MHz. The emulator counts instructions
 and does not know how many cycles they take. This table shows how many
 instructions the RAM images need per byte on the line to lose nothing. It is
 measured in steps of 20, over three runs of 30 requests without a pause. The
@@ -278,9 +280,9 @@ cycles an instruction may take on average.
 | Image | Level | Instructions per byte | Cycles per instruction at 12 MHz | At 150 MHz |
 |---|---|---|---|---|
 | Polled | `-O2` | 540 | 1.9 | 24 |
-| | `-Os` | 640 | 1.6 | 20 |
-| | `-Oz` | 660 | 1.6 | 20 |
-| Interrupts | `-O2` | 320 | 3.2 | 41 |
+| | `-Os` | 620 | 1.7 | 21 |
+| | `-Oz` | 640 | 1.6 | 20 |
+| Interrupts | `-O2` | 300 | 3.5 | 43 |
 | | `-Os` | 420 | 2.5 | 31 |
 | | `-Oz` | 440 | 2.4 | 30 |
 
@@ -289,9 +291,8 @@ interrupts a step may take as long as eight bytes on the line, because it takes
 eight from the queue, and only the average counts. The images built at `-O0` are
 too slow for such requests at 12 MHz.
 
-The emulator does not model the clocks, the pins, the baud rate or the noise on
-the line. The polled RAM images were also
-[tested on the board](../examples/frdm-mcxn947/README.md#framed-telemetry), where
-`-O2` and `-Oz` both received 4000 requests without a pause and lost no bytes.
-That was before the checksum used its present table. The interrupt images have
-not run on hardware.
+The emulator does not model the voltage, the time until a clock is stable, the
+pins, the baud rate or the noise on the line. The images for RAM were also
+[tested on the board](../examples/frdm-mcxn947/README.md#framed-telemetry) at
+`-O2`, `-Os` and `-Oz`. All six received 4000 requests without a pause and lost
+no bytes, the polled ones at 12 MHz and the others at 150 MHz.

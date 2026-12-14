@@ -333,11 +333,12 @@ f :: () { mut d := frame_decoder(); p := frame_payload(&d); frame_add(&mut d, 1)
 
 
 class Uart:
-    """The registers that the telemetry firmware uses, at 12 MHz. Like the real one it has a data and a shift register in
-    each direction, and needs 1040 cycles for each byte."""
-    BYTE = 1040
+    """The registers that the telemetry firmware uses. Like the real one it has a data and a shift register in each
+    direction. A byte takes 1040 cycles at 12 MHz, or as many more as the core is faster."""
 
-    def __init__(self, sent):
+    def __init__(self, sent, clocks):
+        self.clocks = clocks
+        self.BYTE = 1040 * clocks.megahertz // 12
         # Pairs of arrival time and byte.
         self.incoming = sent
         self.time = self.systick = self.idle = 0
@@ -376,14 +377,17 @@ class Uart:
             value, self.data = self.data, None
             return value or 0
         if address == 0xE000E010:
-            ended = self.time // 12000 > self.systick // 12000
+            period = self.clocks.megahertz * 1000
+            ended = self.time // period > self.systick // period
             self.systick = self.time
             return 5 | (ended << 16)
-        if address == 0x50044010:
-            return 0x02000000
-        return plain
+        return self.clocks.read(address, plain)
 
     def write(self, address, value):
+        self.clocks.write(address, value)
+        if address == 0xE000E014:
+            # One tick is a millisecond, and the clock does not change any more.
+            assert value == self.clocks.megahertz * 1000 - 1 == self.clocks.core * 1000 - 1, "wrong tick"
         if address == 0x500B4018:
             self.control = value
         if address == 0xE000E104:
@@ -397,6 +401,58 @@ class Uart:
             assert self.idle - self.time <= self.BYTE, "write to a full transmitter"
             self.idle = max(self.idle, self.time) + self.BYTE
             self.output.append(value & 0xFF)
+
+
+class Clocks:
+    """SCG0, SPC0 and FMU0, as far as the firmware uses them. Everything is ready at once, but steps in an order
+    that the chip does not allow fail. The values after reset are from NXP's description."""
+    RESET = {0x50044014: 0x3000000, 0x50044300: 0x3000031, 0x50044500: 0, 0x50045040: 1, 0x50045100: 0x3F100615,
+             0x50043008: 0, 0x5004450C: 1, 0x50044510: 1, 0x50044514: 1, 0x50044518: 0x4F4C, 0x50044528: 0x80000000,
+             0x50044800: 8, 0x50026028: 0xAAAAAAAA, 0x5002602C: 0xAAAAAAAA}
+
+    def __init__(self, megahertz):
+        self.megahertz, self.core = megahertz, 48
+        self.values = dict(self.RESET)
+
+    def read(self, address, plain):
+        value = self.values.get(address, plain)
+        if address == 0x50044010:
+            return self.values[0x50044014]
+        if address == 0x50044300:
+            return value | (value & 1) << 24
+        if address == 0x50044500:
+            return value | (value & 3 == 3) << 24
+        if address == 0x50045040:
+            return value | (value >> 30 & 1) << 31
+        return value
+
+    def write(self, address, value):
+        if address >> 12 not in (0x50043, 0x50044, 0x50045, 0x50026):
+            return
+        old = self.values.get(address, 0)
+        self.values[address] = value
+        if address in (0x50045100, 0x50043008, 0x50045040):
+            assert self.core == 12, "voltage or wait states changed at full speed"
+        if address == 0x50045100 and (old ^ value) & 0xC0C:
+            assert old & 0x1000 and (old ^ value) & 0xC0C in (0xC00, 0xC, 0x800, 8), "two regulators at once"
+        if 0x50044504 <= address <= 0x50044528:
+            assert not self.values[0x50044500] & 3, "running PLL changed"
+        if address == 0x50044014:
+            source = value >> 24 & 15
+            assert source in (2, 5), "unknown clock"
+            self.core = 12 if source == 2 else self.pll()
+
+    def pll(self):
+        """Checks what 150 MHz need and returns the frequency of PLL0."""
+        v = self.values
+        assert v[0x50045100] & 0xF0D == 0xE0D, "core voltage or drive strength"
+        assert v[0x50045040] == 3 and v[0x50043008] & 15 == 3, "SRAM margin or flash wait states"
+        assert v[0x50044500] == 3 and v[0x50044300] & 1 and not v[0x50044308], "PLL or its oscillator is off"
+        assert v[0x50044504] == 1 << 25 | 27 << 4 | 13 << 10 and not v[0x50044528], "PLL settings"
+        # Each divider was written and then requested.
+        n, m, p = (v[0x50044000 + i] for i in (0x50C, 0x510, 0x514))
+        assert n & m & p & 0x80000000, "divider not requested"
+        return 48 * (m & 0xFFFF) // (n & 0xFF) // (2 * (p & 31))
 
 
 class Telemetry(Base):
@@ -418,7 +474,7 @@ class Telemetry(Base):
             output = self.project(Path(tmp))
             self.assertIn("10 passed, 0 failed", output)
             self.assertIn("7 passed, 0 failed", output)
-            self.assertIn("5 passed, 0 failed", output)
+            self.assertIn("6 passed, 0 failed", output)
 
     def test_images(self):
         """Budgets, a known stack bound and no symbols from elsewhere."""
@@ -435,13 +491,17 @@ class Telemetry(Base):
             error = self.project(root, "--board=frdm-mcxn947", "--flash", "--probe=NONE", code=1)
             self.assertIn("requires a build_flash", error)
 
+    @staticmethod
+    def megahertz(elf):
+        return 150 if "irq" in elf.name else 12
+
     def emulate(self, elf, sent, cycles, cost=1):
         """Run the image from reset with bytes arriving at the UART. Every
         instruction takes `cost` cycles, and so does nothing else except entering
         and leaving an interrupt."""
         import unicorn
         from unicorn import arm_const
-        uart = Uart(sent)
+        uart = Uart(sent, Clocks(self.megahertz(elf)))
         cpu = unicorn.Uc(unicorn.UC_ARCH_ARM, unicorn.UC_MODE_THUMB | unicorn.UC_MODE_MCLASS)
         for address, size in ((0x10000000, 0x20000), (0x30000000, 0x8000), (0x50000000, 0x200000), (0xE000E000, 0x1000)):
             cpu.mem_map(address, size)
@@ -540,7 +600,8 @@ class Telemetry(Base):
             self.skipTest("install unicorn to emulate the telemetry images")
 
         def at(start, data):
-            return [(start + i * Uart.BYTE, byte) for i, byte in enumerate(data)]
+            """Bytes one after the other, `start` byte times after reset."""
+            return [((start + i) * byte_time, byte) for i, byte in enumerate(data)]
 
         def read(sequence):
             return frame(bytes([1, sequence]))
@@ -562,14 +623,18 @@ class Telemetry(Base):
                 for name in self.images:
                     with self.subTest(level=level, image=name):
                         elf = out / f"{name}.elf"
+                        # The fast images get fewer instructions than one per cycle,
+                        # so that both have about 1000 for each byte.
+                        speed = self.megahertz(elf) // 12
+                        byte_time = 1040 * self.megahertz(elf) // 12
                         # Requests without a pause, then one damaged by the line.
                         burst = read(0) + read(255) + frame(b"\x07\x03") + frame(b"\x02\x04")
                         cut = read(5)[:6]
-                        sent = at(20000, burst) + at(150000, cut + bytes([0]))
+                        sent = at(20, burst) + at(150, cut + bytes([0]))
                         sent[-1] = (sent[-1][0], None)
                         # A truncated request, a pause and two more.
-                        sent += at(220000, read(6)[:4]) + at(600000, read(7) + frame(b"\x02\x08"))
-                        uart = self.emulate(elf, sent, 700000)
+                        sent += at(220, read(6)[:4]) + at(600, read(7) + frame(b"\x02\x08"))
+                        uart = self.emulate(elf, sent, 700 * byte_time, speed)
                         self.assertEqual(uart.overruns, 0)
                         self.assertEqual(replies(uart), [
                             reading(0), reading(255), ("Ready", b"\xFF\x03"), counters(4, 3, 0, 0, 0, 0, 0),
@@ -585,14 +650,16 @@ class Telemetry(Base):
                             self.flood(elf, level)
 
     def flood(self, elf, level):
-        """Requests without a pause at two cycles per instruction, where the
-        polled images lose bytes. Here neither the UART nor the queue does."""
+        """Requests without a pause and only 520 instructions for each byte,
+        where the polled images lose bytes. That is two cycles per instruction at
+        12 MHz, or 25 at 150. Neither the UART nor the queue loses any here."""
+        byte_time = 1040 * self.megahertz(elf) // 12
         rng = random.Random(level)
         asked = [(rng.choice((1, 1, 2, 7)), i) for i in range(30)]
-        start, end = 200000, 200000 + 600 * Uart.BYTE
-        sent = [(start + i * Uart.BYTE, byte) for i, byte in enumerate(b"".join(frame(bytes(r)) for r in asked))]
-        sent += [(end + i * Uart.BYTE, byte) for i, byte in enumerate(frame(b"\x02\x63"))]
-        uart = self.emulate(elf, sent, end + 80 * Uart.BYTE, cost=2)
+        start, end = 200 * byte_time, 800 * byte_time
+        sent = [(start + i * byte_time, byte) for i, byte in enumerate(b"".join(frame(bytes(r)) for r in asked))]
+        sent += [(end + i * byte_time, byte) for i, byte in enumerate(frame(b"\x02\x63"))]
+        uart = self.emulate(elf, sent, end + 80 * byte_time, cost=byte_time // 520)
         replies = [payload for _, payload in decode(bytes(uart.output))]
         counters = struct.unpack(">6I", replies.pop()[2:])
         self.assertEqual((uart.overruns, counters[0]), (0, len(replies)))
@@ -601,9 +668,9 @@ class Telemetry(Base):
         left = iter(i for _, i in asked)
         self.assertTrue(all(any(reply[1] == i for i in left) for reply in replies))
         # The handler must end within one byte time, or the UART overruns.
-        self.assertLess(uart.longest, Uart.BYTE // 2)
+        self.assertLess(uart.longest, byte_time // 2)
         if os.environ.get("ALLOY_VERBOSE"):
-            print(level, elf.name, "longest handler", uart.longest, "cycles at two per instruction")
+            print(level, elf.name, "longest handler", uart.longest // (byte_time // 520), "instructions")
 
 
 if __name__ == "__main__":

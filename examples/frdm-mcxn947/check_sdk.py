@@ -94,18 +94,24 @@ for name, reg in registers.items():
 hal = (here / "hal.alloy").read_text().split("// Host tests.")[0]
 tree = subprocess.run([args.compiler, "expand", "--target=thumbv8m.main-none-eabi", here / "hal.alloy"],
                       check=True, capture_output=True, text=True).stdout
+# Names that do not follow the C ones.
+named = {"CHIP_RESET_SELECT0": "ITRC0->OUT_SEL[4][0]", "CHIP_RESET_SELECT1": "ITRC0->OUT_SEL[4][1]",
+         "GDET0_ENABLE": "GDET0->GDET_ENABLE1", "GDET1_ENABLE": "GDET1->GDET_ENABLE1",
+         "SCG0_APLLSSCG0": "SCG0->APLLSSCG0", "SCG0_APLLSSCG1": "SCG0->APLLSSCG1"}
 generated = 0
 for name, addr in re.findall(r"\(register (\w+) \(access \w+\) \(literal (\w+)\)", tree):
     if name.endswith("_MODEL"):
         continue
-    stem = name.removesuffix("_CLEAR")
+    stem = name.removesuffix("_CLEAR").removesuffix("_WRITE")
     peripheral, reg = re.match(r"(LP_FLEXCOMM4|[A-Z0-9]+)_(\w+)", stem).groups()
     reg = re.sub(r"(\d+)$", r"[\1]", reg)
-    checks.append(f'_Static_assert((uintptr_t)&({peripheral}->{reg}) == {addr}u, "{name}");')
-    checks.append(f'_Static_assert(sizeof({peripheral}->{reg}) == 4, "{name} width");')
+    target = named.get(name, f"{peripheral}->{reg}")
+    checks.append(f'_Static_assert((uintptr_t)&({target}) == {addr}u, "{name}");')
+    checks.append(f'_Static_assert(sizeof({target}) == 4, "{name} width");')
     generated += 1
 values = dict(re.findall(r"\(constant (\w+) \(type u32\) \(literal (\d+)\)\)", tree))
 fields = sorted(set(re.findall(r"\b\w+_(?:MASK|SHIFT)\b", hal)))
+checks.append('_Static_assert((ITRC_OUT_SEL_IN0_SELn_MASK | ITRC_OUT_SEL_IN9_SELn_MASK) == 0xC0003, "glitch inputs");')
 for name in fields:
     peripheral, rest = re.match(r"(LP_FLEXCOMM|[A-Z]+)\d+_(\w+)", name).groups()
     macro = peripheral + "_" + re.sub(r"^([A-Z]+)\d+_", r"\1_", rest)

@@ -13,7 +13,7 @@ run :: (status: &mut u32) -> Result(bool, BoardError) {
     clocks := clocks_open()?;
     mut led := led_open(&clocks)?;
     mut uart := uart_open(&clocks)?;
-    clock_start();
+    clock_start(clocks_hertz(&clocks));
     mut service := service_new();
     mut now: u32 = 0;
     #unsafe volatile_store(&mut *status, 0x10000);
