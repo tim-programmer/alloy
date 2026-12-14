@@ -115,6 +115,16 @@ queue](examples/sample_queue.alloy) batches samples that each own a buffer.
 build/alloyc test examples/sample_queue.alloy
 ```
 
+## Read and write byte streams
+
+[Nonblocking streams](docs/streams.md) tell a transferred byte, a device that is
+not ready and a device error apart. [The example](examples/streams.alloy) uses a
+ring and a scripted device, with direct calls and through a trait object.
+
+```sh
+build/alloyc test examples/streams.alloy
+```
+
 ## Generate a lookup table
 
 [The squares example](examples/tables.alloy) fills a fixed array in a loop

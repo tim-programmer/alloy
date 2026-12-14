@@ -18,6 +18,9 @@ echo_step :: (echo: &mut Echo, port: &mut S, pin: &mut P) -> bool { ... }
 | [frdm-mcxn947/hal_echo.alloy](../examples/frdm-mcxn947/hal_echo.alloy) | Board firmware |
 | [hal/compare](../examples/hal/compare) | Generated code compared with direct register access |
 
+[Adapters](streams.md#implement-a-device) turn every `SerialPort` into a byte
+stream that tells receive faults from missing data.
+
 Run the host tests, and build the board image with its own
 [project file](../hal.build.alloy). The default project does not include it.
 

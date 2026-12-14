@@ -1,0 +1,91 @@
+//! Byte streams that never wait.
+//!
+//! A trait object can only return plain numbers, so the traits report codes.
+//! `source_read` and `sink_write` turn them into named results. With a trait
+//! object write `read_result(source.poll_read())` and
+//! `write_result(sink.poll_write(byte))`.
+#import "bits.alloy";
+#import "hal.alloy";
+#import "ring.alloy";
+
+/// `poll_write` took the byte.
+IO_DONE: u32 : 0x100;
+/// Nothing was transferred. Try the same operation again later.
+IO_WOULD_BLOCK: u32 : 0x200;
+/// The device failed. Nothing was transferred by this call, and bytes from
+/// before it may be lost.
+IO_ERROR: u32 : 0x400;
+
+#trait ByteSource {
+    /// Takes the next byte and returns it as 0 to 255. Otherwise returns
+    /// `IO_WOULD_BLOCK` or `IO_ERROR`.
+    poll_read :: (source: &mut Self) -> u32;
+}
+
+#trait ByteSink {
+    /// Returns `IO_DONE` if the byte was taken. After `IO_WOULD_BLOCK` or
+    /// `IO_ERROR` the caller still has to send it.
+    poll_write :: (sink: &mut Self, byte: u8) -> u32;
+}
+
+ByteRead :: union { Byte(u8), WouldBlock, Failed }
+ByteWrite :: enum u8 { Done, WouldBlock, Failed }
+
+/// The meaning of a code from `poll_read`. Undefined codes are failures.
+read_result :: (code: u32) -> ByteRead {
+    if (code < 256) { return .Byte(low_byte(code)); }
+    if (code == IO_WOULD_BLOCK) { return .WouldBlock; }
+    return .Failed;
+}
+
+/// The meaning of a code from `poll_write`. Undefined codes are failures.
+write_result :: (code: u32) -> ByteWrite {
+    if (code == IO_DONE) { return .Done; }
+    if (code == IO_WOULD_BLOCK) { return .WouldBlock; }
+    return .Failed;
+}
+
+/// Reads from a device known at compile time, with a direct call.
+#generic(S: ByteSource)
+source_read :: (source: &mut S) -> ByteRead { return read_result(S.poll_read(source)); }
+
+/// Writes to a device known at compile time, with a direct call.
+#generic(S: ByteSink)
+sink_write :: (sink: &mut S, byte: u8) -> ByteWrite { return write_result(S.poll_write(sink, byte)); }
+
+// Adapters. Map the trait methods to specializations of these functions.
+
+/// `poll_read` for a ring of bytes. An empty ring would block.
+#generic(N: usize)
+ring_poll_read :: (ring: &mut Ring(u8, N)) -> u32 {
+    match (ring_dequeue(ring)) {
+        .Some(byte) => { return widen(u32, byte); },
+        .None => { return IO_WOULD_BLOCK; },
+    }
+}
+
+/// `poll_write` for a ring of bytes. A full ring would block.
+#generic(N: usize)
+ring_poll_write :: (ring: &mut Ring(u8, N), byte: u8) -> u32 {
+    match (ring_enqueue(ring, byte)) {
+        .Ok(_) => { return IO_DONE; },
+        .Err(_) => { return IO_WOULD_BLOCK; },
+    }
+}
+
+/// `poll_read` for a serial port. Reports a receive fault before later bytes.
+#generic(P: SerialPort)
+serial_poll_read :: (port: &mut P) -> u32 {
+    if (P.take_fault(&mut *port)) { return IO_ERROR; }
+    match (P.try_receive(port)) {
+        .Some(byte) => { return widen(u32, byte); },
+        .None => { return IO_WOULD_BLOCK; },
+    }
+}
+
+/// `poll_write` for a serial port, which cannot report errors while sending.
+#generic(P: SerialPort)
+serial_poll_write :: (port: &mut P, byte: u8) -> u32 {
+    if (P.try_send(port, byte)) { return IO_DONE; }
+    return IO_WOULD_BLOCK;
+}

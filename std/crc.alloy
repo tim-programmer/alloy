@@ -1,21 +1,32 @@
 //! Checksums.
 
-/// CRC-32/ISO-HDLC, reflected polynomial. No lookup table in flash.
+/// CRC-32/ISO-HDLC, reflected polynomial. The source has no lookup table, but
+/// from `-O1` to `-O3` LLVM adds one with 1024 bytes of read-only data. `-Os`
+/// and `-Oz` do not.
 crc32 :: (data: []u8) -> u32 {
-    mut crc: u32 = 0xFFFFFFFF;
-    mut i: usize = 0;
-    while (i < data.len) {
-        crc ^= widen(u32, data[i]);
-        mut bit := 0;
-        while (bit < 8) {
-            if ((crc & 1) == 1) {
-                crc = (crc >> 1) ^ 0xEDB88320;
-            } else {
-                crc >>= 1;
-            }
-            bit += 1;
-        }
-        i += 1;
-    }
-    return ~crc;
+    mut crc := crc32_start();
+    for (byte in &data) { crc = crc32_add(crc, *byte); }
+    return crc32_finish(crc);
 }
+
+/// The state of a checksum over no bytes. Use these three functions if the
+/// data arrives in pieces.
+crc32_start :: () -> u32 { return 0xFFFFFFFF; }
+
+/// The state after one more byte.
+crc32_add :: (state: u32, byte: u8) -> u32 {
+    mut crc := state ^ widen(u32, byte);
+    mut bit := 0;
+    while (bit < 8) {
+        if ((crc & 1) == 1) {
+            crc = (crc >> 1) ^ 0xEDB88320;
+        } else {
+            crc >>= 1;
+        }
+        bit += 1;
+    }
+    return crc;
+}
+
+/// The checksum of all bytes added so far. The state stays usable.
+crc32_finish :: (state: u32) -> u32 { return ~state; }

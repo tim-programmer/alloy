@@ -1,0 +1,91 @@
+// The same operation on a ring and on a scripted device, once chosen at
+// compile time and once at runtime.
+#import "telemetry/script.alloy";
+
+// A queue of bytes that is both a source and a sink.
+#insert Ring(u8, 4) as ByteQueue;
+#insert ring_new(u8, 4) as byte_queue;
+#insert ring_poll_read(4) as queue_poll_read;
+#insert ring_poll_write(4) as queue_poll_write;
+#impl ByteSource for ByteQueue { poll_read = queue_poll_read; }
+#impl ByteSink for ByteQueue { poll_write = queue_poll_write; }
+
+Sum :: struct { total: u32; bytes: u32; failures: u32; }
+
+count :: (sum: &mut Sum, read: ByteRead) -> bool {
+    match (read) {
+        .Byte(byte) => {
+            sum.total += widen(u32, byte);
+            sum.bytes += 1;
+            return true;
+        },
+        .WouldBlock => { return false; },
+        .Failed => {
+            sum.failures += 1;
+            return false;
+        },
+    }
+}
+
+// Adds up what is available now, at most `limit` bytes. One copy of this
+// function exists for each type of source, and it calls the device directly.
+#generic(S: ByteSource)
+sum_static :: (source: &mut S, sum: &mut Sum, limit: u32) {
+    for (_ in 0..limit) {
+        if (!count(&mut *sum, source_read(&mut *source))) { return; }
+    }
+}
+
+// The same with one copy for all sources, and a call through a table.
+sum_dynamic :: (source: &mut dyn ByteSource, sum: &mut Sum, limit: u32) {
+    for (_ in 0..limit) {
+        if (!count(&mut *sum, read_result(source.poll_read()))) { return; }
+    }
+}
+
+send_static :: (queue: &mut ByteQueue, byte: u8) -> ByteWrite { return sink_write(queue, byte); }
+send_dynamic :: (sink: &mut dyn ByteSink, byte: u8) -> ByteWrite { return write_result(sink.poll_write(byte)); }
+
+#test queue_both_ways :: () {
+    mut queue := byte_queue();
+    mut sum := Sum.{0, 0, 0};
+    for (_ in 0..3) {
+        #assert(send_static(&mut queue, 1) == .Done && send_dynamic(dyn(ByteSink, &mut queue), 2) == .Done);
+        #assert(send_static(&mut queue, 3) == .Done && send_dynamic(dyn(ByteSink, &mut queue), 4) == .Done);
+        // A full queue takes nothing.
+        #assert(send_static(&mut queue, 9) == .WouldBlock);
+        #assert(send_dynamic(dyn(ByteSink, &mut queue), 9) == .WouldBlock);
+        sum_static(&mut queue, &mut sum, 2);
+        sum_dynamic(dyn(ByteSource, &mut queue), &mut sum, 10);
+        #assert(ring_len(&queue) == 0);
+    }
+    #assert(sum.total == 30 && sum.bytes == 12 && sum.failures == 0);
+}
+
+#test device_both_ways :: () {
+    mut port := script_port();
+    script_add(&mut port, "abcdef");
+    // The second call stalls, and the device fails once before "e".
+    port.read_stalls = 2;
+    port.read_error_at = 4;
+    mut sum := Sum.{0, 0, 0};
+    sum_static(&mut port, &mut sum, 10);
+    #assert(sum.bytes == 1 && sum.failures == 0);
+    sum_dynamic(dyn(ByteSource, &mut port), &mut sum, 1);
+    #assert(sum.bytes == 2);
+    sum_dynamic(dyn(ByteSource, &mut port), &mut sum, 10);
+    #assert(sum.bytes == 4 && sum.failures == 1);
+    sum_static(&mut port, &mut sum, 10);
+    #assert(sum.bytes == 6 && sum.failures == 1 && sum.total == 597);
+}
+
+#test device_refuses_writes :: () {
+    mut port := script_port();
+    port.write_stalls = 1;
+    port.write_error_at = 1;
+    #assert(sink_write(&mut port, 5) == .WouldBlock && port.sent == 0);
+    #assert(sink_write(&mut port, 5) == .Done);
+    #assert(send_dynamic(dyn(ByteSink, &mut port), 6) == .Failed && port.sent == 1);
+    #assert(send_dynamic(dyn(ByteSink, &mut port), 6) == .Done);
+    #assert(port.sent == 2 && port.output[0] == 5 && port.output[1] == 6);
+}

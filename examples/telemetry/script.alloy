@@ -1,0 +1,62 @@
+// A byte device for host tests. It behaves the same in every run.
+#import "../../std/io.alloy";
+
+SCRIPT_NEVER: usize : 0xFFFF;
+
+// Each call takes one bit of a stall pattern, the lowest one first, and a set
+// bit means that the call would block. The patterns repeat after 32 calls.
+ScriptPort :: struct {
+    input: [512]u8;
+    arrived: usize;
+    taken: usize;
+    output: [512]u8;
+    sent: usize;
+    read_stalls: u32;
+    write_stalls: u32;
+    // Positions in the input and output that fail once when reached.
+    read_error_at: usize;
+    write_error_at: usize;
+}
+
+script_port :: () -> ScriptPort {
+    return ScriptPort.{[0; 512], 0, 0, [0; 512], 0, 0, 0, SCRIPT_NEVER, SCRIPT_NEVER};
+}
+
+// Bytes that arrive after all earlier ones. A full input traps.
+script_add :: (port: &mut ScriptPort, bytes: []u8) {
+    for (byte in &bytes) {
+        port.input[port.arrived] = *byte;
+        port.arrived += 1;
+    }
+}
+
+script_poll_read :: (port: &mut ScriptPort) -> u32 {
+    stalled := (port.read_stalls & 1) != 0;
+    port.read_stalls >>>= 1;
+    if (stalled) { return IO_WOULD_BLOCK; }
+    if (port.taken == port.read_error_at) {
+        port.read_error_at = SCRIPT_NEVER;
+        return IO_ERROR;
+    }
+    if (port.taken == port.arrived) { return IO_WOULD_BLOCK; }
+    byte := port.input[port.taken];
+    port.taken += 1;
+    return widen(u32, byte);
+}
+
+script_poll_write :: (port: &mut ScriptPort, byte: u8) -> u32 {
+    stalled := (port.write_stalls & 1) != 0;
+    port.write_stalls >>>= 1;
+    if (stalled) { return IO_WOULD_BLOCK; }
+    if (port.sent == port.write_error_at) {
+        port.write_error_at = SCRIPT_NEVER;
+        return IO_ERROR;
+    }
+    if (port.sent == port.output.len) { return IO_WOULD_BLOCK; }
+    port.output[port.sent] = byte;
+    port.sent += 1;
+    return IO_DONE;
+}
+
+#impl ByteSource for ScriptPort { poll_read = script_poll_read; }
+#impl ByteSink for ScriptPort { poll_write = script_poll_write; }
