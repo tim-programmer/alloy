@@ -1,0 +1,143 @@
+// A serial port served by its interrupt, with a simulated port and handler.
+// The board version is frdm-mcxn947/uart_irq.alloy.
+#import "../std/serial.alloy";
+
+// One byte fits in each direction, as in a UART without a FIFO. The test is
+// the line: it puts bytes into `arrived` and takes them from `leaving`.
+#shared arrived: u32 = 0x100;
+#shared leaving: u32 = 0x100;
+#shared overrun: u32 = 0;
+// Whether an empty transmitter requests an interrupt.
+#shared send_enabled: u32 = 0;
+IDLE: u32 : 0x100;
+
+LinePort :: struct {}
+line_send :: (_port: &mut LinePort, byte: u8) -> bool {
+    if (atomic_load(leaving) != IDLE) { return false; }
+    atomic_store(leaving, widen(u32, byte));
+    return true;
+}
+line_receive :: (_port: &mut LinePort) -> Option(u8) {
+    code := atomic_exchange(arrived, IDLE);
+    if (code == IDLE) { return .None; }
+    return .Some(low_byte(code));
+}
+line_fault :: (_port: &mut LinePort) -> bool { return atomic_exchange(overrun, 0) != 0; }
+#impl SerialPort for LinePort {
+    try_send = line_send;
+    try_receive = line_receive;
+    take_fault = line_fault;
+}
+
+#insert ring_new(SerialItem, 16) as no_items;
+#insert ring_new(u8, 16) as no_bytes;
+#protected port: LinePort = LinePort.{};
+#protected queues: SerialQueues(16, 16) = #run serial_queues(no_items(), no_bytes());
+
+#interrupt(16) LINE_IRQHandler :: () { line_service(); }
+line_service :: () {
+    critical {
+        if (!serial_interrupt(&mut queues, &mut port)) { atomic_store(send_enabled, 0); }
+    }
+}
+
+// The program's side. Each call masks interrupts for one queue operation.
+Line :: struct {}
+line_read :: (_line: &mut Line) -> u32 {
+    critical { return serial_queues_read(&mut queues); }
+}
+line_write :: (_line: &mut Line, byte: u8) -> u32 {
+    critical {
+        result := serial_queues_write(&mut queues, byte);
+        if (result == IO_DONE) { atomic_store(send_enabled, 1); }
+        return result;
+    }
+}
+#impl ByteSource for Line { poll_read = line_read; }
+#impl ByteSink for Line { poll_write = line_write; }
+
+// Host tests
+
+// Puts a byte on the line. The hardware notices if the last one is still there.
+line_arrive :: (byte: u8) {
+    if (atomic_load(arrived) != IDLE) {
+        atomic_store(overrun, 1);
+        return;
+    }
+    atomic_store(arrived, widen(u32, byte));
+}
+expect_read :: (line: &mut Line, code: u32) { if (line_read(line) != code) { #trap("unexpected result"); } }
+
+#test receives_in_order :: () {
+    mut line := Line.{};
+    for (byte in FIRST..4) { line_arrive(byte); line_service(); }
+    for (byte in FIRST..4) { expect_read(&mut line, widen(u32, byte)); }
+    expect_read(&mut line, IO_WOULD_BLOCK);
+}
+FIRST: u8 : 1;
+
+// The error appears where bytes are missing, once for neighboring losses.
+#test marks_losses :: () {
+    mut line := Line.{};
+    line_arrive(1);
+    line_service();
+    // The second byte overruns, so neither of them is delivered.
+    line_arrive(2);
+    line_arrive(3);
+    line_service();
+    line_arrive(4);
+    line_service();
+    expect_read(&mut line, 1);
+    expect_read(&mut line, IO_ERROR);
+    expect_read(&mut line, 4);
+    expect_read(&mut line, IO_WOULD_BLOCK);
+    // Two faults without a good byte in between are one loss.
+    for (_ in 0..2) { atomic_store(overrun, 1); line_service(); }
+    expect_read(&mut line, IO_ERROR);
+    expect_read(&mut line, IO_WOULD_BLOCK);
+    // A full queue gives up its newest byte for the mark.
+    for (byte in FIRST..21) { line_arrive(byte); line_service(); }
+    for (byte in FIRST..16) { expect_read(&mut line, widen(u32, byte)); }
+    expect_read(&mut line, IO_ERROR);
+    expect_read(&mut line, IO_WOULD_BLOCK);
+    line_arrive(9);
+    line_service();
+    expect_read(&mut line, 9);
+}
+
+#test sends_in_order :: () {
+    mut line := Line.{};
+    for (byte in FIRST..17) { #assert(sink_write(&mut line, byte) == .Done); }
+    #assert(sink_write(&mut line, 17) == .WouldBlock);
+    for (byte in FIRST..17) {
+        #assert(atomic_load(send_enabled) == 1);
+        line_service();
+        // The transmitter is busy, so another interrupt changes nothing.
+        line_service();
+        #assert(atomic_exchange(leaving, IDLE) == widen(u32, byte));
+    }
+    #assert(atomic_load(send_enabled) == 0);
+    #assert(sink_write(&mut line, 6) == .Done && atomic_load(send_enabled) == 1);
+}
+
+// Echoes a byte while the interrupt arrives at every possible moment.
+#test every_moment :: () {
+    mut line := Line.{};
+    mut delay: u32 = 0;
+    mut late := false;
+    while (!late) {
+        atomic_store(leaving, IDLE);
+        line_arrive(7);
+        simulate_interrupt(LINE_IRQHandler, delay);
+        #assert(line_write(&mut line, 8) == IO_DONE);
+        mut code := line_read(&mut line);
+        late = simulate_pending(LINE_IRQHandler);
+        // Serve what is still requested, as the hardware would.
+        while (atomic_load(arrived) != IDLE || atomic_load(send_enabled) != 0) { line_service(); }
+        if (code == IO_WOULD_BLOCK) { code = line_read(&mut line); }
+        #assert(code == 7 && atomic_load(leaving) == 8);
+        expect_read(&mut line, IO_WOULD_BLOCK);
+        delay += 1;
+    }
+    #assert(delay > 8);
+}

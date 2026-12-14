@@ -1,0 +1,101 @@
+//! Queues between the interrupt handler of a serial port and the program.
+//!
+//! Keep a `SerialQueues` in `#protected` state. The handler moves bytes between
+//! the queues and the port with `serial_interrupt`. The program uses the poll
+//! functions in short critical sections and never touches the port.
+#import "hal.alloy";
+#import "io.alloy";
+#import "ring.alloy";
+
+/// A received byte, or a place where one or more are missing.
+SerialItem :: union { Byte(u8), Lost }
+
+/// Room for `R` received items and `S` bytes to send. `R` must not be zero.
+#generic(R: usize, S: usize)
+#opaque SerialQueues :: struct {
+    received: Ring(SerialItem, R);
+    sending: Ring(u8, S);
+}
+
+/// Combines two empty rings. `#run` can do this at compile time.
+#generic(R: usize, S: usize)
+serial_queues :: (received: Ring(SerialItem, R), sending: Ring(u8, S)) -> SerialQueues(R, S) {
+    return SerialQueues(R, S).{received, sending};
+}
+
+/// Takes at most one byte from the port and gives it at most one. Returns true
+/// while more bytes wait to be sent. Turn the transmit interrupt off when it
+/// returns false, or it never stops.
+///
+/// A byte that does not fit, or that arrived with a fault, is dropped. The
+/// program finds an error in its place.
+#generic(P: SerialPort, R: usize, S: usize)
+serial_interrupt :: (queues: &mut SerialQueues(R, S), port: &mut P) -> bool {
+    // Faults are read after the byte, so that a damaged one is never queued.
+    arrived := P.try_receive(&mut *port);
+    if (P.take_fault(&mut *port)) {
+        _serial_lost(&mut *queues);
+    } else {
+        match (arrived) {
+            .Some(byte) => {
+                match (ring_enqueue(&mut queues.received, .Byte(byte))) {
+                    .Ok(_) => {},
+                    .Err(_) => { _serial_lost(&mut *queues); },
+                }
+            },
+            .None => {},
+        }
+    }
+    if (ring_len(&queues.sending) == 0) { return false; }
+    if (P.try_send(port, *ring_front(&queues.sending))) { _ := ring_dequeue(&mut queues.sending); }
+    return ring_len(&queues.sending) != 0;
+}
+
+// Marks a loss behind the received items. Neighboring losses share one mark. In
+// a full queue it takes the place of the newest byte, which is lost as well.
+#generic(R: usize, S: usize)
+_serial_lost :: (queues: &mut SerialQueues(R, S)) {
+    waiting := ring_len(&queues.received);
+    if (waiting != 0) {
+        match (ring_get(&queues.received, waiting - 1)) {
+            .Byte(_) => {},
+            .Lost => { return; },
+        }
+    }
+    match (ring_enqueue(&mut queues.received, .Lost)) {
+        .Ok(_) => {},
+        .Err(lost) => { *ring_get_mut(&mut queues.received, waiting - 1) = lost; },
+    }
+}
+
+/// `poll_read` for the program. Reports `IO_ERROR` where bytes are missing.
+#generic(R: usize, S: usize)
+serial_queues_read :: (queues: &mut SerialQueues(R, S)) -> u32 {
+    match (ring_dequeue(&mut queues.received)) {
+        .Some(item) => {
+            match (item) {
+                .Byte(byte) => { return widen(u32, byte); },
+                .Lost => { return IO_ERROR; },
+            }
+        },
+        .None => { return IO_WOULD_BLOCK; },
+    }
+}
+
+/// `poll_write` for the program. After `IO_DONE` turn the transmit interrupt
+/// on. A full queue would block.
+#generic(R: usize, S: usize)
+serial_queues_write :: (queues: &mut SerialQueues(R, S), byte: u8) -> u32 {
+    return ring_poll_write(&mut queues.sending, byte);
+}
+
+/// The number of bytes that the port has not taken yet.
+#generic(R: usize, S: usize)
+serial_queues_unsent :: (queues: &SerialQueues(R, S)) -> usize { return ring_len(&queues.sending); }
+
+/// Drops everything that waits in either direction.
+#generic(R: usize, S: usize)
+serial_queues_clear :: (queues: &mut SerialQueues(R, S)) {
+    ring_clear(&mut queues.received);
+    ring_clear(&mut queues.sending);
+}

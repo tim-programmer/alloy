@@ -333,8 +333,7 @@ f :: () { mut d := frame_decoder(); p := frame_payload(&d); frame_add(&mut d, 1)
 
 
 class Uart:
-    """The registers that the telemetry firmware uses, at 12 MHz and one cycle
-    per instruction. Like the real one it has a data and a shift register in
+    """The registers that the telemetry firmware uses, at 12 MHz. Like the real one it has a data and a shift register in
     each direction, and needs 1040 cycles for each byte."""
     BYTE = 1040
 
@@ -346,6 +345,7 @@ class Uart:
         self.overrun = self.framing = False
         self.output = []
         self.overruns = 0
+        self.control = self.enabled = 0
 
     def arrive(self):
         while self.incoming and self.incoming[0][0] <= self.time:
@@ -357,6 +357,15 @@ class Uart:
                 self.data, self.framing = 0, True
             else:
                 self.data = value
+
+    def requests(self):
+        """Whether the UART asks for an interrupt that the program enabled."""
+        if not self.enabled & 0x80:
+            return False
+        self.arrive()
+        return bool(self.control >> 21 & 1 and self.data is not None or self.control >> 27 & 1 and self.overrun
+                    or self.control >> 25 & 1 and self.framing
+                    or self.control >> 23 & 1 and self.idle - self.time <= self.BYTE)
 
     def read(self, address, plain):
         self.arrive()
@@ -375,6 +384,12 @@ class Uart:
         return plain
 
     def write(self, address, value):
+        if address == 0x500B4018:
+            self.control = value
+        if address == 0xE000E104:
+            self.enabled |= value
+        if address == 0xE000E184:
+            self.enabled &= ~value
         if address == 0x500B4014:
             self.overrun &= not value >> 19 & 1
             self.framing &= not value >> 17 & 1
@@ -385,7 +400,8 @@ class Uart:
 
 
 class Telemetry(Base):
-    budgets = ["--max-flash=6144", "--max-ram=6144", "--max-stack=1024"]
+    images = ("telemetry", "telemetry-flash", "telemetry-irq", "telemetry-irq-flash")
+    budgets = ["--max-flash=7168", "--max-ram=7168", "--max-stack=1024"]
 
     def project(self, root, *args, code=0):
         for name in ("examples", "std"):
@@ -401,15 +417,19 @@ class Telemetry(Base):
         with tempfile.TemporaryDirectory() as tmp:
             output = self.project(Path(tmp))
             self.assertIn("10 passed, 0 failed", output)
-            self.assertIn("4 passed, 0 failed", output)
+            self.assertIn("7 passed, 0 failed", output)
+            self.assertIn("5 passed, 0 failed", output)
 
     def test_images(self):
         """Budgets, a known stack bound and no symbols from elsewhere."""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            self.project(root, target, *self.budgets)
+            output = self.project(root, target, *self.budgets)
+            # The polled images need no more than before.
+            for flash, ram in re.findall(r"^telemetry(?:-flash)?  image=\d+  flash=(\d+)  ram=(\d+)", output, re.M):
+                self.assertLessEqual(max(int(flash), int(ram)), 6144)
             out = root / "build/alloy/thumbv8m.main-none-eabi"
-            for name in ("telemetry", "telemetry-flash"):
+            for name in self.images:
                 symbols = subprocess.check_output(["llvm-nm", out / f"{name}.elf"], text=True)
                 self.assertNotRegex(symbols, r"(?i) U |vtable|malloc|alloc\b|free\b|mem(set|cpy|move)|__aeabi|printf")
             error = self.project(root, target, "--max-stack=512", code=1)
@@ -418,8 +438,10 @@ class Telemetry(Base):
             error = self.project(root, "--board=frdm-mcxn947", "--flash", "--probe=NONE", code=1)
             self.assertIn("requires a build_flash", error)
 
-    def emulate(self, elf, sent, cycles):
-        """Run the image from reset with bytes arriving at the UART."""
+    def emulate(self, elf, sent, cycles, cost=1):
+        """Run the image from reset with bytes arriving at the UART. Every
+        instruction takes `cost` cycles, and so does nothing else except entering
+        and leaving an interrupt."""
         import unicorn
         from unicorn import arm_const
         uart = Uart(sent)
@@ -439,8 +461,31 @@ class Telemetry(Base):
         stack, reset = struct.unpack("<II", cpu.mem_read(base, 8))
         cpu.mem_write(stack - 4096, b"\xA5" * 4096)
 
-        def step(*_):
-            uart.time += 1
+        # Unicorn has no interrupt controller. The loop below stacks registers
+        # like the processor does. This address stands in for EXC_RETURN.
+        leave = 0x10010000
+        cpu.mem_write(leave, b"\x00\xbf" * 8)
+        saved = [getattr(arm_const, f"UC_ARM_REG_{name}") for name in
+                 ("R0", "R1", "R2", "R3", "R12", "LR", "PC", "XPSR")]
+        conditional = active = False
+        uart.interrupts = uart.longest = began = 0
+
+        def step(_, address, size, __):
+            nonlocal conditional
+            if address == leave:
+                cpu.emu_stop()
+                return
+            if conditional:
+                conditional -= 1
+            elif not active and uart.requests() and not cpu.reg_read(arm_const.UC_ARM_REG_PRIMASK):
+                cpu.emu_stop()
+                return
+            elif size == 2:
+                # The instructions after IT depend on state that is not stacked here.
+                code, = struct.unpack("<H", cpu.mem_read(address, 2))
+                if code & 0xFF00 == 0xBF00 and code & 15:
+                    conditional = 4 - (code & -code).bit_length() + 1
+            uart.time += cost
 
         def access(_, kind, address, size, value, __):
             if kind == unicorn.UC_MEM_WRITE:
@@ -450,10 +495,41 @@ class Telemetry(Base):
                 cpu.mem_write(address, struct.pack("<I", uart.read(address, plain)))
 
         cpu.hook_add(unicorn.UC_HOOK_CODE, step)
-        for begin, end in ((0x50000000, 0x501FFFFF), (0xE000E010, 0xE000E01F)):
+        for begin, end in ((0x50000000, 0x501FFFFF), (0xE000E010, 0xE000E01F), (0xE000E100, 0xE000E1FF)):
             cpu.hook_add(unicorn.UC_HOOK_MEM_READ | unicorn.UC_HOOK_MEM_WRITE, access, begin=begin, end=end)
         cpu.reg_write(arm_const.UC_ARM_REG_SP, stack)
-        cpu.emu_start(reset, names["finished" if "finished" in names else "stopped"] & ~1, count=cycles)
+        stopped = names["finished" if "finished" in names else "stopped"] & ~1
+        place = reset
+        while uart.time < cycles:
+            cpu.emu_start(place, stopped, count=(cycles - uart.time) // cost + 1)
+            place = cpu.reg_read(arm_const.UC_ARM_REG_PC)
+            if place == stopped:
+                break
+            sp = cpu.reg_read(arm_const.UC_ARM_REG_SP)
+            if place == leave:
+                for register, value in zip(saved, struct.unpack("<8I", cpu.mem_read(sp, 32))):
+                    if register != arm_const.UC_ARM_REG_PC:
+                        cpu.reg_write(register, value)
+                    else:
+                        place = value
+                cpu.reg_write(arm_const.UC_ARM_REG_SP, frames.pop())
+                active = False
+                uart.longest = max(uart.longest, uart.time - began)
+            elif not active and uart.requests():
+                frames = [sp]
+                sp = (sp & ~7) - 32
+                values = [cpu.reg_read(register) for register in saved]
+                values[6] = place
+                cpu.mem_write(sp, struct.pack("<8I", *values))
+                cpu.reg_write(arm_const.UC_ARM_REG_SP, sp)
+                cpu.reg_write(arm_const.UC_ARM_REG_LR, leave | 1)
+                place, = struct.unpack("<I", cpu.mem_read(base + 55 * 4, 4))
+                active, began = True, uart.time
+                uart.interrupts += 1
+            else:
+                continue
+            place |= 1
+            uart.time += 12
         uart.status, = struct.unpack("<I", cpu.mem_read(names["alloy_status"], 4))
         left = bytes(cpu.mem_read(stack - 4096, 4096))
         uart.stack = 4096 - next(i for i, byte in enumerate(left) if byte != 0xA5)
@@ -486,7 +562,7 @@ class Telemetry(Base):
             for level in ("-O2", "-Os", "-Oz"):
                 self.project(root, target, level, "--stack")
                 out = root / "build/alloy/thumbv8m.main-none-eabi"
-                for name in ("telemetry", "telemetry-flash"):
+                for name in self.images:
                     with self.subTest(level=level, image=name):
                         elf = out / f"{name}.elf"
                         # Requests without a pause, then one damaged by the line.
@@ -507,6 +583,30 @@ class Telemetry(Base):
                             self.assertLessEqual(uart.stack, int(bound[1]))
                         if os.environ.get("ALLOY_VERBOSE"):
                             print(level, name, "stack", uart.stack, "bound", bound and bound[1])
+                        if "irq" in name:
+                            self.assertGreater(uart.interrupts, 50)
+                            self.flood(elf, level)
+
+    def flood(self, elf, level):
+        """Requests without a pause at two cycles per instruction, where the
+        polled images lose bytes. Here neither the UART nor the queue does."""
+        rng = random.Random(level)
+        asked = [(rng.choice((1, 1, 2, 7)), i) for i in range(30)]
+        start, end = 200000, 200000 + 600 * Uart.BYTE
+        sent = [(start + i * Uart.BYTE, byte) for i, byte in enumerate(b"".join(frame(bytes(r)) for r in asked))]
+        sent += [(end + i * Uart.BYTE, byte) for i, byte in enumerate(frame(b"\x02\x63"))]
+        uart = self.emulate(elf, sent, end + 80 * Uart.BYTE, cost=2)
+        replies = [payload for _, payload in decode(bytes(uart.output))]
+        counters = struct.unpack(">6I", replies.pop()[2:])
+        self.assertEqual((uart.overruns, counters[0]), (0, len(replies)))
+        self.assertEqual((counters[0] + counters[1], *counters[2:]), (30, 0, 0, 0, 0))
+        # The answered ones keep their order.
+        left = iter(i for _, i in asked)
+        self.assertTrue(all(any(reply[1] == i for i in left) for reply in replies))
+        # The handler must end within one byte time, or the UART overruns.
+        self.assertLess(uart.longest, Uart.BYTE // 2)
+        if os.environ.get("ALLOY_VERBOSE"):
+            print(level, elf.name, "longest handler", uart.longest, "cycles at two per instruction")
 
 
 if __name__ == "__main__":

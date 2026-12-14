@@ -209,6 +209,19 @@ same results.
 Some requests of the long run have to be dropped, because a reply takes 13 bytes
 and a request 9. The flash image and O0 were not tested on the board.
 
+### With interrupts
+
+[telemetry_irq.alloy](telemetry_irq.alloy) runs the same service on
+[uart_irq.alloy](uart_irq.alloy). `line_open` takes the `BoardUart` and lends it
+to the handler of interrupt 39, which is vector 55. `line_close` returns it.
+Only one `UartLine` exists, and it reads and writes the
+[queues](../../docs/streams.md#use-interrupts).
+
+The build command above also makes `telemetry-irq.elf` for RAM and
+`telemetry-irq-flash.elf` for flash. They have the same status values. Both pass
+in the emulator, and neither has run on the board yet. `check_telemetry.py`
+accepts the path of an image as its second argument.
+
 ## UART receive over DMA
 
 [uart_rx.alloy](uart_rx.alloy) receives from LPUART4 through eDMA0 channel 0.

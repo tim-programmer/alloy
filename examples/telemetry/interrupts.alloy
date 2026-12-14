@@ -1,0 +1,89 @@
+// The telemetry service behind interrupt-driven queues. Its steps may take
+// several byte times, where a polled port already loses data.
+#import "../serial_queues.alloy";
+#import "script.alloy";
+#import "service.alloy";
+
+// The same port without queues, for comparison.
+Polled :: struct { port: LinePort; }
+polled_read :: (polled: &mut Polled) -> u32 {
+    if (line_fault(&mut polled.port)) { return IO_ERROR; }
+    match (line_receive(&mut polled.port)) {
+        .Some(byte) => { return widen(u32, byte); },
+        .None => { return IO_WOULD_BLOCK; },
+    }
+}
+polled_write :: (polled: &mut Polled, byte: u8) -> u32 {
+    if (line_send(&mut polled.port, byte)) { return IO_DONE; }
+    return IO_WOULD_BLOCK;
+}
+#impl ByteSource for Polled { poll_read = polled_read; }
+#impl ByteSink for Polled { poll_write = polled_write; }
+
+// Sends requests without a pause. The service runs one step every `pace` byte
+// times. `served` says whether the interrupt is enabled.
+#generic(P: ByteSource + ByteSink)
+exchange :: (s: &mut Service, port: &mut P, pace: i32, served: bool) -> ScriptPort {
+    mut script := script_port();
+    for (sequence in REQUEST_READ..5) {
+        mut encoder := frame_encoder();
+        request: [2]u8 = [REQUEST_READ, sequence];
+        frame_begin(&mut encoder, request[..]);
+        frame_send(&mut encoder, &mut script, 9);
+    }
+    mut replies := script_port();
+    for (time in 0..400) {
+        if (time < 36) { line_arrive(script.output[time]); }
+        if (served) { line_service(); }
+        if (time % pace == 0) { service_step(&mut *s, &mut *port, 0); }
+        // The transmitter needs one byte time as well.
+        code := atomic_exchange(leaving, IDLE);
+        if (code != IDLE) { script_poll_write(&mut replies, low_byte(code)); }
+    }
+    return replies;
+}
+
+#test queues_allow_slow_steps :: () {
+    for (pace in 1..9) {
+        mut s := service_new();
+        mut line := Line.{};
+        replies := exchange(&mut s, &mut line, pace, true);
+        #assert(s.counters.answered == 4 && s.counters.read_errors == 0);
+        #assert(replies.sent == 4 * 13);
+        mut decoder := frame_decoder();
+        mut expected: u8 = 1;
+        for (i in 0..replies.sent) {
+            if (frame_add(&mut decoder, replies.output[i]) == .Ready) {
+                #assert(frame_payload(&decoder)[1] == expected);
+                expected += 1;
+            }
+        }
+        #assert(expected == 5);
+    }
+}
+
+#test polling_needs_fast_steps :: () {
+    mut s := service_new();
+    mut port := Polled.{LinePort.{}};
+    exchange(&mut s, &mut port, 1, false);
+    #assert(s.counters.answered == 4 && s.counters.read_errors == 0);
+    mut slow := service_new();
+    exchange(&mut slow, &mut port, 2, false);
+    #assert(slow.counters.answered == 0 && slow.counters.read_errors > 0);
+}
+
+// After an overrun in the driver the service discards the damaged request and
+// answers the next one.
+#test stalled_program :: () {
+    mut s := service_new();
+    mut line := Line.{};
+    // No step for longer than the queue can bridge.
+    for (byte in REQUEST_READ..40) {
+        line_arrive(byte);
+        line_service();
+    }
+    for (_ in 0..4) { service_step(&mut s, &mut line, 0); }
+    #assert(s.counters.read_errors == 1);
+    exchange(&mut s, &mut line, 4, true);
+    #assert(s.counters.answered == 4 && s.counters.read_errors == 1);
+}

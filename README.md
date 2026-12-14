@@ -128,6 +128,10 @@ ring and a scripted device, with direct calls and through a trait object.
 build/alloyc test examples/streams.alloy
 ```
 
+A serial port can also be [served by its interrupt](docs/streams.md#use-interrupts),
+with a queue in each direction. [The example](examples/serial_queues.alloy)
+simulates the port and the interrupt.
+
 [Frames](docs/streams.md#frames) carry messages over such a stream.
 [The telemetry example](docs/streams.md#telemetry-example) answers framed requests
 in a host model and on the FRDM-MCXN947, where it reads the serial port through the HAL.

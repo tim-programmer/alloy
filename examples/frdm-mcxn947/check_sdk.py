@@ -56,14 +56,15 @@ registers |= {
     "UART_STATUS_CLEAR": "LPUART4->STAT",
     "UART_FIFO": "LPUART4->FIFO",
     "UART_WATER": "LPUART4->WATER",
+    "IRQ_ENABLE1": "NVIC->ISER[1]",
+    "IRQ_DISABLE1": "NVIC->ICER[1]",
 }
 # Written as one word together with the 16-bit field that follows.
 pairs = {"TCD_SOFF_ATTR": "TCD_ATTR", "TCD_DOFF_CITER": "TCD_CITER_ELINKNO",
          "TCD_CSR_BITER": "TCD_BITER_ELINKNO"}
 here = Path(__file__).parent
-source = "".join((here / name).read_text().split("#test")[0]
-                 for name in ["board.alloy", "uart_rx.alloy"])
-source = source.split("// Host tests live here")[0]
+source = "".join((here / name).read_text().split("#test")[0].split("// Host tests")[0]
+                 for name in ["board.alloy", "uart_rx.alloy", "uart_irq.alloy"])
 addresses = {name: addr for addr, name in re.findall(
     r"^#register\(\w+, (0x[0-9a-fA-F]+)\) (\w+): u32;", source, re.M)}
 if addresses.keys() != registers.keys():
@@ -72,6 +73,7 @@ checks = ['#include "fsl_device_registers.h"',
           '_Static_assert(NUMBER_OF_INT_VECTORS == 172, "vectors");',
           '_Static_assert(FSL_FEATURE_PORT_PCR_MUX_GPIO == 0, "GPIO mux");',
           '_Static_assert(EDMA_0_CH0_IRQn == 1, "DMA interrupt");',
+          '_Static_assert(LP_FLEXCOMM4_IRQn == 39, "UART interrupt");',
           '_Static_assert(kDma0RequestMuxLpFlexcomm4Rx == 77, "DMA request");',
           '_Static_assert((uintptr_t)&LPUART4->DATA == 0x500B401C, "DMA source");',
           '_Static_assert(LPUART_BAUD_RDMAE_MASK == 0x200000, "RDMAE");',

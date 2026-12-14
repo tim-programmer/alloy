@@ -1,0 +1,164 @@
+// LPUART4 served by its interrupt, with a queue in each direction.
+//
+// The program has to call in once per queue and not once per byte. Link it with
+// blink_start.S and blink.ld, or with flash_start.S and flash.ld. Their vector
+// table has a slot for the handler.
+#import "hal.alloy";
+#import "../../std/serial.alloy";
+
+// Line 39 of the interrupt controller, which is bit 7 of the second word.
+#register(wo, 0xE000E104) IRQ_ENABLE1: u32;
+#register(wo, 0xE000E184) IRQ_DISABLE1: u32;
+FLEXCOMM4_IRQ: u32 : 0x80;
+
+#insert ring_new(SerialItem, 64) as no_items;
+#insert ring_new(u8, 64) as no_bytes;
+#protected line_queues: SerialQueues(64, 64) = #run serial_queues(no_items(), no_bytes());
+// Opening a line lends the port to the handler.
+#protected line_uart: Option(BoardUart) = .None;
+
+// The right to use the queues. Only line_open makes one.
+#opaque UartLine :: struct {}
+
+#interrupt(55) LP_FLEXCOMM4_IRQHandler :: () { line_service(); }
+
+// At most one byte in each direction. The hardware asks again for more.
+line_service :: () {
+    critical {
+        match (&mut line_uart) {
+            .Some(uart) => {
+                if (!serial_interrupt(&mut line_queues, &mut *uart)) { uart_send_interrupt(uart, false); }
+            },
+            .None => {},
+        }
+    }
+}
+
+// Nothing arrives until the program also enables interrupts in the core.
+line_open :: (uart: BoardUart) -> UartLine {
+    critical {
+        mut port := uart;
+        uart_receive_interrupt(&mut port, true);
+        line_uart = .Some(port);
+    }
+    #unsafe reg_store(IRQ_ENABLE1, FLEXCOMM4_IRQ);
+    return UartLine.{};
+}
+
+// Returns the port for polling. Bytes that wait in either direction are lost,
+// so first wait until line_unsent returns zero. `.None` cannot occur, as there
+// is only one line.
+line_close :: (line: UartLine) -> Option(BoardUart) {
+    #unsafe reg_store(IRQ_DISABLE1, FLEXCOMM4_IRQ);
+    critical {
+        match (&mut line_uart) {
+            .Some(uart) => {
+                uart_receive_interrupt(&mut *uart, false);
+                uart_send_interrupt(uart, false);
+            },
+            .None => {},
+        }
+        serial_queues_clear(&mut line_queues);
+        return #exchange(&mut line_uart, .None);
+    }
+}
+
+// Bytes that the transmitter has not taken. It may still send two more.
+line_unsent :: (_line: &UartLine) -> usize {
+    critical { return serial_queues_unsent(&line_queues); }
+}
+
+line_read :: (_line: &mut UartLine) -> u32 {
+    critical { return serial_queues_read(&mut line_queues); }
+}
+
+line_write :: (_line: &mut UartLine, byte: u8) -> u32 {
+    critical {
+        result := serial_queues_write(&mut line_queues, byte);
+        if (result == IO_DONE) {
+            match (&mut line_uart) { .Some(uart) => { uart_send_interrupt(uart, true); }, .None => {}, }
+        }
+        return result;
+    }
+}
+
+#impl ByteSource for UartLine { poll_read = line_read; }
+#impl ByteSink for UartLine { poll_write = line_write; }
+
+// Host tests. The registers are plain words without side effects, so the test
+// sets the status that the hardware would show.
+#register(ro, 0xE000E104) ENABLE_MODEL: u32;
+#register(ro, 0xE000E184) DISABLE_MODEL: u32;
+ENABLED: u32 : 0xC0000;
+RECEIVING: u32 : 0xF2C0000;
+SENDING: u32 : 0x800000;
+
+// The clock switch completes at once.
+test_uart :: () -> Result(BoardUart, BoardError) {
+    #unsafe reg_store(CSR_MODEL, 0x02000000);
+    clocks := clocks_open()?;
+    return uart_open(&clocks);
+}
+
+#test line_transfers :: () {
+    match (test_uart()) {
+        .Ok(uart) => {
+            mut line := line_open(uart);
+            #unsafe { #assert(reg_load(LPUART4_CTRL) == RECEIVING && reg_load(ENABLE_MODEL) == 0x80); }
+            #unsafe { reg_store(STAT_MODEL, 0x200000); reg_store(LPUART4_DATA, 0xA5); }
+            line_service();
+            #assert(line_read(&mut line) == 0xA5 && line_read(&mut line) == IO_WOULD_BLOCK);
+            // The byte that arrived with an overrun is part of the loss.
+            #unsafe reg_store(STAT_MODEL, 0x280000);
+            line_service();
+            #assert(line_read(&mut line) == IO_ERROR && line_read(&mut line) == IO_WOULD_BLOCK);
+            #unsafe reg_store(STAT_MODEL, 0);
+            #assert(line_write(&mut line, 65) == IO_DONE && line_write(&mut line, 66) == IO_DONE);
+            #assert(#unsafe reg_load(LPUART4_CTRL) == (RECEIVING | SENDING));
+            line_service();
+            #assert(line_unsent(&line) == 2);
+            #unsafe reg_store(STAT_MODEL, 0x800000);
+            line_service();
+            #unsafe { #assert(reg_load(LPUART4_DATA) == 65 && reg_load(LPUART4_CTRL) == (RECEIVING | SENDING)); }
+            line_service();
+            #unsafe { #assert(reg_load(LPUART4_DATA) == 66 && reg_load(LPUART4_CTRL) == RECEIVING); }
+            #assert(line_unsent(&line) == 0 && line_write(&mut line, 67) == IO_DONE);
+            match (line_close(line)) {
+                .Some(port) => {
+                    #unsafe { #assert(reg_load(LPUART4_CTRL) == ENABLED && reg_load(DISABLE_MODEL) == 0x80); }
+                    // A late interrupt finds no port.
+                    line_service();
+                    again := line_open(port);
+                    #assert(line_unsent(&again) == 0);
+                },
+                .None => { #assert(false); },
+            }
+        },
+        .Err(_) => { #assert(false); },
+    }
+}
+
+// The interrupt arrives at every possible moment of a write.
+#test write_is_not_torn :: () {
+    match (test_uart()) {
+        .Ok(uart) => {
+            mut line := line_open(uart);
+            #unsafe reg_store(STAT_MODEL, 0x800000);
+            mut delay: u32 = 0;
+            mut late := false;
+            while (!late) {
+                simulate_interrupt(LP_FLEXCOMM4_IRQHandler, delay);
+                #assert(line_write(&mut line, 7) == IO_DONE);
+                late = simulate_pending(LP_FLEXCOMM4_IRQHandler);
+                // Either the byte is gone, or the interrupt is on to send it.
+                waiting := line_unsent(&line) != 0;
+                #assert((#unsafe reg_load(LPUART4_CTRL) == (RECEIVING | SENDING)) == waiting);
+                line_service();
+                #assert(line_unsent(&line) == 0);
+                delay += 1;
+            }
+            #assert(delay > 4);
+        },
+        .Err(_) => { #assert(false); },
+    }
+}

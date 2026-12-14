@@ -1,0 +1,37 @@
+// The telemetry service of telemetry.alloy behind interrupt-driven queues. A
+// step may take as long as eight bytes on the line instead of one.
+#import "clock.alloy";
+#import "uart_irq.alloy";
+#import "../telemetry/service.alloy";
+
+#foreign "C" { enable_interrupts :: (); }
+
+run :: (status: &mut u32) -> Result(bool, BoardError) {
+    clocks := clocks_open()?;
+    mut led := led_open(&clocks)?;
+    mut line := line_open(uart_open(&clocks)?);
+    clock_start();
+    mut service := service_new();
+    mut now: u32 = 0;
+    #unsafe {
+        volatile_store(&mut *status, 0x10000);
+        enable_interrupts();
+    }
+    while (true) {
+        now = clock_update(now);
+        if (service_step(&mut service, &mut line, now)) {
+            led_toggle(&mut led);
+            #unsafe volatile_store(&mut *status, 0x10000 | (service.counters.answered & 0xFFFF));
+        }
+    }
+    return .Ok(true);
+}
+
+// The status has the same meaning as in telemetry.alloy. A reply counts once
+// its last byte is in the queue.
+firmware :: (status: &mut u32) {
+    match (run(&mut *status)) {
+        .Ok(_) => {},
+        .Err(_) => { #unsafe volatile_store(&mut *status, 0xBAD02); },
+    }
+}

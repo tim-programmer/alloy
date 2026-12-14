@@ -1,0 +1,31 @@
+// Counts milliseconds with SysTick and without an interrupt.
+
+// SysTick of the Cortex-M33. Reading CONTROL clears its COUNTFLAG.
+#register(rw, 0xE000E010) SYSTICK_CONTROL: u32;
+#register(wo, 0xE000E014) SYSTICK_RELOAD: u32;
+#register(wo, 0xE000E018) SYSTICK_VALUE: u32;
+SYSTICK_COUNTFLAG: u32 : 0x10000;
+
+// Counts 12,000 cycles of the core clock per millisecond, without interrupt.
+clock_start :: () {
+    #unsafe {
+        reg_store(SYSTICK_RELOAD, 11999);
+        reg_store(SYSTICK_VALUE, 0);
+        reg_store(SYSTICK_CONTROL, 5);
+    }
+}
+
+// The time, one later if a millisecond ended since the last call. It stands
+// still for a while if a step takes longer than that, which no limit relies on.
+clock_update :: (now: u32) -> u32 {
+    if ((#unsafe reg_load(SYSTICK_CONTROL) & SYSTICK_COUNTFLAG) == 0) { return now; }
+    if (now == 0xFFFFFFFF) { return 0; }
+    return now + 1;
+}
+
+#test clock_counts :: () {
+    clock_start();
+    #assert(clock_update(5) == 5);
+    #unsafe reg_store(SYSTICK_CONTROL, SYSTICK_COUNTFLAG);
+    #assert(clock_update(5) == 6 && clock_update(0xFFFFFFFF) == 0);
+}

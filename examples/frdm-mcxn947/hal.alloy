@@ -189,6 +189,28 @@ uart_take_fault :: (uart: &mut BoardUart) -> bool {
     }
 }
 
+// Interrupt requests of LPUART4, all on line 39. Both functions change the same
+// register, so a handler must not interrupt them. See uart_irq.alloy.
+
+// Arrived bytes and all four faults. An overrun blocks reception without
+// setting the receive flag, so it needs a request of its own.
+uart_receive_interrupt :: (uart: &mut BoardUart, on: bool) {
+    uart_control_bits(uart, LPUART4_CTRL_RIE_MASK | LPUART4_CTRL_ORIE_MASK | LPUART4_CTRL_NEIE_MASK
+        | LPUART4_CTRL_FEIE_MASK | LPUART4_CTRL_PEIE_MASK, on);
+}
+
+// Requests interrupts for as long as the transmitter can accept a byte.
+uart_send_interrupt :: (uart: &mut BoardUart, on: bool) {
+    uart_control_bits(uart, LPUART4_CTRL_TIE_MASK, on);
+}
+
+uart_control_bits :: (_uart: &mut BoardUart, bits: u32, on: bool) {
+    #unsafe {
+        control := reg_load(LPUART4_CTRL);
+        if (on) { reg_store(LPUART4_CTRL, control | bits); } else { reg_store(LPUART4_CTRL, control & ~bits); }
+    }
+}
+
 #impl SerialPort for BoardUart {
     try_send = uart_try_send;
     try_receive = uart_try_receive;

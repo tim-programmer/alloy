@@ -55,6 +55,53 @@ For a serial port use `serial_poll_read(BoardUart)` and
 bytes that follow it. A ring never fails. It would block when it is empty or
 full.
 
+### Use interrupts
+
+A polled UART holds one received byte, so the program has to come back within
+one byte time. [std/serial.alloy](../std/serial.alloy) puts a queue in each
+direction between the port and the program. An interrupt handler moves the bytes.
+
+```alloy
+#insert ring_new(SerialItem, 64) as no_items;
+#insert ring_new(u8, 64) as no_bytes;
+#protected queues: SerialQueues(64, 64) = #run serial_queues(no_items(), no_bytes());
+
+#interrupt(16) UART_IRQHandler :: () {
+    critical {
+        if (!serial_interrupt(&mut queues, &mut port)) { stop_send_interrupt(); }
+    }
+}
+line_write :: (_line: &mut Line, byte: u8) -> u32 {
+    critical {
+        result := serial_queues_write(&mut queues, byte);
+        if (result == IO_DONE) { start_send_interrupt(); }
+        return result;
+    }
+}
+```
+
+`serial_interrupt` works with any `SerialPort`. Each call takes at most one byte
+and gives at most one. `serial_queues_read` is the counterpart of
+`serial_queues_write`. Map both to a `ByteSource` and a `ByteSink`, as in
+[serial_queues.alloy](../examples/serial_queues.alloy), which runs on the host.
+
+| Situation | Result |
+|---|---|
+| Nothing received | Read would block |
+| Send queue full | Write would block, and the byte stays with the caller |
+| Byte received with a fault | Dropped, and the program reads `.Failed` in its place |
+| Receive queue full | New bytes and the newest one in the queue are dropped, and the program reads `.Failed` in their place |
+
+Several losses in a row give one `.Failed`. Bytes around it keep their order. A
+successful write means that the byte is in the queue, not that it was sent. Enable
+the interrupts for receive faults as well, because an overrun can block a UART
+without another received byte.
+
+A received item takes 3 bytes and a byte to send 2, plus 16 bytes for both
+queues. That is 336 bytes for two queues of 64.
+
+### Test devices
+
 [script.alloy](../examples/telemetry/script.alloy) is a device for host tests
 with scripted input, stalls and failures.
 
@@ -150,7 +197,9 @@ any device that is a `ByteSource` and a `ByteSink`.
 | [telemetry/service.alloy](../examples/telemetry/service.alloy) | Requests, replies and queues |
 | [telemetry/script.alloy](../examples/telemetry/script.alloy) | Host device with scripted stalls and errors |
 | [telemetry/model.alloy](../examples/telemetry/model.alloy) | Host tests of the service |
-| [frdm-mcxn947/telemetry.alloy](../examples/frdm-mcxn947/telemetry.alloy) | Board firmware |
+| [telemetry/interrupts.alloy](../examples/telemetry/interrupts.alloy) | Host tests with slow steps and a simulated interrupt |
+| [frdm-mcxn947/telemetry.alloy](../examples/frdm-mcxn947/telemetry.alloy) | Board firmware that polls the UART |
+| [frdm-mcxn947/telemetry_irq.alloy](../examples/frdm-mcxn947/telemetry_irq.alloy) | Board firmware with an [interrupt-driven UART](../examples/frdm-mcxn947/uart_irq.alloy) |
 
 The payload of a request is a kind and a sequence number, one byte each. The
 reply repeats the sequence number. Numbers of four bytes are sent most
@@ -190,33 +239,51 @@ own. The counters stop at their largest value.
 
 ```sh
 build/alloyc test examples/telemetry/model.alloy
-build/alloyc project --target=thumbv8m.main-none-eabi --max-flash=6144 --max-ram=6144 --max-stack=1024 telemetry.build.alloy
+build/alloyc project --target=thumbv8m.main-none-eabi --max-flash=7168 --max-ram=7168 --max-stack=1024 telemetry.build.alloy
 python3 tests/streams.py build/alloyc
 ```
 
 The second command is an opt-in build, as for the [HAL](hal.md). These are its
 results in bytes with LLVM 23. The stack bound includes one exception.
 
-| Level | RAM image, RAM | Flash image, flash | Flash image, RAM | Stack |
-|---|---|---|---|---|
-| `-O0` | 17556 | 18592 | 16 | 2972 |
-| `-O2` | 4448 | 5488 | 16 | 932 |
-| `-Os` | 3196 | 4232 | 16 | 940 |
-| `-Oz` | 3008 | 4044 | 16 | 804 |
+| Image | Level | In RAM, RAM | In flash, flash | In flash, RAM | Stack |
+|---|---|---|---|---|---|
+| Polled | `-O0` | 17568 | 18604 | 16 | 2972 |
+| | `-O2` | 4448 | 5488 | 16 | 932 |
+| | `-Os` | 3192 | 4228 | 16 | 940 |
+| | `-Oz` | 3008 | 4044 | 16 | 796 |
+| Interrupts | `-O0` | 20772 | 20772 | 356 | 3260 |
+| | `-O2` | 6276 | 6288 | 356 | 1000 |
+| | `-Os` | 5156 | 5156 | 356 | 1048 |
+| | `-Oz` | 4884 | 4896 | 356 | 908 |
 
-Queues, decoder and encoder live on the stack of `run`, so they count there and
-not as RAM. The `-O2` image includes the checksum table of 1024 bytes. No image
-has undefined symbols or uses a heap, a C library or a trait object.
+The queues, decoder and encoder of the service live on the stack of `run`, so
+they count there and not as RAM. The interrupt images add the 336 bytes of the
+driver's queues and a table of 172 vectors, which the polled image for RAM does
+not need. The `-O2` images include the checksum table of 1024 bytes. No image has
+undefined symbols or uses a heap, a C library or a trait object.
 
-With the Python package `unicorn` installed, the last command also runs both
-linked images in an emulator with a simplified UART. They answer requests that
-follow each other without a pause at 115200 baud. A byte takes 1040 cycles there,
-and the longest step 687 instructions at `-O2` and 848 at `-Oz`. The emulator
-does not know how many cycles an instruction takes. At an assumed two cycles
-each, `-O2` still lost nothing, while `-Os` and `-Oz` lost single bytes. At `-O0` a
-step can take more than 5000 instructions, so such a build loses bytes.
+With the Python package `unicorn` installed, the last command also runs the
+linked images in an emulator with a simplified UART and interrupt controller. A
+byte takes 1040 cycles there. The emulator does not know how many cycles an
+instruction takes, so this table assumes a number. It shows the receive errors in
+four runs of 30 requests without a pause.
+
+| Cycles per instruction | Polled `-O2` | `-Os` | `-Oz` | Interrupts `-O2` | `-Os` | `-Oz` |
+|---|---|---|---|---|---|---|
+| 1 | 0 | 0 | 0 | 0 | 0 | 0 |
+| 2 | 1 to 3 | 0 | 0 to 3 | 0 | 0 | 0 |
+| 3 | 3 to 5 | 13 to 18 | 42 to 59 | 0 | 5 to 7 | 3 to 6 |
+| 4 | 7 to 9 | 101 to 128 | 76 or more | 0 | 6 to 7 | 7 to 8 |
+
+With interrupts a step may take as long as eight bytes on the line, because it
+takes eight from the queue. The remaining errors are overflows of the queue,
+where the service is too slow for the line. The UART itself lost nothing. The
+handler took at most 280 cycles at two per instruction. At `-O0` neither image
+keeps up with requests that follow each other without a pause.
 
 The emulator does not model the clocks, the pins, the baud rate or the noise on
-the line. The RAM images were also
+the line. The polled RAM images were also
 [tested on the board](../examples/frdm-mcxn947/README.md#framed-telemetry), where
-`-O2` and `-Oz` both received 4000 requests without a pause and lost no bytes.
+`-O2` and `-Oz` both received 4000 requests without a pause and lost no bytes. The interrupt
+images have not run on hardware.

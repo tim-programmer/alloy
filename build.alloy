@@ -1,7 +1,7 @@
 // Run with alloyc project, optionally passing an embedded target.
 #run {
     if (target() == "host") {
-        for example in split("type_info,standard,results,traits,drop,patterns,associated,dispatch,metaprogramming/device,critical,async,loops,sample_queue,shared_queue,streams", ",") {
+        for example in split("type_info,standard,results,traits,drop,patterns,associated,dispatch,metaprogramming/device,critical,async,loops,sample_queue,shared_queue,serial_queues,streams", ",") {
             build_test("examples/" + example + ".alloy");
         }
         build_exe("examples/interop/main.alloy", "sensor", "examples/interop/sensor.c");

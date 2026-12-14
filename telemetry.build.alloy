@@ -4,11 +4,17 @@
 #run {
     board := "examples/frdm-mcxn947/";
     build_test("examples/telemetry/model.alloy");
-    build_test(board + "telemetry.alloy");
+    build_test("examples/telemetry/interrupts.alloy");
+    build_test(board + "clock.alloy");
+    build_test(board + "uart_irq.alloy");
     if (target() == "thumbv8m.main-none-eabi") {
         // For the debugger, entirely in RAM.
         build_firmware(board + "telemetry.alloy", "telemetry", board + "startup.S", board + "ram.ld");
         // For internal flash. Not a build_flash, so no option programs it.
         build_firmware(board + "telemetry.alloy", "telemetry-flash", board + "flash_start.S", board + "flash.ld");
+        // The same service with an interrupt-driven port.
+        build_firmware(board + "telemetry_irq.alloy", "telemetry-irq", board + "blink_start.S", board + "blink.ld");
+        build_firmware(board + "telemetry_irq.alloy", "telemetry-irq-flash", board + "flash_start.S",
+            board + "flash.ld");
     }
 }
