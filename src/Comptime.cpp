@@ -1,18 +1,17 @@
 #include "Frontend.h"
+#include <algorithm>
 #include <llvm/ADT/APFloat.h>
 #include <llvm/ADT/APInt.h>
 #include <llvm/Support/SaveAndRestore.h>
 #include <optional>
 #include <set>
 #include <utility>
-#include <variant>
 
 namespace alloy {
 namespace {
 using Float = llvm::APFloat;
 using Int = llvm::APInt;
-using Array = std::vector<Int>;
-using Value = std::variant<Int, Array>;
+using Value = Folded;
 using Frame = std::map<Id, Value>;
 struct Failed {};
 class Evaluator {
@@ -43,7 +42,9 @@ class Evaluator {
       return a.pointerBits();
     if (t == "i64" || t == "u64" || t == "f64")
       return 64;
-    fail(id, "#run supports numeric and boolean values only");
+    fail(id,
+         "#run supports numbers, booleans and enums, and structs, unions and "
+         "arrays of them");
   }
   bool floating(Id id) const {
     return a.types[id] == "f32" || a.types[id] == "f64";
@@ -136,15 +137,20 @@ class Evaluator {
       fail(id, "compile-time integer overflow");
     return x;
   }
-  void remember(Id id, const Value &value) {
-    if (auto number = std::get_if<Int>(&value))
-      a.computed[id] = number->getZExtValue();
-    else {
+  static Value scalar(Int number) { return {Value::Scalar, std::move(number)}; }
+  void remember(Id id, Value value) {
+    if (value.form == Value::Scalar)
+      a.computed[id] = value.number.getZExtValue();
+    else if (value.form == Value::Aggregate && a.types[id] == "[]<fixed>" &&
+             std::ranges::all_of(value.items, [](auto &item) {
+               return item.form == Value::Scalar;
+             })) {
       auto &bits = a.tables[id];
       bits.clear();
-      for (auto &element : std::get<Array>(value))
-        bits.push_back(element.getZExtValue());
-    }
+      for (auto &element : value.items)
+        bits.push_back(element.number.getZExtValue());
+    } else
+      a.statics[id] = std::move(value);
   }
   Value compute(Id id) {
     if (!active.insert(id).second)
@@ -157,9 +163,9 @@ class Evaluator {
   }
   Int expr(Frame &frame, Id id) {
     auto value = eval(frame, id);
-    if (!std::holds_alternative<Int>(value))
+    if (value.form != Value::Scalar)
       fail(id, "expected scalar compile-time expression");
-    return std::get<Int>(std::move(value));
+    return std::move(value.number);
   }
   size_t index(Frame &frame, Id id, size_t count) {
     auto offset = expr(frame, id).getZExtValue();
@@ -172,6 +178,52 @@ class Evaluator {
       fail(id, "#run evaluation limit exceeded");
     steps += count;
   }
+  static size_t parts(const Value &value) {
+    size_t total = 1;
+    for (auto &item : value.items)
+      total += item.form == Value::Scalar ? 1 : parts(item);
+    return total;
+  }
+  Value copy(Id id, const Value &value) {
+    if (value.form != Value::Scalar)
+      chargeArray(id, parts(value) - 1);
+    return value;
+  }
+  size_t field(Id id) {
+    auto &n = nodes[id];
+    auto record = a.records.find(a.types[n.children[0]]);
+    if (record == a.records.end())
+      fail(id, "expected compile-time struct");
+    auto &fields = nodes[record->second].children;
+    size_t i = 0;
+    while (nodes[fields.at(i)].value != n.value)
+      ++i;
+    return i;
+  }
+  // Finds stored values without copying them. Null if there is none.
+  Value *stored(Frame &frame, Id id) {
+    auto &n = nodes[id];
+    if (n.kind == "name") {
+      Id decl = a.declarations[id];
+      if (auto local = frame.find(decl); local != frame.end())
+        return &local->second;
+      if (nodes[decl].kind != "constant")
+        return nullptr;
+      auto value = a.statics.find(nodes[decl].children.back());
+      return value == a.statics.end() ? nullptr : &value->second;
+    }
+    bool indexed = n.kind == "index";
+    if ((!indexed && n.kind != "member") || a.computed.contains(id) ||
+        a.cases.contains(id) ||
+        (indexed && a.types[n.children[0]] != "[]<fixed>"))
+      return nullptr;
+    auto base = stored(frame, n.children[0]);
+    if (!base || (!indexed && a.types[n.children[0]] == "[]<fixed>"))
+      return nullptr;
+    return &base->items[indexed
+                            ? index(frame, n.children[1], base->items.size())
+                            : field(id)];
+  }
   void charge(Id id) {
     if (++steps > 100000 || depth >= 256)
       fail(id, "#run evaluation limit exceeded");
@@ -182,75 +234,79 @@ class Evaluator {
     auto &n = nodes[id];
     auto &c = n.children;
     auto op = n.value;
-    bool array = a.types[id] == "[]<fixed>";
-    auto bits = array
-                    ? width(id, a.shapes[a.shapes[a.typeIds[id]].element].name)
-                    : width(id, a.types[id]);
     if (a.computed.contains(id))
-      return Int(bits, a.computed.at(id));
-    if (a.tables.contains(id)) {
-      chargeArray(id, a.tables.at(id).size());
-      Array values;
-      for (auto item : a.tables.at(id))
-        values.emplace_back(bits, item);
+      return scalar(Int(width(id, a.types[id]), a.computed.at(id)));
+    if (auto table = a.tables.find(id); table != a.tables.end()) {
+      chargeArray(id, table->second.size());
+      Value values{Value::Aggregate, Int()};
+      auto bits = width(id, a.shapes[a.shapes[a.typeIds[id]].element].name);
+      for (auto item : table->second)
+        values.items.push_back(scalar(Int(bits, item)));
       return values;
     }
-    if (n.kind == "widen")
-      return expr(frame, c[1]).zextOrTrunc(bits);
+    if (auto value = a.statics.find(id); value != a.statics.end())
+      return copy(id, value->second);
+    if (auto variant = a.cases.find(id); variant != a.cases.end()) {
+      Value value{Value::Variant, Int(8, variant->second.tag)};
+      if (variant->second.payload)
+        value.items.push_back(eval(frame, c.back()));
+      return value;
+    }
     if (n.kind == "repeat") {
       auto count = a.shapes[a.typeIds[id]].length;
       chargeArray(id, count);
-      return Array(count, expr(frame, c[0]));
+      return {Value::Aggregate, Int(), std::vector(count, eval(frame, c[0]))};
     }
-    if (n.kind == "elements") {
-      Array values;
+    if (n.kind == "elements" || n.kind == "construct") {
+      // Its destructor could never run, or would run once for each copy.
+      if (a.destructors.contains(a.types[id]))
+        fail(id, "a value with a destructor cannot be created at compile time");
+      Value values{Value::Aggregate, Int()};
       for (auto child : c)
-        values.push_back(expr(frame, child));
+        values.items.push_back(eval(frame, child));
       return values;
     }
-    if (n.kind == "index" || (n.kind == "member" && op == "len")) {
-      if (a.types[c[0]] != "[]<fixed>")
+    if (n.kind == "member" && op == "len" && a.types[c[0]] == "[]<fixed>")
+      return scalar(
+          Int(width(id, a.types[id]), a.shapes[a.typeIds[c[0]]].length));
+    if (n.kind == "index" || n.kind == "member") {
+      if (n.kind == "index" && a.types[c[0]] != "[]<fixed>")
         fail(id, "expected fixed compile-time array");
-      auto get = [&](const Value &base) {
-        auto &items = std::get<Array>(base);
-        if (n.kind == "member")
-          return Int(bits, items.size());
-        return items[index(frame, c[1], items.size())];
-      };
-      if (nodes[c[0]].kind == "name" && frame.contains(a.declarations[c[0]]))
-        return get(frame.at(a.declarations[c[0]]));
+      if (auto value = stored(frame, id))
+        return copy(id, *value);
       Id init = c[0];
       if (nodes[init].kind == "name" &&
           nodes[a.declarations[init]].kind == "constant")
         init = nodes[a.declarations[init]].children.back();
-      if (auto table = a.tables.find(init); table != a.tables.end()) {
-        const auto &items = table->second;
-        if (n.kind == "member")
-          return Int(bits, items.size());
-        return Int(bits, items[index(frame, c[1], items.size())]);
-      }
-      return get(eval(frame, c[0]));
+      if (auto table = a.tables.find(init); table != a.tables.end())
+        return scalar(
+            Int(width(id, a.types[id]),
+                table->second[index(frame, c[1], table->second.size())]));
+      auto base = eval(frame, c[0]);
+      return std::move(
+          base.items[n.kind == "index" ? index(frame, c[1], base.items.size())
+                                       : field(id)]);
     }
+    if (n.kind == "widen")
+      return scalar(expr(frame, c[1]).zextOrTrunc(width(id, a.types[id])));
     if (n.kind == "literal") {
+      auto bits = width(id, a.types[id]);
       if (floating(id)) {
         if (op.ends_with('f'))
           op.remove_suffix(1);
-        return Float(format(id), llvm::StringRef(op)).bitcastToAPInt();
+        return scalar(Float(format(id), llvm::StringRef(op)).bitcastToAPInt());
       }
       if (bits == 1)
-        return Int(1, op == "true");
+        return scalar(Int(1, op == "true"));
       bool hex = op.starts_with("0x");
       if (hex)
         op.remove_prefix(2);
-      return Int(bits, llvm::StringRef(op), hex ? 16 : 10);
+      return scalar(Int(bits, llvm::StringRef(op), hex ? 16 : 10));
     }
     if (n.kind == "name") {
       Id decl = a.declarations[id];
-      if (frame.contains(decl)) {
-        if (auto items = std::get_if<Array>(&frame.at(decl)))
-          chargeArray(id, items->size());
-        return frame.at(decl);
-      }
+      if (frame.contains(decl))
+        return copy(id, frame.at(decl));
       if (nodes[decl].kind == "constant")
         return eval(frame, nodes[decl].children.back());
       fail(id, "#run cannot capture runtime values");
@@ -275,23 +331,23 @@ class Evaluator {
     if (n.kind == "binary") {
       auto x = expr(frame, c[0]);
       if ((op == "&&" && x.isZero()) || (op == "||" && !x.isZero()))
-        return x;
-      return binary(id, op, x, expr(frame, c[1]));
+        return scalar(x);
+      return scalar(binary(id, op, x, expr(frame, c[1])));
     }
     if (n.kind == "unary") {
       if (op == "#run")
         return compute(id);
       if (op == "!" || op == "~")
-        return ~expr(frame, c[0]);
+        return scalar(~expr(frame, c[0]));
       if (op == "-") {
         auto x = expr(frame, c[0]);
         if (floating(id)) {
-          x.flipBit(bits - 1);
-          return x;
+          x.flipBit(x.getBitWidth() - 1);
+          return scalar(x);
         }
         if (nodes[c[0]].kind != "literal" && x.isMinSignedValue())
           fail(id, "compile-time integer overflow");
-        return -x;
+        return scalar(-x);
       }
     }
     fail(id, "unsupported or unsafe #run expression");
@@ -312,30 +368,19 @@ class Evaluator {
       if (n.kind == "binding" || n.kind == "mut" || n.kind == "constant")
         frame.insert_or_assign(child, eval(frame, c.back()));
       else if (n.kind == "assign") {
-        auto &lhs = nodes[c[0]];
-        bool indexed = lhs.kind == "index";
-        Id base = indexed ? lhs.children[0] : c[0];
-        auto dest = a.declarations[base];
-        if (nodes[base].kind != "name" || !frame.contains(dest))
+        Id root = c[0];
+        while (nodes[root].kind == "index" || nodes[root].kind == "member")
+          root = nodes[root].children[0];
+        if (nodes[root].kind != "name" || !frame.contains(a.declarations[root]))
           fail(child, "#run assignment requires a local");
-        auto &storage = frame.at(dest);
-        if (!indexed && n.value == "=") {
-          storage = eval(frame, c[1]);
-          continue;
-        }
-        Int *slot;
-        if (indexed) {
-          if (!std::holds_alternative<Array>(storage))
-            fail(child, "expected fixed compile-time array");
-          auto &items = std::get<Array>(storage);
-          slot = &items[index(frame, lhs.children[1], items.size())];
-        } else
-          slot = &std::get<Int>(storage);
-        auto rhs = expr(frame, c[1]);
-        *slot = n.value == "="
-                    ? rhs
-                    : binary(child, n.value.substr(0, n.value.size() - 1),
-                             *slot, rhs);
+        auto slot = stored(frame, c[0]);
+        if (!slot)
+          fail(child, "expected fixed compile-time array");
+        auto rhs = eval(frame, c[1]);
+        if (n.value != "=")
+          rhs = scalar(binary(child, n.value.substr(0, n.value.size() - 1),
+                              slot->number, rhs.number));
+        *slot = std::move(rhs);
       } else if (n.kind == "scope") {
         if (auto result = block(frame, c.front()))
           return result;
@@ -359,7 +404,7 @@ class Evaluator {
         std::optional<Value> result;
         for (; sign ? i.slt(end) : i.ult(end); ++i) {
           charge(child);
-          frame.insert_or_assign(c[0], i);
+          frame.insert_or_assign(c[0], scalar(i));
           if (!repeat(frame, c[2], result))
             break;
         }
@@ -373,6 +418,28 @@ class Evaluator {
         fail(child, "unsupported or unsafe #run statement");
     }
     return {};
+  }
+  bool known(Id id) const {
+    return a.computed.contains(id) || a.tables.contains(id) ||
+           a.statics.contains(id);
+  }
+  // Keeps calls in module storage marked as compile-time execution.
+  void requireStatic(Id id) {
+    auto &n = nodes[id];
+    auto &c = n.children;
+    if (n.kind == "literal" || known(id) ||
+        (n.kind == "name" && nodes[a.declarations[id]].kind == "constant") ||
+        (n.kind == "unary" && n.value == "-" && nodes[c[0]].kind == "literal"))
+      return;
+    if (auto variant = a.cases.find(id); variant != a.cases.end()) {
+      if (variant->second.payload)
+        requireStatic(c.back());
+    } else if (n.kind == "elements" || n.kind == "construct")
+      std::ranges::for_each(c, [&](Id child) { requireStatic(child); });
+    else if (n.kind == "repeat")
+      requireStatic(c[0]);
+    else
+      fail(id, "module storage requires literal or #run initializers");
   }
 
 public:
@@ -394,7 +461,15 @@ public:
         Frame frame;
         steps = 0;
         Id init = nodes[id].children.back();
-        if (!a.tables.contains(init) && !a.computed.contains(init))
+        if (!known(init))
+          remember(init, eval(frame, init));
+      }
+      if (nodes[id].kind == "protected") {
+        Frame frame;
+        steps = 0;
+        Id init = nodes[id].children.back();
+        requireStatic(init);
+        if (!known(init))
           remember(init, eval(frame, init));
       }
       if (nodes[id].kind == "repeat" && a.types[id] == "[]<fixed>" &&
@@ -404,7 +479,7 @@ public:
         remember(id, eval(frame, id));
       }
       if (nodes[id].kind == "unary" && nodes[id].value == "#run" &&
-          !a.computed.contains(id) && !a.tables.contains(id)) {
+          !known(id)) {
         steps = 0;
         (void)compute(id);
       }

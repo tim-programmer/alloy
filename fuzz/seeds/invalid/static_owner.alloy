@@ -1,0 +1,5 @@
+// error: a value with a destructor cannot be created at compile time
+O :: struct { n: u32; }
+gone :: (o: &mut O) {}
+#impl Drop for O { drop = gone; }
+#protected kept: Option(O) = .Some(O.{1});

@@ -29,8 +29,8 @@ the [atomic operations](language.md#cortex-m-interrupts-and-shared-words) on
 ## Protected state
 
 `#protected name: type = value;` declares a module variable. The value must be
-a literal, constant, enum member, `#run` result, or a struct or array of these.
-The type cannot contain references or slices, or values that need `Drop`.
+a literal, constant, enum member, `#run` result, or a struct, union variant or
+array of these. The type cannot contain references or slices.
 
 Inside a section, the name works like a local `mut` variable. Functions can
 take `&mut Stats` as usual. The compiler rejects the following.
@@ -50,6 +50,30 @@ critical {
     entry.samples += 1;
 }
 ```
+
+### Share a queue
+
+[Collections](collections.md) work as protected state. `#run` builds the empty
+one while compiling.
+
+```alloy
+#insert ring_new(u8, 64) as empty_line;
+#protected line: Ring(u8, 64) = #run empty_line();
+
+#interrupt(16) UART_IRQHandler :: () {
+    byte := read_uart();
+    critical { ring_enqueue(&mut line, byte); }
+}
+next_byte :: () -> Option(u8) {
+    critical { return ring_dequeue(&mut line); }
+}
+```
+
+The elements may need `Drop`, if there are none at the start. Take an element out
+in a short section and work with it afterwards. `ring_clear` and assignments run
+the destructors inside the section. State that still exists when the program
+stops is never destroyed. See
+[shared_queue.alloy](../examples/shared_queue.alloy).
 
 There is no guard object, so a section cannot be left open, ended early or
 passed around.

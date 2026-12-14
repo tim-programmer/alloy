@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <llvm/ADT/APInt.h>
 #include <llvm/ADT/STLFunctionalExtras.h>
 #include <llvm/Support/SourceMgr.h>
 #include <llvm/Support/raw_ostream.h>
@@ -129,6 +130,13 @@ struct TypeLayout {
   std::string name;
   uint64_t size = 0, alignment = 0;
 };
+// A value computed by #run. Aggregates hold their elements or fields in order,
+// also for #soa arrays. A variant holds its tag and at most one payload.
+struct Folded {
+  enum Form { Scalar, Aggregate, Variant } form = Scalar;
+  llvm::APInt number;
+  std::vector<Folded> items = {};
+};
 struct CompileCache;
 struct Analysis {
   CompileCache *cache = nullptr;
@@ -184,6 +192,8 @@ struct Analysis {
   std::vector<std::string> linkInputs;
   std::map<Id, uint64_t> computed;
   std::map<Id, std::vector<uint64_t>> tables;
+  // Results other than scalars and flat arrays of them.
+  std::map<Id, Folded> statics;
 };
 void checkBorrows(const Tree &tree, const Analysis &analysis,
                   Diagnostics &diag);

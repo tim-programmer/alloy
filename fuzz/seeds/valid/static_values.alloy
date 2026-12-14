@@ -1,0 +1,26 @@
+#shared log: u32 = 0;
+Owner :: struct { id: u32; }
+owner_drop :: (o: &mut Owner) { atomic_add(log, o.id); }
+#impl Drop for Owner { drop = owner_drop; }
+#generic(T: type, N: usize)
+Slots :: struct { items: [N]Option(T); used: usize; }
+#generic(T: type, N: usize)
+slots_new :: () -> Slots(T, N) { return Slots(T, N).{[.None; N], 0}; }
+#insert slots_new(Owner, 3) as owners;
+#protected held: Slots(Owner, 3) = #run owners();
+Shape :: union { Point, Circle(f32), Path([2]Pair) }
+Pair :: struct { x: i16; y: Option(u64); }
+shapes :: (n: i16) -> [3]Shape {
+    mut pairs: [2]Pair = [Pair.{n, .None}, Pair.{-1, .Some(9)}];
+    pairs[0].x += 4;
+    return [.Path([Pair.{pairs[0].x, .Some(1)}, Pair.{2, .None}]), .Circle(0.5f), .Point];
+}
+SHAPES :: #run shapes(3);
+#test statics :: () {
+    critical {
+        held.items[1] = .Some(Owner.{5});
+        held.items[1] = .None;
+    }
+    #assert(atomic_load(log) == 5);
+    match (&SHAPES[0]) { .Path(p) => { #assert(p[0].x == 7 && p[1].x == 2); }, _ => { #assert(false); }, }
+}

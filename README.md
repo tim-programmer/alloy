@@ -115,6 +115,9 @@ queue](examples/sample_queue.alloy) batches samples that each own a buffer.
 build/alloyc test examples/sample_queue.alloy
 ```
 
+[Another example](examples/shared_queue.alloy) shares a queue between an interrupt
+handler and the main program.
+
 ## Read and write byte streams
 
 [Nonblocking streams](docs/streams.md) tell a transferred byte, a device that is

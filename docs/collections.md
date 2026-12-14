@@ -93,6 +93,19 @@ adds one `usize` and the ring two. `size_of(Vector(u32, 8))` gives the total.
 A capacity of zero is valid. Such a collection is always both empty and full,
 so it hands every value back.
 
+### Static storage
+
+Use `#run` to keep a collection in [protected state](critical.md#share-a-queue),
+for example to share a queue with an interrupt handler.
+
+```alloy
+#insert ring_new(u8, 64) as empty_line;
+#protected line: Ring(u8, 64) = #run empty_line();
+```
+
+An empty collection consists of zeros. It takes no flash and no code to set up,
+only its size in RAM, which is 136 bytes here.
+
 ## Limitations
 
 - The capacity is at most 65,536 and is part of the type.
@@ -101,8 +114,7 @@ so it hands every value back.
 - `for (x in &v)` does not work on a collection, as its slots are not plain
   elements.
 - Elements cannot be references, slices or structs that contain them.
-- The fields are private to the module, and module-level storage needs literal
-  initializers, so a collection cannot be a global or `#protected` state.
 - Small collections are returned by value. Constructors and moves copy the whole
   storage unless the optimizer builds it in place.
-- The operations need a running program and are not available in `#run`.
+- `#run` can only create empty collections. The other operations need a running
+  program.

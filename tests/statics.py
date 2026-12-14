@@ -1,0 +1,125 @@
+"""Structs, unions and collections computed by #run and stored statically."""
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+
+compiler = Path(sys.argv.pop(1)).resolve()
+repo = Path(__file__).resolve().parents[1]
+targets = ("thumbv8m.main-none-eabi", "thumbv7em-none-eabi")
+RING = f'#import "{repo}/std/ring.alloy";\n'
+OWNER = "O :: struct { n: u32; } gone :: (_o: &mut O) {} #impl Drop for O { drop = gone; }\n"
+no_owner = "a value with a destructor cannot be created at compile time"
+rejected = {
+    "call without #run": (RING + "#insert ring_new(u8, 4) as q; #protected r: Ring(u8, 4) = q();",
+                          "module storage requires literal or #run initializers"),
+    "call inside a struct": ("S :: struct { a: u32; } f :: () -> u32 { return 1; } #protected s: S = S.{f()};",
+                             "module storage requires literal or #run initializers"),
+    "operator": ("#protected n: u32 = 1 + 2;", "module storage requires literal or #run initializers"),
+    "owner in a variant": (OWNER + "#protected o: Option(O) = .Some(O.{1});", no_owner),
+    "owner in an array": (OWNER + "#protected o: [1]O = [O.{1}];", no_owner),
+    "owner from #run": (OWNER + "f :: () -> Option(O) { return .Some(O.{1}); } #protected o: Option(O) = #run f();",
+                        no_owner),
+    "owner for a moment": (OWNER + "f :: () -> u32 { _ := O.{1}; return 1; } X :: #run f();", no_owner),
+    "owning constant": (OWNER + "f :: () -> Option(O) { return .None; } X :: #run f();",
+                        "module storage cannot own values requiring Drop"),
+    "owning global": (OWNER + "mut x: Option(O) = .None;", "module storage cannot own values requiring Drop"),
+    "moved out": (RING + "#insert ring_new(u8, 4) as q; #protected r: Ring(u8, 4) = #run q();\n"
+                  "f :: () { critical { x := r; } }", "cannot move out of protected state"),
+    "opaque": (RING + "#protected r: Ring(u8, 1) = #run Ring(u8, 1).{[.None; 1], 0, 0};", "opaque outside its module"),
+    "reference in a struct": ('S :: struct { t: []u8; } f :: () -> u32 { _ := S.{"x"}; return 1; } X :: #run f();',
+                              "#run supports numbers, booleans and enums"),
+    "nested bounds": ("S :: struct { a: [2]u8; } f :: (i: u32) -> u8 { s := [S.{[1, 2]}]; return s[0].a[i]; } X :: #run f(2);",
+                      "compile-time array index out of bounds"),
+    "nested bounds in a write": ("S :: struct { a: [2]u8; } f :: (i: u32) -> S { mut s := S.{[1, 2]}; s.a[i] = 1; return s; } X :: #run f(2);",
+                                 "compile-time array index out of bounds"),
+    "overflow in a field": ("S :: struct { a: u8; } f :: () -> S { mut s := S.{255}; s.a += 1; return s; } X :: #run f();",
+                            "compile-time integer overflow"),
+    "evaluation limit": ("S :: struct { a: [50000]u8; } f :: () -> S { a := S.{[0; 50000]}; b := S.{[0; 50000]}; return a; } X :: #run f();",
+                         "#run evaluation limit exceeded"),
+    "copies count": ("S :: struct { a: [9000]u8; } f :: () -> u32 { s := S.{[0; 9000]}; for (_ in 0..20) { t := g(); } return 1; }\n"
+                     "g :: () -> S { return S.{[0; 9000]}; } X :: #run f();", "#run evaluation limit exceeded"),
+}
+
+
+class Statics(unittest.TestCase):
+    def run_tool(self, *args, text=None, code=0):
+        result = subprocess.run([compiler, *args], input=text, text=True, capture_output=True, timeout=60)
+        self.assertEqual(result.returncode, code, (text, result))
+        return result.stdout if code == 0 else result.stderr
+
+    def test_values(self):
+        for path in (repo / "tests/statics.alloy", repo / "examples/shared_queue.alloy"):
+            self.assertIn("2 passed, 0 failed", self.run_tool("test", path))
+
+    def test_rejected(self):
+        for name, (source, error) in rejected.items():
+            with self.subTest(name):
+                errors = self.run_tool("check", "-", text=source, code=1)
+                self.assertIn(error, errors)
+                self.assertEqual(errors.count("error: "), 1, errors)
+
+    def test_layout(self):
+        """Constants have the bytes that running the same code produces."""
+        types = ["u8", "bool", "i16", "u32", "f32", "u64", "f64"]
+        values = ["200", "true", "-2", "0x12345678", "-1.5f", "0x1122334455667788", "0.1"]
+        for target in ((), ("--target=" + targets[0],)):
+            fields = " ".join(f"f{i}: {t};" for i, t in enumerate(types))
+            source = f"""
+Inner :: struct {{ {fields} }}
+Sum :: union {{ Empty, One(Inner), Two([3]Inner), Byte(u8), Deep(Option(Inner)) }}
+make :: () -> Inner {{ return Inner.{{{", ".join(values)}}}; }}
+ALL :: #run all();
+all :: () -> [5]Sum {{ return [.Empty, .One(make()), .Two([make(), make(), make()]), .Byte(7), .Deep(.Some(make()))]; }}
+good :: (i: &Inner) -> bool {{ return {" && ".join(f"i.f{n} == {v}" for n, v in enumerate(values))}; }}
+score :: (s: &Sum) -> u32 {{
+    match (s) {{
+        .Empty => {{ return 1; }},
+        .One(i) => {{ if (good(i)) {{ return 2; }} }},
+        .Two(a) => {{ if (good(&a[0]) && good(&a[2])) {{ return 4; }} }},
+        .Byte(b) => {{ if (*b == 7) {{ return 8; }} }},
+        .Deep(o) => {{ match (o) {{ .Some(i) => {{ if (good(i)) {{ return 16; }} }}, .None => {{}}, }} }},
+    }}
+    return 0;
+}}
+#test same :: () {{
+    mut total: u32 = 0;
+    for (s in &ALL) {{ total += score(s); }}
+    #assert(total == 31);
+}}
+"""
+            if not target:
+                self.assertIn("1 passed, 0 failed", self.run_tool("test", "-", text=source))
+            else:
+                self.run_tool("ir", *target, "-", text=source)
+
+    def test_sections(self):
+        """An empty queue is zeroed memory and needs no code to set up."""
+        source = RING + """
+#insert ring_new(u8, 200) as bytes;
+#protected queue: Ring(u8, 200) = #run bytes();
+#protected preset: [2]Option(u32) = [.None, .Some(9)];
+put :: (byte: u8) { critical { ring_enqueue(&mut queue, byte); } }
+peek :: () -> u32 { critical { match (&preset[1]) { .Some(n) => { return *n; }, .None => { return 0; }, } } }
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            obj = Path(tmp) / "a.o"
+            for target in targets:
+                for level in ("-O0", "-O2", "-Oz"):
+                    self.run_tool("object", level, "--target=" + target, "-", obj, text=source)
+                    symbols = subprocess.check_output(["llvm-nm", "-S", obj], text=True)
+                    self.assertRegex(symbols, r"00000198 b alloy\.protected\.queue")
+                    self.assertNotIn(" U ", symbols)
+                    if level == "-O0":
+                        self.assertRegex(symbols, r"00000010 d alloy\.protected\.preset")
+
+    def test_docs(self):
+        """The claims about size in docs/collections.md."""
+        self.run_tool("check", "--target=" + targets[0], "-",
+                      text=RING + "#assert(size_of(Ring(u8, 64)) == 136);")
+
+
+if __name__ == "__main__":
+    unittest.main()

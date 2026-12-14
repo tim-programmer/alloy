@@ -1,0 +1,62 @@
+// Values computed by #run in constants, locals and module storage.
+#import "../std/ring.alloy";
+#import "../std/vector.alloy";
+
+#shared drops: u32 = 0;
+Owner :: struct { id: u32; }
+gone :: (o: &mut Owner) { atomic_store(drops, atomic_load(drops) * 10 + o.id); }
+#impl Drop for Owner { drop = gone; }
+#insert ring_new(u8, 64) as bytes;
+#insert ring_new(Owner, 3) as owners;
+#insert vector_new(u32, 4) as words;
+#protected rx: Ring(u8, 64) = #run bytes();
+#protected held: Ring(Owner, 3) = #run owners();
+#protected last: Option(u32) = .Some(7);
+#protected none: Option(u32) = .None;
+P :: struct { a: u8; b: [2]u16; c: Option(Q); f: f32; ok: bool; }
+Q :: struct { x: u64; y: [3]u8; z: Option(u16); }
+make :: (n: u32) -> [3]P {
+    mut all: [3]P = [P.{1, [2, 3], .None, 0.5f, true}, P.{4, [5, 6], .Some(Q.{0x1122334455667788, [1, 2, 3], .Some(0x99AA)}), -1.5f, false}, P.{0, [0, 0], .None, 0.0f, false}];
+    all[2].b[1] = 9;
+    all[0].a += 1;
+    mut i := 0;
+    while (i < 2) { all[2].b[0] += 4; i += 1; }
+    all[2].a = all[0].a;
+    return all;
+}
+TABLE :: #run make(1);
+ONE :: #run make(1)[1];
+WIDTH :: #run (ONE.b[1] + TABLE[2].b[0]);
+#assert(WIDTH == 14);
+mut plain: P = P.{1, [2, 3], .Some(Q.{5, [1, 2, 3], .None}), 0.5f, true};
+fixed: [2]Option(u8) = [.None, .Some(4)];
+cols: #soa [2]Q2 = [Q2.{1, 2}, Q2.{3, 4}];
+Q2 :: struct { u: u8; v: u32; }
+#protected soa: #soa [2]Q2 = [Q2.{1, 2}, Q2.{3, 4}];
+check :: (p: &P) -> bool {
+    match (&p.c) { .Some(q) => {
+        match (&q.z) { .Some(z) => { return q.x == 0x1122334455667788 && q.y[2] == 3 && *z == 0x99AA && p.f == -1.5f && p.b[1] == 6; }, .None => { return false; }, }
+    }, .None => { return false; }, }
+}
+#test tables :: () {
+    #assert(check(&TABLE[1]) && check(&ONE) && TABLE[2].b[0] == 8 && TABLE[2].b[1] == 9 && TABLE[0].a == 2 && TABLE[0].ok && TABLE[2].a == 2);
+    local := #run make(1);
+    #assert(check(&local[1]));
+    #unsafe { plain.a = 8; #assert(plain.a == 8 && plain.b[1] == 3); }
+    match (&fixed[1]) { .Some(x) => { #assert(*x == 4); }, .None => { #assert(false); }, }
+    critical { #assert(soa[1].u == 3 && soa[1].v == 4 && soa[0].v == 2); soa[1].v = 5; #assert(soa[1].v == 5); }
+}
+#test queues :: () {
+    critical {
+        #assert(ring_len(&rx) == 0 && ring_capacity(&rx) == 64);
+        ring_enqueue(&mut rx, 5);
+        match (ring_dequeue(&mut rx)) { .Some(b) => { #assert(b == 5); }, .None => { #assert(false); }, }
+        match (&last) { .Some(x) => { #assert(*x == 7); }, .None => { #assert(false); }, }
+        match (&none) { .Some(x) => { #assert(false); }, .None => {}, }
+        ring_enqueue(&mut held, Owner.{1}); ring_enqueue(&mut held, Owner.{2}); ring_enqueue(&mut held, Owner.{3});
+        ring_enqueue(&mut held, Owner.{4});
+        ring_dequeue(&mut held);
+        held = owners();
+    }
+    #assert(atomic_load(drops) == 4132);
+}

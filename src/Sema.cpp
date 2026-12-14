@@ -237,8 +237,10 @@ class Checker {
       Text canonical = it->first;
       if (fresh) {
         auto &cases = analysis.sums[canonical];
-        cases[option ? "Some" : "Ok"] = {0, success};
-        cases[option ? "None" : "Err"] = {1, failure};
+        // An array of .None is all zeros, so static storage for it costs no
+        // flash.
+        cases[option ? "Some" : "Ok"] = {option, success};
+        cases[option ? "None" : "Err"] = {!option, failure};
       }
       return intern(canonical);
     }
@@ -565,8 +567,8 @@ class Checker {
     auto [it, fresh] = analysis.applied.try_emplace(std::move(key), id);
     if (fresh) {
       auto &cases = analysis.sums[it->first];
-      cases["Some"] = {0, value};
-      cases["None"] = {1, 0};
+      cases["Some"] = {1, value};
+      cases["None"] = {0, 0};
     }
     return intern(it->first);
   }
@@ -1660,8 +1662,8 @@ public:
     if (!inspect && !diag.errors && !analysis.owning.empty())
       for (auto id : items) {
         auto k = nodes[id].kind;
-        if ((k == "binding" || k == "mut" || k == "constant" ||
-             k == "protected") &&
+        // #run checks protected state, which can hold an empty collection.
+        if ((k == "binding" || k == "mut" || k == "constant") &&
             analysis.needsDrop(analysis.typeIds[id]))
           error(id, "module storage cannot own values requiring Drop");
       }

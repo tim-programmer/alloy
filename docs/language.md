@@ -384,23 +384,36 @@ subset, helper functions, reflection and file access.
 
 `#run` evaluates its unary operand at compile time, including calls.
 Parenthesize a whole expression to include binary operations. The evaluator
-supports numeric and boolean expressions, local bindings, assignments,
-branches, loops and calls to ordinary value-returning functions. It rejects
-unsafe operations, foreign calls and reads of runtime bindings. Evaluation
+supports numbers, booleans and enums, and structs, unions and arrays of them,
+also nested. It runs local bindings, assignments to variables, fields and
+elements, branches, loops over ranges and calls to ordinary value-returning
+functions. It rejects references, `match`, unsafe operations, foreign calls and
+reads of runtime bindings. Evaluation
 is limited to 100,000 steps and 256 nested expressions per
 directive. Results are substituted in LLVM IR. See
 [comptime.alloy](../examples/comptime.alloy). Array lengths still require
 literal sizes or literal constants during type resolution.
 
+The result can initialize a constant, a local or module storage.
+
+```alloy
+Curve :: struct { points: [3]u16; limit: Option(u32); }
+make_curve :: () -> Curve { return Curve.{[10, 20, 40], .Some(50)}; }
+CURVE :: #run make_curve();
+```
+
+Module storage takes literals, constants, variants, `#run` results, and structs
+and arrays of these. Calls there need the `#run`. A constant or global cannot
+have a type that needs `Drop`. [Protected state](critical.md#share-a-queue) can,
+but no value with a destructor can be created at compile time.
+
 Use `[value; count]` to repeat a scalar constant up to 65,536 times.
 For example, `mut data: [16]u32 = [0; 16];` creates a writable local array.
 At runtime the value can also be a variant without payload, as in
 `slots: [4]Option(Token) = [.None; 4];`.
-Compile-time functions can build, index, update and return one-dimensional
-fixed arrays of numbers, booleans or enum values. Out-of-bounds accesses
-fail compilation. Evaluating an expression costs one step and copying or
-repeating an array costs an additional step per element. Reading an indexed
-element of a stored table avoids copying the array. See
+Out-of-bounds accesses fail compilation. Evaluating an expression costs one step
+and copying or repeating a value costs an additional step per element or field.
+Reading one element or field of a stored value avoids copying the rest. See
 [tables.alloy](../examples/tables.alloy) for a generated lookup table.
 
 ## Strings and slices

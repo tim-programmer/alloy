@@ -141,7 +141,7 @@ A :: #run adjust();
             ("x :: #run (1 / 0);", "compile-time division"),
             ("x: u8 : #run (255 + 1);", "overflow"),
             ("f :: (n: int) { x := #run n; }", "capture runtime"),
-            ('x :: #run "hello";', "numeric and boolean"),
+            ('x :: #run "hello";', "numbers, booleans and enums"),
             ("#assert(1 == 2);", "compile-time assertion failed"),
             ("#assert(offset_of(i32, x) == 0);", "expected a struct"),
             ("f :: () -> int { return f(); } x :: #run f();", "limit"),

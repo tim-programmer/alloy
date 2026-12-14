@@ -379,30 +379,94 @@ class Backend {
       return sign ? b.CreateICmpSLE(x, y) : b.CreateICmpULE(x, y);
     return sign ? b.CreateICmpSGE(x, y) : b.CreateICmpUGE(x, y);
   }
+  // Payloads of a union share raw bytes. They never contain pointers.
+  void encode(Constant *value, size_t at, SmallVectorImpl<uint8_t> &bytes) {
+    auto &layout = module.getDataLayout();
+    auto t = value->getType();
+    if (value->isNullValue())
+      return;
+    if (auto record = dyn_cast<StructType>(t))
+      for (unsigned i = 0; i < record->getNumElements(); ++i)
+        encode(value->getAggregateElement(i),
+               at + layout.getStructLayout(record)->getElementOffset(i), bytes);
+    else if (auto array = dyn_cast<ArrayType>(t))
+      for (uint64_t i = 0; i < array->getNumElements(); ++i)
+        encode(value->getAggregateElement(i),
+               at + i * layout.getTypeAllocSize(array->getElementType()),
+               bytes);
+    else {
+      auto bits = t->isFloatingPointTy()
+                      ? cast<ConstantFP>(value)->getValueAPF().bitcastToAPInt()
+                      : cast<ConstantInt>(value)->getValue();
+      for (unsigned i = 0; i < bits.getBitWidth(); i += 8)
+        bytes[at + i / 8] = bits.extractBitsAsZExtValue(
+            std::min(8u, bits.getBitWidth() - i), i);
+    }
+  }
+  Constant *tagged(Type *t, uint64_t tag, Constant *payload) {
+    auto sum = cast<StructType>(t);
+    SmallVector<uint8_t> bytes(sum->getElementType(2)->getArrayNumElements());
+    if (payload)
+      encode(payload, 0, bytes);
+    return ConstantStruct::get(
+        sum, {b.getInt8(tag), Constant::getNullValue(sum->getElementType(1)),
+              ConstantDataArray::get(context, bytes)});
+  }
+  Constant *folded(Id site, Id index, const Folded &value) {
+    auto t = lowerType(site, index);
+    auto &shape = a.shapes[index];
+    if (value.form == Folded::Scalar)
+      return scalar(t, value.number.getZExtValue());
+    SmallVector<Constant *> items;
+    if (value.form == Folded::Variant) {
+      for (auto &[name, variant] : a.sums.at(shape.name))
+        if (variant.tag == value.number.getZExtValue() && variant.payload)
+          items.push_back(folded(site, variant.payload, value.items[0]));
+      return tagged(t, value.number.getZExtValue(),
+                    items.empty() ? nullptr : items[0]);
+    }
+    for (size_t i = 0; i < value.items.size(); ++i)
+      items.push_back(
+          folded(site,
+                 shape.name == "[]<fixed>"
+                     ? shape.element
+                     : a.typeIds[nodes[a.records.at(shape.name)].children[i]],
+                 value.items[i]));
+    return assemble(site, index, items);
+  }
   // Static aggregate storage needs a constant initializer, including the
   // transposition of rows into a struct of homogeneous columns.
   Constant *initializer(Id id) {
     auto &n = nodes[id];
     if (n.kind == "literal" || a.computed.contains(id) ||
-        a.tables.contains(id) ||
+        a.tables.contains(id) || a.statics.contains(id) ||
         (n.kind == "unary" && n.value == "-" &&
          nodes[n.children[0]].kind == "literal"))
       return cast<Constant>(expr(id));
     if (n.kind == "name" && nodes[a.declarations[id]].kind == "constant")
       return initializer(nodes[a.declarations[id]].children.back());
+    if (auto it = a.cases.find(id); it != a.cases.end())
+      return tagged(type(id), it->second.tag,
+                    it->second.payload ? initializer(n.children.back())
+                                       : nullptr);
+    if (n.kind == "repeat")
+      return ConstantArray::get(
+          cast<ArrayType>(type(id)),
+          SmallVector<Constant *>(type(id)->getArrayNumElements(),
+                                  initializer(n.children[0])));
     if (n.kind != "elements" && n.kind != "construct")
       fail(id, "module storage requires literal or #run initializers");
     SmallVector<Constant *> items;
     for (auto child : n.children)
       items.push_back(initializer(child));
-    return assemble(id, items);
+    return assemble(id, a.typeIds[id], items);
   }
-  Constant *assemble(Id id, ArrayRef<Constant *> items) {
-    auto layout = type(id);
+  Constant *assemble(Id site, Id index, ArrayRef<Constant *> items) {
+    auto layout = lowerType(site, index);
     if (layout->isArrayTy())
       return ConstantArray::get(cast<ArrayType>(layout), items);
     auto record = cast<StructType>(layout);
-    if (!a.shapes[a.typeIds[id]].soa)
+    if (!a.shapes[index].soa)
       return ConstantStruct::get(record, items);
     SmallVector<Constant *> columns;
     for (unsigned f = 0; f < record->getNumElements(); ++f) {
@@ -423,7 +487,12 @@ class Backend {
           "alloy.protected." + StringRef(nodes[decl].value));
     return state;
   }
-  GlobalVariable *globalArray(Id decl) {
+  // Arrays, structs and unions at module scope have storage of their own.
+  bool stored(Id id) const {
+    auto t = a.types[id];
+    return t == "[]<fixed>" || a.records.contains(t) || a.sums.contains(t);
+  }
+  GlobalVariable *globalData(Id decl) {
     if (!arrays.contains(decl)) {
       auto &n = nodes[decl];
       auto init = initializer(n.children.back());
@@ -518,8 +587,8 @@ class Backend {
       return locals.at(a.declarations[id]);
     if (n.kind == "name" && nodes[a.declarations[id]].kind == "protected")
       return protectedState(a.declarations[id]);
-    if (n.kind == "name" && a.types[id] == "[]<fixed>")
-      return globalArray(a.declarations[id]);
+    if (n.kind == "name" && stored(id))
+      return globalData(a.declarations[id]);
     if (n.kind == "unary" && n.value == "*")
       return expr(c[0]);
     if (n.kind == "unary" && n.value == "#unsafe")
@@ -573,7 +642,7 @@ class Backend {
       b.CreateBr(again);
   }
   std::map<Id, Function *> dropHelpers;
-  std::map<Id, AllocaInst *> dropFlags;
+  DenseMap<Id, AllocaInst *> dropFlags;
 
   // Emit one internal routine per owning shape. This keeps nested aggregates
   // compact even when the same type occurs in several different fields.
@@ -948,7 +1017,7 @@ class Backend {
                column(f, i));
     }
     if (all_of(fixed, [](Constant *item) { return item; }))
-      return assemble(id, fixed);
+      return assemble(id, a.typeIds[id], fixed);
     for (unsigned i = 0; i < c.size(); ++i) {
       if (!fixed[i])
         continue;
@@ -981,7 +1050,7 @@ class Backend {
     return (kind == "call" || kind == "exchange" || kind == "construct" ||
             kind == "elements" || a.cases.contains(id)) &&
            !a.tables.contains(id) && !a.computed.contains(id) &&
-           large(type(id));
+           !a.statics.contains(id) && large(type(id));
   }
   // The destination must be unreachable from the expression being evaluated.
   void into(Id id, Value *to) {
@@ -1393,7 +1462,7 @@ class Backend {
          end = label("spawn.end");
     b.CreateCondBr(b.CreateICmpEQ(slot, b.getInt32(a.capacity)), full, free);
     b.SetInsertPoint(full);
-    b.CreateStore(b.getInt8(1), b.CreateStructGEP(t, out, 0));
+    b.CreateStore(b.getInt8(0), b.CreateStructGEP(t, out, 0));
     for (size_t i = arguments.size(); i > 0; --i)
       if (auto arg = nodes[call].children[i]; owns(arg))
         b.CreateCall(dropHelper(arg, a.typeIds[arg]), {arguments[i - 1]});
@@ -1403,6 +1472,7 @@ class Backend {
               arguments);
     b.CreateStore(b.CreateCall(startSlot(), {slot, b.getInt8(kind)}),
                   b.CreateStructGEP(t, out, 2));
+    b.CreateStore(b.getInt8(1), b.CreateStructGEP(t, out, 0));
     b.CreateBr(end);
     b.SetInsertPoint(end);
     return b.CreateLoad(t, out);
@@ -1882,6 +1952,8 @@ class Backend {
   Value *expr(Id id) {
     if (a.objects.contains(id))
       return object(id);
+    if (auto value = a.statics.find(id); value != a.statics.end())
+      return folded(id, a.typeIds[id], value->second);
     if (a.dynamicCalls.contains(id))
       return dynamicCall(id);
     if (nodes[id].kind == "metadata")
@@ -1889,8 +1961,10 @@ class Backend {
     if (auto it = a.propagatedErrors.find(id); it != a.propagatedErrors.end()) {
       auto value = hold(nodes[id].children.front());
       auto good = label("try.ok"), bad = label("try.return");
+      // Only an Option has no error to propagate. Its .Some has tag one.
+      bool option = !it->second;
       auto tag = tagOf(value);
-      b.CreateCondBr(b.CreateICmpEQ(tag, b.getInt8(0)), good, bad);
+      b.CreateCondBr(b.CreateICmpEQ(tag, b.getInt8(option)), good, bad);
       b.SetInsertPoint(bad);
       // Success and failure payloads can have different sizes and alignment
       // in the caller. Repack the error using the caller's return layout.
@@ -1900,11 +1974,12 @@ class Backend {
         auto output = resultType;
         if (error)
           store(error, b.CreateStructGEP(output, resultSlot, 2));
-        b.CreateStore(b.getInt8(1), b.CreateStructGEP(output, resultSlot, 0));
+        b.CreateStore(b.getInt8(!option),
+                      b.CreateStructGEP(output, resultSlot, 0));
         cleanup(0);
         leave();
       } else {
-        auto failure = pack(fn->getReturnType(), 1, error);
+        auto failure = pack(fn->getReturnType(), !option, error);
         cleanup(0);
         giveBack(failure);
       }
@@ -2002,8 +2077,8 @@ class Backend {
       if (nodes[decl].kind == "protected")
         return b.CreateLoad(type(id), protectedState(decl));
       if (!locals.contains(decl)) {
-        if (a.types[id] == "[]<fixed>")
-          return b.CreateLoad(type(id), globalArray(decl));
+        if (stored(id))
+          return b.CreateLoad(type(id), globalData(decl));
         auto &global = nodes[decl];
         if (global.kind != "constant" && global.kind != "binding")
           fail(id, "mutable globals are not supported by the LLVM backend");
@@ -2453,8 +2528,9 @@ class Backend {
         auto lhs = c[0];
         while (nodes[lhs].kind == "unary" && nodes[lhs].value == "#unsafe")
           lhs = nodes[lhs].children.front();
+        // Protected state is never moved out, so it always holds a value.
         Value *flag = nodes[lhs].kind == "name"
-                          ? dropFlags.at(a.declarations[lhs])
+                          ? dropFlags.lookup(a.declarations[lhs])
                           : nullptr;
         runCleanup({dropHelper(id, a.typeIds[lhs]), {dest}, flag});
         copy(t, fresh, dest);
@@ -2604,8 +2680,8 @@ public:
           auto &n = nodes[id];
           if ((n.kind == "binding" || n.kind == "mut" ||
                n.kind == "constant") &&
-              a.types[id] == "[]<fixed>") {
-            globalArray(id);
+              stored(id)) {
+            globalData(id);
             continue;
           }
           if (n.kind == "mut" || (n.kind == "binding" &&

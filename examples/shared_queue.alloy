@@ -1,0 +1,80 @@
+// A handler and the main program share a queue without a heap or a copy of it.
+#import "../std/ring.alloy";
+
+// Each message owns one of a limited number of slots on some device.
+#shared slots_taken: u32 = 0;
+Message :: struct { number: u32; }
+message_release :: (_m: &mut Message) { atomic_add(slots_taken, 0xFFFFFFFF); }
+#impl Drop for Message { drop = message_release; }
+
+// #run builds the empty queue while compiling. Protected state can hold values
+// with a destructor, as long as none of them exists before the program starts.
+#insert ring_new(Message, 3) as empty_inbox;
+#protected inbox: Ring(Message, 3) = #run empty_inbox();
+#shared arrived: u32 = 0;
+#shared lost: u32 = 0;
+
+#interrupt(16) Receive_IRQHandler :: () {
+    atomic_add(slots_taken, 1);
+    message := Message.{atomic_add(arrived, 1)};
+    critical {
+        match (ring_enqueue(&mut inbox, message)) {
+            .Ok(_) => {},
+            .Err(_) => { atomic_add(lost, 1); },
+        }
+    }
+}
+
+// The section lasts only for the dequeue. The message leaves it by value.
+next_message :: () -> Option(Message) {
+    critical { return ring_dequeue(&mut inbox); }
+}
+
+#test no_message_is_lost :: () {
+    // Try every moment at which the interrupt can arrive.
+    mut delay: u32 = 0;
+    mut pending := false;
+    mut expected: u32 = 0;
+    while (!pending) {
+        simulate_interrupt(Receive_IRQHandler, delay);
+        for (_ in 0..3) {
+            match (next_message()) {
+                .Some(message) => {
+                    #assert(message.number == expected);
+                    expected += 1;
+                },
+                .None => {},
+            }
+        }
+        simulate_mask(true);
+        pending = simulate_pending(Receive_IRQHandler);
+        simulate_mask(false);
+        // A message can still wait, because it came after the last look.
+        match (next_message()) {
+            .Some(message) => {
+                #assert(message.number == expected);
+                expected += 1;
+            },
+            .None => {},
+        }
+        #assert(expected == atomic_load(arrived) && atomic_load(slots_taken) == 0);
+        delay += 1;
+    }
+    #assert(delay > 10 && atomic_load(lost) == 0);
+}
+
+#test full_queue_rejects :: () {
+    for (_ in 0..5) {
+        simulate_interrupt(Receive_IRQHandler, 0);
+        #assert(!interrupts_masked());
+        atomic_load(arrived);
+    }
+    // Two did not fit and released their slots at once.
+    #assert(atomic_load(arrived) == 5 && atomic_load(lost) == 2 && atomic_load(slots_taken) == 3);
+    match (next_message()) { .Some(m) => { #assert(m.number == 0); }, .None => { #assert(false); }, }
+    critical {
+        #assert(ring_front(&inbox).number == 1);
+        ring_clear(&mut inbox);
+    }
+    #assert(atomic_load(slots_taken) == 0);
+}

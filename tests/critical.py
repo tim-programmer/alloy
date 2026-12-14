@@ -46,7 +46,7 @@ rejected = {
     "nested reference state": ('V :: struct { v: []u8; } #protected p: V = V.{"x"};',
                                "protected state cannot contain a borrow"),
     "owning state": ("O :: struct { x: u32; } #impl Drop for O { drop = gone; } gone :: (o: &mut O) {}\n"
-                     "#protected p: O = O.{1};", "module storage cannot own values requiring Drop"),
+                     "#protected p: O = O.{1};", "a value with a destructor cannot be created at compile time"),
     "simulation in firmware": ("#interrupt(16) H :: () {} f :: () { simulate_interrupt(H, 0); }",
                                "only available inside #test"),
     "simulated function": ("g :: () {} #test t :: () { simulate_interrupt(g, 0); }", "expected an #interrupt handler"),
