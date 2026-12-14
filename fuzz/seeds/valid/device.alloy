@@ -1,0 +1,13 @@
+#register(rw, 0x40001000) CONTROL: u32;
+#register(ro, 0x40001004) STATUS: u32;
+#foreign "C" { board_wait :: (ms: u32); }
+mut BUFFER: [4]u8 = [0; 4];
+start :: (bits: u32) {
+    #unsafe {
+        reg_store(CONTROL, reg_load(CONTROL) | bits);
+        while ((reg_load(STATUS) & 1) == 0) { board_wait(1); }
+        BUFFER[0] = 1;
+    }
+}
+#interrupt(20) Device_IRQHandler :: () { _ := #unsafe reg_load(STATUS); }
+firmware :: () { start(3); }

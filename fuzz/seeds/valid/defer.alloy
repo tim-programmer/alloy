@@ -1,0 +1,7 @@
+#shared log: u32 = 0;
+note :: (n: u32) { atomic_store(log, atomic_load(log) * 10 + n); }
+work :: () -> u32 { defer note(1); defer note(2); note(3); return 4; }
+#test runs_backwards :: () {
+    #assert(work() == 4);
+    #assert(atomic_load(log) == 321);
+}

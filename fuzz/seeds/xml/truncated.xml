@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<device schemaVersion="1.3">
+  <name>Demo</name>
+  <version>1</version>
+  <description>Fictional device for Alloy host tests</description>
+  <addressUnitBits>8</addressUnitBits>
+  <width>32</width>
+  <size>32</size>
+  <access>read-write</access>
+  <resetValue>0</resetValue>
+  <resetMask>0xFFFFFFFF</resetMask>
+  <peripherals>
+    <peripheral>
+      <name>TIMER0</name>
+      <description>Test timer</description>
+      <baseAddress>0x40001000</baseAddress>
+      <registers>
+        <register>
+          <name>CTRL</name>
+          <description>Control</description>
+          <addressOffset>0</addressOffset>
+          <resetValue>0x0100</resetValue>
+          <fields>
+            <field><name>ENABLE</name><bitOffset>0</bitOffset><bitWidth>1</bitWidth></field>
+            <field><name>MODE</name><bitRange>[2:1]</bitRange></field>
+            <field><name>PRESCALE</name><lsb>8</lsb><msb>15</msb></field>
+          </fields>
+        </register>
+        <register>
+          <name>COUNT</name>
+          <description>Counter</description>
+          <addressOffset>4</addressOffset>
+          <size>16</size>
+          <access>read-only</access>
+        </register>
+        <register>
+          <name>STATUS</name>
+          <description>Flags, cleared by writing one</description>
+          <addressOffset>8</addressOffset>
+          <modifiedWriteValues>oneToClear</modifiedWriteValues>
+          <fields>
+            <field><name>OVERFLOW</name><bitOffset

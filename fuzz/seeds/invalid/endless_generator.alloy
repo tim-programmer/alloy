@@ -1,0 +1,2 @@
+// error: generator evaluation limit exceeded
+#run { while (true) { } }

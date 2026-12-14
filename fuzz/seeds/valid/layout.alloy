@@ -1,0 +1,17 @@
+Sample :: struct { tag: u8; value: u32; }
+#reflect
+Row :: struct { #unit("V") a: u16; b: [2]f32; }
+#generic(T: type)
+count :: (v: &T) -> usize {
+    mut n: usize = 0;
+    #for f in type_info(T).fields { _ := &v.[f]; n += 1; }
+    return n;
+}
+#test rows :: () {
+    mut soa := #soa [Sample.{1, 10}, Sample.{2, 20}];
+    soa[1].value = 30;
+    #assert(soa[0].value + soa[1].value == 40);
+    #assert(size_of(Sample) == 8 && offset_of(Sample, value) == 4);
+    r := Row.{1, [0.5, 1.5]};
+    #assert(count(&r) == 2);
+}

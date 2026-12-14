@@ -1,0 +1,6 @@
+// error: type does not implement 'T'
+#trait T { f :: (s: &Self); }
+S :: struct { }
+#generic(X: T)
+g :: (x: &X) { X.f(&*x); }
+#insert g(S) as h;

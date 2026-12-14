@@ -1,0 +1,2 @@
+// error: expected a regular file inside the source directory
+#run { _ := read_file("../secret"); }

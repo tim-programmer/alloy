@@ -1,0 +1,28 @@
+// Cleanup is made visible by appending each dropped number to a word.
+#shared trace: u32 = 0;
+Owner :: struct { id: u32; }
+owner_drop :: (o: &mut Owner) { atomic_store(trace, atomic_load(trace) * 10 + o.id); }
+#impl Drop for Owner { drop = owner_drop; }
+take :: (_o: Owner) {}
+taken :: () -> u32 { return atomic_exchange(trace, 0); }
+
+Pair :: struct { first: Owner; second: Owner; }
+branch :: (give: bool) {
+    a := Owner.{1};
+    if (give) { take(a); atomic_add(trace, 100); }
+}
+#test each_path_drops_once :: () {
+    branch(true);
+    #assert(taken() == 101);
+    branch(false);
+    #assert(taken() == 1);
+}
+#test loops_drop_each_turn :: () {
+    mut i: u32 = 1;
+    while (i < 4) { _o := Owner.{i}; i += 1; }
+    #assert(taken() == 123);
+}
+#test fields_drop :: () {
+    if (true) { _p := Pair.{Owner.{1}, Owner.{2}}; }
+    #assert(taken() == 21);
+}

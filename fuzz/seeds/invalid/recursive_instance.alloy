@@ -1,0 +1,6 @@
+// error: expected &i32, found &[2]i32
+#generic(T: type)
+Box :: struct { item: T; }
+#generic(T: type)
+f :: (x: &T) { y := [*x, *x]; f(&y); }
+main :: () -> i32 { x := 1; f(&x); return 0; }

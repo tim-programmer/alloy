@@ -9,6 +9,9 @@
 #include <string_view>
 #include <vector>
 
+namespace llvm {
+class Module;
+}
 namespace alloy {
 using Text = std::string_view;
 
@@ -18,6 +21,9 @@ struct Diagnostics {
   unsigned errors = 0;
   const std::map<std::string, std::string> *documents = nullptr;
   bool silent = false;
+  // Generators can read only `documents`, by name, and no files.
+  bool isolated = false;
+  size_t generatorSteps = 2000000;
   // Where generated source came from. Inputs map copied bytes to the file
   // they were read from. Parts hold the generation site of each declaration,
   // innermost call first.
@@ -251,6 +257,12 @@ bool isBuildScript(Text path);
 // Writes one HTML page per file and an index.
 int documentFiles(const std::vector<std::string> &paths, Target target,
                   const std::string &output);
+// Produces a verified LLVM module for the program, or for one of its tests.
+bool lower(const Tree &tree, const Analysis &analysis, Diagnostics &diag,
+           Id test, std::string &code);
+// Compiles a module with Clang, or runs it as a test with lli.
+int execute(llvm::Module &module, const Analysis &analysis, bool testing,
+            Text output);
 int generate(const Tree &tree, const Analysis &analysis, Diagnostics &diag,
              Text mode, Text output);
 } // namespace alloy

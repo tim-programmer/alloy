@@ -1,0 +1,16 @@
+Point :: struct { x: i32; y: i32; }
+larger :: (a: &i32, b: &i32) -> &i32 {
+    if (*a > *b) { return a; }
+    return b;
+}
+shift :: (p: &mut Point, by: i32) { p.x += by; p.y -= by; }
+#test references :: () {
+    mut p := Point.{3, 4};
+    #assert(*larger(&p.x, &p.y) == 4);
+    shift(&mut p, 2);
+    view := &p;
+    #assert(view.x == 5 && view.y == 2);
+    q := &mut p.x;
+    *q = 9;
+    #assert(p.x == 9);
+}

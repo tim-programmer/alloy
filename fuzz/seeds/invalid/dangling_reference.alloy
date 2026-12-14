@@ -1,0 +1,2 @@
+// error: reference return needs one reference input
+f :: () -> &u32 { x: u32 = 1; return &x; }

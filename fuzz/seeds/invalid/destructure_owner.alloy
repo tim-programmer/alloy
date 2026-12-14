@@ -1,0 +1,6 @@
+// error: cannot destructure a struct implementing Drop
+Owner :: struct { id: u32; }
+owner_drop :: (o: &mut Owner) { }
+#impl Drop for Owner { drop = owner_drop; }
+take :: (o: Owner) { }
+f :: () { match (Owner.{1}) { Owner.{id} => { _ := id; } } }

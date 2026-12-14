@@ -88,8 +88,8 @@ class Generator {
   // other generator input by orders of magnitude.
   static constexpr size_t fileLimit = 1024 * 1024,
                           documentLimit = 32 * 1024 * 1024;
-  size_t steps = 2000000, bytes = 16 * 1024 * 1024, outputs = 0,
-         tokensLeft = 200000, documentBytes = documentLimit;
+  size_t steps, bytes = 16 * 1024 * 1024, outputs = 0, tokensLeft = 200000,
+                documentBytes = documentLimit;
   unsigned depth = 0;
   Trace trace;
   struct File {
@@ -210,6 +210,22 @@ class Generator {
     if (name.empty() || name.contains('\0') ||
         fs::path(Text(name)).is_absolute())
       fail(id, "expected a source-relative file name");
+    if (diag.isolated) {
+      std::string key(name);
+      if (!diag.documents || !diag.documents->contains(key))
+        fail(id, "files are unavailable here");
+      auto [entry, fresh] = files.try_emplace(key);
+      if (fresh) {
+        auto buffer =
+            llvm::MemoryBuffer::getMemBufferCopy(diag.documents->at(key), key);
+        entry->second.text = Text(buffer->getBuffer());
+        entry->second.buffer =
+            diag.source.AddNewSourceBuffer(std::move(buffer), {});
+      }
+      if (entry->second.text.size() > limit)
+        fail(id, "generator file is too large");
+      return entry->second;
+    }
     std::error_code ec;
     auto file = filename(id);
     auto base = file == "<stdin>" ? fs::current_path(ec)
@@ -1196,7 +1212,8 @@ class Generator {
     if (n.value == "#print") {
       if (++prints > 256)
         fail(id, "generator print limit exceeded");
-      llvm::errs() << message << "\n";
+      if (!diag.isolated)
+        llvm::errs() << message << "\n";
       return;
     }
     if (n.value != "#warning")
@@ -1296,8 +1313,8 @@ class Generator {
 
 public:
   Generator(Tree &tree, Diagnostics &diag, Target target, BuildPlan *plan)
-      : input(tree), nodes(tree.nodes), diag(diag), target(target), plan(plan) {
-  }
+      : input(tree), nodes(tree.nodes), diag(diag), target(target), plan(plan),
+        steps(diag.generatorSteps) {}
   void run(Tree &tree) {
     auto &source = nodes[tree.root].children;
     if (std::ranges::none_of(source, [&](Id id) {

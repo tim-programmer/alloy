@@ -10,19 +10,6 @@
 #include <set>
 
 namespace alloy {
-Text targetName(Target target) {
-  switch (target) {
-  case Target::CortexM33:
-    return "thumbv8m.main-none-eabi";
-  case Target::CortexM4:
-    return "thumbv7em-none-eabi";
-  case Target::RV32IM:
-    return "riscv32-unknown-elf";
-  case Target::Host:
-    return "host";
-  }
-  llvm_unreachable("unknown target");
-}
 namespace {
 namespace fs = std::filesystem;
 using Args = std::vector<std::string>;

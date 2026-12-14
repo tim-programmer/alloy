@@ -1,0 +1,40 @@
+#executor(2);
+#event ready;
+#shared full: u32 = 0;
+#shared got: u32 = 0;
+
+// Cleanup is made visible by appending each dropped number to a word.
+#shared trace: u32 = 0;
+Owner :: struct { id: u32; }
+owner_drop :: (o: &mut Owner) { atomic_store(trace, atomic_load(trace) * 10 + o.id); }
+#impl Drop for Owner { drop = owner_drop; }
+take :: (_o: Owner) {}
+taken :: () -> u32 { return atomic_exchange(trace, 0); }
+
+#async wait :: () -> u32 {
+    _held := Owner.{4};
+    await until(ready, atomic_exchange(full, 0) == 1);
+    await yield();
+    return 5;
+}
+#async job :: (n: u32) {
+    _mine := Owner.{n};
+    atomic_store(got, await wait());
+}
+settle :: () { while (task_poll()) {} }
+#test suspended_owners_drop :: () {
+    match (task_spawn(job(1))) { .Some(_) => {}, .None => { #assert(false); }, }
+    settle();
+    #assert(atomic_load(got) == 0 && taken() == 0);
+    atomic_store(full, 1);
+    event_signal(ready);
+    settle();
+    #assert(atomic_load(got) == 5 && taken() == 41);
+}
+#test cancel_drops :: () {
+    match (task_spawn(job(2))) {
+        .Some(id) => { settle(); #assert(task_cancel(id)); },
+        .None => { #assert(false); },
+    }
+    #assert(taken() == 42);
+}

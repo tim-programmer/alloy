@@ -1,0 +1,2 @@
+// error: expected UTF-8 XML without a DTD
+#run { _ := xml("<!DOCTYPE a [<!ENTITY x 'y'>]><a>&x;</a>"); }

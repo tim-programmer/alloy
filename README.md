@@ -278,6 +278,9 @@ something was rebuilt.
 [`alloyc fmt`, `alloyc lint` and `alloyc doc`](docs/tools.md) format sources,
 report suspicious code and write linked API pages from `///` comments.
 
+[Seed programs and sanitized fuzz targets](docs/testing.md) test every compiler
+stage from the lexer to LLVM lowering.
+
 The [hardware abstraction layer](docs/hal.md) runs one UART echo on a simulated
 port and on the board. Device handles prevent reuse after closing, and a
 comparison checks that static traits add no instructions to `-O2` operations.

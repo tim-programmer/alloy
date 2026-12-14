@@ -1,0 +1,2 @@
+// error: unterminated string
+f :: () { x := "abc

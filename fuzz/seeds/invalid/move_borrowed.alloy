@@ -1,0 +1,6 @@
+// error: access conflicts with an active borrow
+Owner :: struct { id: u32; }
+owner_drop :: (o: &mut Owner) { }
+#impl Drop for Owner { drop = owner_drop; }
+take :: (o: Owner) { }
+f :: () { a := Owner.{1}; r := &a; take(a); _ := r.id; }

@@ -1,0 +1,3 @@
+// error: generator call depth exceeded
+#meta f :: (n) { return f(n + 1); }
+#run { _ := f(0); }

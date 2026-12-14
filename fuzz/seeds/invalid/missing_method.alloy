@@ -1,0 +1,4 @@
+// error: missing trait method 'f'
+#trait T { f :: (s: &Self); }
+S :: struct { }
+#impl T for S { }

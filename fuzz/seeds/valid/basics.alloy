@@ -1,0 +1,17 @@
+LIMIT: u32 : 10;
+sum :: (data: []u32) -> u32 {
+    mut total: u32 = 0;
+    mut i: usize = 0;
+    while (i < data.len) {
+        if (data[i] > LIMIT) { i += 1; } else {
+            total += data[i] << 1;
+            i += 1;
+        }
+    }
+    return total;
+}
+#test sums :: () {
+    values: [3]u32 = [1, 20, 3];
+    #assert(sum(values[..]) == 8);
+    #assert(sum(values[1..2]) == 0);
+}

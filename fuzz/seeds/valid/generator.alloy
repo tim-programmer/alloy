@@ -1,0 +1,14 @@
+#meta table :: (n) {
+    mut out := [];
+    for i in 0..n { out += [i * i]; }
+    return out;
+}
+#run {
+    squares := table(4);
+    mut code := "pick :: (i: u32) -> u32 { ";
+    for s in squares { code = code + "if (i == " + str(s) + ") { return 1; } "; }
+    #insert code + "return 0; }";
+    root := xml("<list><item size='2'>a</item><item/></list>");
+    #assert(xml_children(root, "item").len == 2, "two items");
+}
+#test picked :: () { #assert(pick(9) == 1 && pick(5) == 0); }

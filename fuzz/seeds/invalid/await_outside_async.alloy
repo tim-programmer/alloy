@@ -1,0 +1,4 @@
+// error: await requires an #async function
+#executor(1);
+#async f :: () { }
+g :: () { await f(); }

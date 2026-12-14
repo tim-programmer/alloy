@@ -1,0 +1,20 @@
+#trait Shape { type Unit; area :: (s: &Self) -> u32; big :: (s: &Self) -> bool { return true; } }
+Square :: struct { side: u32; }
+square_area :: (s: &Square) -> u32 { return s.side * s.side; }
+#impl Shape for Square { type Unit = u16; area = square_area; }
+#generic(T: type, N: usize)
+last :: (items: &[N]T) -> T { return items[N - 1]; }
+#generic(S: Shape)
+measure :: (s: &S) -> u32 { if (S.big(&*s)) { return S.area(&*s); } return 0; }
+#generic(T: type)
+Box :: struct { item: T; }
+#insert Box(u8) as ByteBox;
+#insert last(u16, 3) as last3;
+#test instances :: () {
+    s := Square.{5};
+    #assert(measure(&s) == 25);
+    values: [3]u16 = [1, 2, 3];
+    #assert(last3(&values) == 3);
+    b := ByteBox.{7};
+    #assert(b.item == 7);
+}

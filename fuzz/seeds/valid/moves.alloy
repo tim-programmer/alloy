@@ -1,0 +1,18 @@
+// Cleanup is made visible by appending each dropped number to a word.
+#shared trace: u32 = 0;
+Owner :: struct { id: u32; }
+owner_drop :: (o: &mut Owner) { atomic_store(trace, atomic_load(trace) * 10 + o.id); }
+#impl Drop for Owner { drop = owner_drop; }
+take :: (_o: Owner) {}
+taken :: () -> u32 { return atomic_exchange(trace, 0); }
+
+#test last_owner_drops :: () {
+    if (true) {
+        a := Owner.{1};
+        b := Owner.{2};
+        take(a);
+        #assert(taken() == 1);
+        _c := b;
+    }
+    #assert(taken() == 2);
+}

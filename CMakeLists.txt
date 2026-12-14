@@ -3,7 +3,7 @@ project(Alloy LANGUAGES C CXX)
 find_package(LLVM REQUIRED CONFIG)
 find_package(LibXml2 REQUIRED)
 message(STATUS "LLVM ${LLVM_PACKAGE_VERSION}")
-add_executable(alloyc src/main.cpp src/Diagnostics.cpp src/Packages.cpp src/Lsp.cpp src/Size.cpp src/Format.cpp src/Files.cpp src/Lint.cpp src/Doc.cpp src/Cache.cpp src/Stack.cpp src/Project.cpp src/Imports.cpp src/Expand.cpp src/Generator.cpp src/Lexer.cpp src/Parser.cpp src/Sema.cpp src/Ownership.cpp src/Borrow.cpp src/Calls.cpp src/Comptime.cpp src/Backend.cpp)
+add_executable(alloyc src/main.cpp src/Diagnostics.cpp src/Packages.cpp src/Lsp.cpp src/Size.cpp src/Format.cpp src/Files.cpp src/Lint.cpp src/Doc.cpp src/Cache.cpp src/Stack.cpp src/Project.cpp src/Imports.cpp src/Expand.cpp src/Generator.cpp src/Lexer.cpp src/Parser.cpp src/Sema.cpp src/Ownership.cpp src/Borrow.cpp src/Calls.cpp src/Comptime.cpp src/Backend.cpp src/Run.cpp)
 find_library(ALLOY_CLANG NAMES clang HINTS ${LLVM_LIBRARY_DIRS} REQUIRED)
 target_link_libraries(alloyc PRIVATE ${ALLOY_CLANG} LibXml2::LibXml2)
 target_compile_features(alloyc PRIVATE cxx_std_23)
@@ -18,6 +18,38 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
   target_compile_options(alloyc PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 include(CTest)
+# Use a build directory of its own, see docs/testing.md.
+option(ALLOY_FUZZ "Build the fuzz targets with sanitizers" OFF)
+if(ALLOY_FUZZ)
+  if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    message(FATAL_ERROR "ALLOY_FUZZ requires -DCMAKE_CXX_COMPILER=clang++")
+  endif()
+  set(ALLOY_FUZZ_FLAGS -fsanitize=fuzzer-no-link,address,undefined
+    -fno-sanitize-recover=undefined -fno-omit-frame-pointer -g -O1)
+  # Run.cpp, Project.cpp and Imports.cpp are left out on purpose. Without them
+  # the targets can neither start programs nor import files.
+  add_library(alloy_fuzz STATIC src/Diagnostics.cpp src/Lexer.cpp src/Parser.cpp
+    src/Files.cpp src/Format.cpp src/Lint.cpp src/Expand.cpp src/Generator.cpp
+    src/Sema.cpp src/Ownership.cpp src/Borrow.cpp src/Calls.cpp
+    src/Comptime.cpp src/Backend.cpp)
+  target_compile_features(alloy_fuzz PUBLIC cxx_std_23)
+  target_compile_options(alloy_fuzz PUBLIC ${ALLOY_FUZZ_FLAGS})
+  target_include_directories(alloy_fuzz SYSTEM PUBLIC ${LLVM_INCLUDE_DIRS})
+  target_link_libraries(alloy_fuzz PUBLIC LibXml2::LibXml2)
+  if(TARGET LLVM)
+    target_link_libraries(alloy_fuzz PUBLIC LLVM)
+  else()
+    target_link_libraries(alloy_fuzz PUBLIC ${alloy_llvm})
+  endif()
+  foreach(stage Lexing Parsing Generating Documents Checking Lowering)
+    string(TOLOWER fuzz-${stage} name)
+    add_executable(${name} fuzz/fuzz.cpp)
+    target_link_libraries(${name} PRIVATE alloy_fuzz)
+    target_link_options(${name} PRIVATE -fsanitize=fuzzer,address,undefined)
+    target_compile_definitions(${name} PRIVATE FUZZ_STAGE=${stage}
+      FUZZ_SVD_LIBRARY="${CMAKE_CURRENT_SOURCE_DIR}/std/svd.alloy")
+  endforeach()
+endif()
 if(BUILD_TESTING)
   find_package(Python3 REQUIRED COMPONENTS Interpreter)
   add_test(NAME frontend COMMAND Python3::Interpreter
@@ -67,6 +99,13 @@ if(BUILD_TESTING)
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/async.py $<TARGET_FILE:alloyc>)
   add_test(NAME stack COMMAND Python3::Interpreter
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/stack.py $<TARGET_FILE:alloyc>)
+  add_test(NAME seeds COMMAND Python3::Interpreter
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/seeds.py $<TARGET_FILE:alloyc>)
+  if(ALLOY_FUZZ)
+    add_test(NAME fuzz COMMAND Python3::Interpreter
+      ${CMAKE_CURRENT_SOURCE_DIR}/fuzz/run.py ${CMAKE_BINARY_DIR} --seconds=15)
+    set_tests_properties(fuzz PROPERTIES TIMEOUT 200)
+  endif()
   add_test(NAME tools COMMAND Python3::Interpreter
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools.py $<TARGET_FILE:alloyc>)
   add_test(NAME cache COMMAND Python3::Interpreter

@@ -1,0 +1,11 @@
+Error :: enum u8 { low, high }
+check :: (v: i32) -> Result(i32, Error) {
+    if (v < 0) { return .Err(.low); }
+    if (v > 9) { return .Err(.high); }
+    return .Ok(v);
+}
+twice :: (v: i32) -> Result(i32, Error) { a := check(v)?; return .Ok(a * 2); }
+#test propagates :: () {
+    match (twice(4)) { .Ok(v) => { #assert(v == 8); }, .Err(_) => { #assert(false); }, }
+    match (twice(-4)) { .Ok(_) => { #assert(false); }, .Err(e) => { #assert(e == .low); }, }
+}

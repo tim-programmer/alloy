@@ -1,0 +1,1 @@
+<!DOCTYPE device [<!ENTITY a "aaaaaaaaaa"><!ENTITY b "&a;&a;&a;">]><device>&b;</device>

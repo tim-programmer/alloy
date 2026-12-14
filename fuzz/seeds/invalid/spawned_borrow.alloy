@@ -1,0 +1,4 @@
+// error: a spawned task cannot borrow from its caller
+#executor(1);
+#async f :: (x: &u32) { await yield(); }
+g :: () { x: u32 = 1; _ := task_spawn(f(&x)); }
