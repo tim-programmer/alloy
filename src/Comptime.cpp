@@ -289,6 +289,13 @@ class Evaluator {
     }
     if (n.kind == "widen")
       return scalar(expr(frame, c[1]).zextOrTrunc(width(id, a.types[id])));
+    if (n.kind == "narrow") {
+      auto value = expr(frame, c[1]);
+      auto bits = width(id, a.types[id]);
+      if (value.getActiveBits() > bits)
+        fail(id, "value does not fit in narrower type");
+      return scalar(value.zextOrTrunc(bits));
+    }
     if (n.kind == "literal") {
       auto bits = width(id, a.types[id]);
       if (floating(id)) {

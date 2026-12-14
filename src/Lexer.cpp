@@ -1,10 +1,14 @@
 #include "Frontend.h"
 #include <algorithm>
+#include <charconv>
 
 namespace alloy {
 static bool digit(char c) { return c >= '0' && c <= '9'; }
 static bool letter(char c) {
   return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+}
+static bool hex(char c) {
+  return digit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
 }
 static bool word(char c) { return letter(c) || digit(c); }
 
@@ -37,6 +41,13 @@ std::string decodeString(Text text) {
       case 't':
         ch = '\t';
         break;
+      case 'x': {
+        unsigned value = 0;
+        std::from_chars(&text[i + 1], &text[i + 1] + 2, value, 16);
+        ch = char(value);
+        i += 2;
+        break;
+      }
       }
     }
     bytes += ch;
@@ -93,7 +104,7 @@ std::vector<Token> lex(Text input, Diagnostics &diag, bool comments) {
       if (c == '0' && peek() == 'x') {
         ++i;
         size_t first = i;
-        while (digit(peek()) || Text("abcdefABCDEF").contains(peek()))
+        while (hex(peek()))
           ++i;
         valid = i != first;
       } else {
@@ -134,7 +145,13 @@ std::vector<Token> lex(Text input, Diagnostics &diag, bool comments) {
           ++i;
           if (i == input.size() || peek() == '\n' || peek() == '\r')
             break;
-          if (!Text("nrt0\\\"").contains(peek()))
+          if (peek() == 'x') {
+            if (hex(peek(1)) && hex(peek(2)))
+              i += 2;
+            else
+              diag.error(input.substr(i - 1, 2),
+                         "\\x needs two hexadecimal digits");
+          } else if (!Text("nrt0\\\"").contains(peek()))
             diag.error(input.substr(i - 1, 2), "invalid escape");
         }
         ++i;

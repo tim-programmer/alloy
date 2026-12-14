@@ -194,6 +194,8 @@ struct Analysis {
   std::map<Id, std::vector<uint64_t>> tables;
   // Results other than scalars and flat arrays of them.
   std::map<Id, Folded> statics;
+  // Borrows of a trait object, as in &mut *object.
+  std::set<Id> reborrows;
 };
 void checkBorrows(const Tree &tree, const Analysis &analysis,
                   Diagnostics &diag);

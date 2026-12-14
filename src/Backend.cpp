@@ -2038,6 +2038,8 @@ class Backend {
       finishTemps(first);
       return value;
     }
+    if (a.reborrows.contains(id))
+      return expr(nodes[c[0]].children[0]);
     if (n.kind == "unary" && (op == "&" || op == "&mut"))
       return address(c[0]);
     if (n.kind == "elements" || n.kind == "construct") {
@@ -2093,6 +2095,15 @@ class Backend {
     }
     if (n.kind == "widen")
       return b.CreateZExtOrTrunc(expr(c[1]), type(id));
+    if (n.kind == "narrow") {
+      auto x = expr(c[1]);
+      unsigned from = x->getType()->getIntegerBitWidth();
+      unsigned to = type(id)->getIntegerBitWidth();
+      if (to < from)
+        guard(id, b.CreateICmpUGT(x, b.getInt(APInt::getLowBitsSet(from, to))),
+              "value does not fit in narrower type");
+      return b.CreateZExtOrTrunc(x, type(id));
+    }
     if (n.kind == "atomic")
       return atomicAccess(id);
     if (n.kind == "hardware")

@@ -18,17 +18,5 @@ field_write :: (word: u32, offset: u32, width: u32, value: u32) -> Option(u32) {
     return .Some((word & ~mask) | (value << offset));
 }
 
-/// The low eight bits. Testing each bit needs no narrowing conversion, and
-/// optimized builds reduce it to one instruction.
-low_byte :: (word: u32) -> u8 {
-    mut byte: u8 = 0;
-    if ((word & 1) != 0) { byte |= 1; }
-    if ((word & 2) != 0) { byte |= 2; }
-    if ((word & 4) != 0) { byte |= 4; }
-    if ((word & 8) != 0) { byte |= 8; }
-    if ((word & 16) != 0) { byte |= 16; }
-    if ((word & 32) != 0) { byte |= 32; }
-    if ((word & 64) != 0) { byte |= 64; }
-    if ((word & 128) != 0) { byte |= 128; }
-    return byte;
-}
+/// The low eight bits. Use `narrow(u8, word)` if the others must be zero.
+low_byte :: (word: u32) -> u8 { return narrow(u8, word & 0xFF); }

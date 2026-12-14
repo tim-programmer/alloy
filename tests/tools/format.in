@@ -35,6 +35,11 @@ calc :: (a:i32,b:&mut i32) -> i32{
         if(x==1){*b=x;}else{
       b . x=2;
       }
+   if(x==1){y=2;}   else   if( x==2 ){y=3;}
+   else{y=4;}
+   if(x==3){y=narrow( u8,x );}
+   else
+   if(x==4){send( &mut   * d,"\xA5\x5a" );}
    for(i in 0 .. n-1){x+=i;}for( b in & mut data[ .. 2]){*b=0;}
    while(a<b){x+=1;if(x==3){continue ;}
 

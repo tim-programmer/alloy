@@ -812,6 +812,8 @@ class Checker {
     else if (!v.writable)
       error(id, "cannot modify an immutable location");
   }
+  // The operand of the innermost & or &mut being checked.
+  Id borrowed = 0;
   Value unary(Id id, Type hint) {
     auto &n = nodes[id];
     Id arg = n.children[0];
@@ -825,6 +827,8 @@ class Checker {
         analysis.soaRows[id] = analysis.soaRows.at(arg);
       return value;
     }
+    if (op == "&" || op == "&mut")
+      borrowed = arg;
     Value v = op == "-" && nodes[arg].kind == "literal"
                   ? literal(arg, hint, true)
                   : expr(arg, op == "-" || op == "~" ? hint : 0);
@@ -833,6 +837,12 @@ class Checker {
     if (!v.type)
       return {};
     auto s = shapes[v.type];
+    if (s.name == "dyn") {
+      if (op == "&mut")
+        writable(arg, v);
+      analysis.reborrows.insert(id);
+      return {intern(op == "&" ? "&dyn" : "&mut dyn", 0, 0, false, s.trait)};
+    }
     if (op == "&" || op == "&mut") {
       if (analysis.soaRows.contains(arg))
         return error(
@@ -844,6 +854,13 @@ class Checker {
       return {intern(op, v.type)};
     }
     if (op == "*") {
+      if (dynamicRef(s.name)) {
+        if (borrowed != id)
+          return error(id, "a trait object can only be borrowed again, as in "
+                           "&mut *object");
+        return {intern("dyn", 0, 0, false, s.trait), true,
+                s.name == "&mut dyn" && !v.shared};
+      }
       if (!pointer(s.name) && !reference(s.name))
         return error(id, "expected pointer or reference");
       if (pointer(s.name) && !unsafe)
@@ -1031,7 +1048,8 @@ class Checker {
       return error(id, "expression nesting limit exceeded");
     llvm::SaveAndRestore guard(depth, depth + 1);
     auto &n = nodes[id];
-    if (n.kind == "widen") {
+    if (n.kind == "widen" || n.kind == "narrow") {
+      bool narrow = n.kind == "narrow";
       auto dst = type(n.children[0]);
       auto src = expr(n.children[1]);
       auto bits = [&](Type t) {
@@ -1043,8 +1061,11 @@ class Checker {
                : name == "usize" ? analysis.pointerBits()
                                  : 0u;
       };
-      if (!bits(src.type) || bits(dst) < bits(src.type))
-        return error(id, "widen requires unsigned integers without narrowing");
+      if (!bits(src.type) || !bits(dst) ||
+          (narrow ? bits(dst) > bits(src.type) : bits(dst) < bits(src.type)))
+        return error(
+            id, narrow ? "narrow requires unsigned integers without widening"
+                       : "widen requires unsigned integers without narrowing");
       return {dst, false, false, src.constant};
     }
     if (n.kind == "propagate") {

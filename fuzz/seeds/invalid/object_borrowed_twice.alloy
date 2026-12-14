@@ -1,0 +1,4 @@
+// error: access conflicts with an active borrow
+#trait Device { next :: (d: &mut Self) -> u32; }
+both :: (a: &mut dyn Device, b: &mut dyn Device) {}
+f :: (d: &mut dyn Device) { both(&mut *d, &mut *d); }

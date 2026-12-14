@@ -227,13 +227,15 @@ class Parser {
       auto value = expression();
       expect(")");
       left = node(start, "exchange", {}, {place, value});
-    } else if (layout.empty() && at() == "widen" && at(1) == "(") {
+    } else if (layout.empty() && (at() == "widen" || at() == "narrow") &&
+               at(1) == "(") {
+      auto conversion = at();
       pos += 2;
       auto target = type();
       expect(",");
       auto arg = expression();
       expect(")");
-      left = node(start, "widen", {}, {target, arg});
+      left = node(start, conversion, {}, {target, arg});
     } else if (layout.empty() && at(1) == "(" &&
                (at() == "size_of" || at() == "align_of" ||
                 at() == "offset_of" || at() == "field_count")) {
@@ -922,7 +924,7 @@ class Parser {
       std::vector<Id> parts{
           condition, keyword == "while" ? repeated(Loop::Runtime) : block()};
       if (keyword == "if" && eat("else"))
-        parts.push_back(block());
+        parts.push_back(at() == "if" ? chained() : block());
       return node(start, keyword, {}, std::move(parts));
     }
     Id lhs = expression();
@@ -936,6 +938,13 @@ class Parser {
     }
     expect(";");
     return node(start, "expr", {}, {lhs});
+  }
+  // `else if` is short for a block that only holds the second `if`.
+  Id chained() {
+    Guard guard(*this);
+    size_t start = pos;
+    auto next = statement();
+    return node(start, "block", {}, {next});
   }
   Id repeated(Loop kind) {
     llvm::SaveAndRestore inside(loop, kind);

@@ -6,6 +6,7 @@
 #include <fstream>
 #include <libxml/parser.h>
 #include <llvm/ADT/StringExtras.h>
+#include <llvm/Support/JSON.h>
 #include <llvm/Support/SaveAndRestore.h>
 #include <memory>
 #include <set>
@@ -682,6 +683,8 @@ class Generator {
   Bytes quote(Id id, const Blob &s) {
     charge(id, 2 * s.size() + 2);
     auto result = std::make_shared<Blob>(1, '"');
+    // Source text stays readable and valid UTF-8.
+    bool utf8 = llvm::json::isUTF8(llvm::StringRef(s.data(), s.size()));
     for (char ch : s) {
       switch (ch) {
       case '\n':
@@ -701,7 +704,12 @@ class Generator {
         *result += '\\';
         [[fallthrough]];
       default:
-        *result += ch;
+        if (llvm::isPrint(ch) || (utf8 && (ch & 0x80)))
+          *result += ch;
+        else {
+          charge(id, 2);
+          *result += "\\x" + llvm::utohexstr(uint8_t(ch), true, 2);
+        }
       }
     }
     *result += '"';

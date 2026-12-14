@@ -29,6 +29,7 @@ that Alloy offers.
 | Parameter | `source: &mut S` with `S: ByteSource` | `source: &mut dyn ByteSource` |
 | Read | `source_read(&mut *source)` | `read_result(source.poll_read())` |
 | Write | `sink_write(&mut *sink, byte)` | `write_result(sink.poll_write(byte))` |
+| Pass it on and keep it | `f(&mut *source)` | `f(&mut *source)` |
 | Machine code | One copy per type, direct calls | One copy, calls through a table |
 | [Stack bounds](projects.md#unknown-bounds) | Known | Unknown without `--assume-stack` |
 
@@ -248,11 +249,11 @@ results in bytes with LLVM 23. The stack bound includes one exception.
 
 | Image | Level | In RAM, RAM | In flash, flash | In flash, RAM | Stack |
 |---|---|---|---|---|---|
-| Polled | `-O0` | 17568 | 18604 | 16 | 2972 |
+| Polled | `-O0` | 17360 | 18396 | 16 | 2972 |
 | | `-O2` | 4448 | 5488 | 16 | 932 |
 | | `-Os` | 3192 | 4228 | 16 | 940 |
 | | `-Oz` | 3008 | 4044 | 16 | 796 |
-| Interrupts | `-O0` | 20772 | 20772 | 356 | 3260 |
+| Interrupts | `-O0` | 20564 | 20564 | 356 | 3260 |
 | | `-O2` | 6276 | 6288 | 356 | 1000 |
 | | `-Os` | 5156 | 5156 | 356 | 1048 |
 | | `-Oz` | 4884 | 4896 | 356 | 908 |

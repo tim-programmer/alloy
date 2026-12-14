@@ -70,7 +70,8 @@ this. The checker conservatively assumes a loop may execute zero times.
   integer type from a declaration, return, call, assignment or binary operand.
 - Floats default to `f64`. An `f` suffix selects `f32`. An unsuffixed float can
   also take an expected `f32` type. Typed numeric values require matching
-  types. There is no automatic widening or narrowing.
+  types. There is no automatic widening or narrowing. Use
+  [`widen` and `narrow`](#convert-integers).
 - Strings have type `[]u8`. The literal `null` needs a raw pointer context.
   A pointer to `void` is permitted but cannot be dereferenced.
 - The checker accepts literals, constants and supported unary and binary
@@ -179,17 +180,18 @@ block       = "{" {statement} "}" ;
 statement   = declaration | "defer" expr ";" | "return" [expr] ";" | ("#unsafe" | "critical") block
             | "match" "(" expr ")" "{" arm {"," arm} [","] "}"
             | "#assert" "(" expr ")" ";" | "#trap" "(" string ")" ";"
-            | "if" "(" expr ")" block ["else" block]
+            | conditional
             | "while" "(" expr ")" block | ("break" | "continue") ";"
             | "for" "(" name "in" (expr ".." expr | "&" ["mut"] unary) ")" block
             | expr [("=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=" | "<<<=" | ">>>=") expr] ";" ;
+conditional = "if" "(" expr ")" block ["else" (block | conditional)] ;
 expr        = unary {binary unary} ;
 unary       = await | ("#run" | "~" | "-" | "!" | "*" | "&" ["mut"] | "#unsafe") unary
             | primary {postfix} ;
 await       = "await" (name "(" [expr {"," expr}] ")" | "until" "(" name "," expr ")"
             | "yield" "(" ")") {postfix} ;
 primary     = name | integer | float | string | "true" | "false" | "null"
-            | "#exchange" "(" expr "," expr ")" | "widen" "(" type "," expr ")" | "dyn" "(" name "," expr ")"
+            | "#exchange" "(" expr "," expr ")" | ("widen" | "narrow") "(" type "," expr ")" | "dyn" "(" name "," expr ")"
             | "." name ["(" expr ")"]
             | name ["(" argument {"," argument} ")"] "." "{" [expr {"," expr} [","]] "}"
             | [layout] "[" [expr {"," expr} [","]] "]"
@@ -425,6 +427,12 @@ and out-of-bounds ranges fail before pointer arithmetic. Arrays and
 slices expose `.len`. A string literal is an immutable `[]u8` whose length
 counts bytes after decoding escapes, including embedded zero bytes.
 
+| Escape | Byte |
+|---|---|
+| `\n` `\r` `\t` `\0` | Line feed, carriage return, tab, zero |
+| `\"` `\\` | The character itself |
+| `\xA5` | Any byte, with exactly two hexadecimal digits |
+
 Slices borrow their backing storage. Exclusive slices require writable
 storage. SoA rows cannot form contiguous slices. See
 [slices.alloy](../examples/slices.alloy).
@@ -613,6 +621,17 @@ can call methods taking `&Self`. An exclusive `&mut dyn Counter` can also
 call methods taking `&mut Self`. Calling a method borrows the receiver.
 Passing the exclusive object by value moves it. The original borrow
 must remain valid for the object's lifetime, including across returns.
+
+Passing an exclusive object to a function moves it. To keep it, lend it with
+`&mut *object`, or with `&*object` as a shared one. The original is usable again
+after the last use of the borrow, as with other references.
+
+```alloy
+advance_twice :: (c: &mut dyn Counter) -> u32 {
+    first := advance(&mut *c);
+    return first + advance(c);
+}
+```
 
 An object occupies two pointers, one to the borrowed value and one to a
 read-only table of functions shared by each trait and concrete type pair.
@@ -869,9 +888,21 @@ storage and require no allocation.
 | [time](../std/time.alloy) | `ticks_since` for a wrapping u32 counter and `systick_reload` for an exact tick rate |
 
 Field operations, big-endian reads and reload calculations return
-`Option(u32)` to report invalid requests. The built-in `widen(u32, byte)`
-zero-extends unsigned integers. Both types must be unsigned and the
-destination must be at least as wide as the source on the selected target.
+`Option(u32)` to report invalid requests.
+
+### Convert integers
+
+```alloy
+word := widen(u32, byte);
+low := narrow(u8, word & 0xFF);
+```
+
+`widen` zero-extends and cannot fail. `narrow` traps if the value does not fit,
+and in `#run` it fails compilation. Both work with unsigned integers only. The
+destination of `widen` must be at least as wide as the source on the selected
+target, and that of `narrow` at most as wide. The optimizer removes the check if
+it can see that the value fits, as above. `low_byte(word)` is short for the
+second line.
 
 ## Reflection
 

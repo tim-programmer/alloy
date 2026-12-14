@@ -1,0 +1,90 @@
+"""else if, byte escapes, narrow and repeated borrows of a trait object."""
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+
+compiler = Path(sys.argv.pop(1)).resolve()
+repo = Path(__file__).resolve().parents[1]
+target = "--target=thumbv8m.main-none-eabi"
+DEVICE = """#trait Device { next :: (d: &mut Self) -> u32; }
+C :: struct { n: u32; } c_next :: (c: &mut C) -> u32 { return c.n; } #impl Device for C { next = c_next; }
+both :: (a: &mut dyn Device, b: &mut dyn Device) {} use :: (d: &mut dyn Device) {} look :: (d: &dyn Device) {}
+"""
+conflict = "access conflicts with an active borrow"
+only = "a trait object can only be borrowed again"
+digits = r"\x needs two hexadecimal digits"
+rejected = {
+    "two at once": ("both(&mut *d, &mut *d);", conflict),
+    "original while lent": ("a := &mut *d; d.next(); a.next();", conflict),
+    "original moved while lent": ("a := &mut *d; use(d); a.next();", conflict),
+    "exclusive while shared": ("a := &*d; use(&mut *d); look(a);", conflict),
+    "after a move": ("use(d); use(&mut *d);", "use of moved value"),
+    "value": ("x := *d;", only),
+    "call": ("(*d).next();", only),
+    "assignment": ("*d = *d;", only),
+}
+sources = {
+    "shared to exclusive": (DEVICE + "f :: (d: &dyn Device) { use(&mut *d); }", "cannot modify an immutable location"),
+    "no digits": (r'X :: "\x";', digits),
+    "one digit": (r'X :: "\x4";', digits),
+    "wrong digit": (r'X :: "\x4g";', digits),
+    "unterminated": (r'X :: "\x41;', "unterminated string"),
+    "missing else": ("f :: (a: bool) -> u32 { if (a) { return 1; } else if (!a) { return 2; } }",
+                     "not all paths return a value"),
+    "condition": ("f :: (a: bool) { if (a) {} else if (1) {} }", "expected bool, found i32"),
+    "else while": ("f :: (a: bool) { if (a) {} else while (a) {} }", "expected '{'"),
+    "long chain": ("f :: (a: bool) { if (a) {}" + " else if (a) {}" * 400 + " }", "nesting limit exceeded"),
+    "narrow to wider": ("f :: (x: u32) -> u64 { return narrow(u64, x); }", "without widening"),
+    "narrow signed": ("f :: (x: i32) -> i8 { return narrow(i8, x); }", "requires unsigned integers"),
+    "narrow at compile time": ("X :: #run narrow(u8, f()); f :: () -> u32 { return 256; }",
+                               "value does not fit in narrower type"),
+}
+
+
+class Syntax(unittest.TestCase):
+    def run_tool(self, *args, text=None, code=0):
+        result = subprocess.run([compiler, *args], input=text, text=True, capture_output=True, timeout=60)
+        self.assertEqual(result.returncode, code, (text, result))
+        return result.stdout + result.stderr
+
+    def test_values(self):
+        self.assertIn("4 passed, 0 failed", self.run_tool("test", repo / "tests/syntax.alloy"))
+
+    def test_rejected(self):
+        cases = {name: (DEVICE + "f :: (d: &mut dyn Device) { " + body + " }", error)
+                 for name, (body, error) in rejected.items()} | sources
+        for name, (source, error) in cases.items():
+            with self.subTest(name):
+                self.assertIn(error, self.run_tool("check", "-", text=source, code=1))
+
+    def test_narrow_traps(self):
+        for value, code in ((255, 0), (256, 1), (0xFFFFFFFF, 1)):
+            source = f"#test t :: () {{ x: u32 = {value}; #assert(narrow(u8, x) == 255); }}"
+            output = self.run_tool("test", "-", text=source, code=code)
+            self.assertEqual("value does not fit in narrower type" in output, code == 1)
+        # usize has the width of the target.
+        source = "f :: (x: u64) -> usize { return narrow(usize, x); }"
+        self.assertNotIn("icmp", self.run_tool("ir", "-", text=source))
+        self.assertIn("icmp ugt i64", self.run_tool("ir", target, "-", text=source))
+
+    def test_low_byte(self):
+        """The check of a masked value disappears."""
+        source = f'#import "{repo}/std/bits.alloy"; f :: (x: u32) -> u8 {{ return low_byte(x); }}'
+        with tempfile.TemporaryDirectory() as tmp:
+            for level in ("-O1", "-O2", "-Os", "-Oz"):
+                self.run_tool("object", level, target, "-", Path(tmp) / "a.o", text=source)
+                code = subprocess.check_output(["llvm-objdump", "-d", "--no-show-raw-insn", Path(tmp) / "a.o"], text=True)
+                body = code.split("<f>:")[1].split("<")[0]
+                self.assertEqual(re.findall(r":\s+(\w+)", body), ["uxtb", "bx"], (level, code))
+
+    def test_generated_source(self):
+        """Bytes that are no text are escaped again when inserted."""
+        source = r'#run { #insert "X: []u8 : " + quote("\xA5\x01") + ";"; }'
+        self.assertIn(r'"\xa5\x01"', self.run_tool("expand", "-", text=source))
+
+
+if __name__ == "__main__":
+    unittest.main()

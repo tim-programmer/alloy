@@ -134,11 +134,10 @@ run :: (s: &mut Service, port: &mut ScriptPort, start: u32, steps: u32) -> u32 {
     mut port := script_port();
     ask(&mut port, REQUEST_READ, 1);
     port.input[port.arrived - 1] ^= 1;
-    too_long: [5]u8 = [0xA5, 0x5A, 0xFF, 1, 2];
-    script_add(&mut port, too_long[..]);
+    // This length is above the limit.
+    script_add(&mut port, "\xA5\x5A\xFF\x01\x02");
     // A valid frame without a valid request.
-    empty: [7]u8 = [0xA5, 0x5A, 0, 0xD2, 0x02, 0xEF, 0x8D];
-    script_add(&mut port, empty[..]);
+    script_add(&mut port, "\xA5\x5A\x00\xD2\x02\xEF\x8D");
     ask(&mut port, REQUEST_READ, 2);
     #assert(run(&mut s, &mut port, 0, 30) == 1 && s.counters.rejected == 3);
     mut client := client_new();
