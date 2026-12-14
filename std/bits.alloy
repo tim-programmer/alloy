@@ -1,4 +1,6 @@
-// Reject invalid fields and values that would lose high bits.
+//! Bit fields in 32-bit words.
+
+/// Reject invalid fields and values that would lose high bits.
 field_mask :: (offset: u32, width: u32) -> Option(u32) {
     if (width == 0 || width > 32 || offset > 32 - width) { return .None; }
     all: u32 = 0xFFFFFFFF;
@@ -16,8 +18,8 @@ field_write :: (word: u32, offset: u32, width: u32, value: u32) -> Option(u32) {
     return .Some((word & ~mask) | (value << offset));
 }
 
-// The low eight bits. Testing each bit needs no narrowing conversion, and
-// optimized builds reduce it to one instruction.
+/// The low eight bits. Testing each bit needs no narrowing conversion, and
+/// optimized builds reduce it to one instruction.
 low_byte :: (word: u32) -> u8 {
     mut byte: u8 = 0;
     if ((word & 1) != 0) { byte |= 1; }

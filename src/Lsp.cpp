@@ -112,7 +112,7 @@ struct Session {
     tree = loadImports(std::move(tree), path, target, diag);
     if (diag.errors)
       return;
-    if (std::filesystem::path(path).filename() == "build.alloy") {
+    if (isBuildScript(path)) {
       BuildPlan plan{};
       runGenerators(tree, diag, target, &plan);
       return;
@@ -127,6 +127,18 @@ struct Session {
     tree = expand(std::move(tree), diag, target);
     if (!diag.errors)
       analysis = check(tree, diag, target);
+    if (!diag.errors)
+      for (auto &f : lint(tokens, tree, analysis)) {
+        Object item{{"range", wordRange(f.span, 1)},
+                    {"source", "alloy"},
+                    {"severity", 2},
+                    {"code", f.rule.data()},
+                    {"message", f.message}};
+        // Editors can fade out what has no effect.
+        if (f.rule != "redundant-mut")
+          item["tags"] = Array{1};
+        diagnostics.push_back(std::move(item));
+      }
     tree.nodes.insert(tree.nodes.end(), traits.begin(), traits.end());
   }
 
@@ -321,6 +333,7 @@ struct Server {
                                          {"hoverProvider", true},
                                          {"definitionProvider", true},
                                          {"documentSymbolProvider", true},
+                                         {"documentFormattingProvider", true},
                                          {"completionProvider", Object{}}}}});
     if (method == "shutdown") {
       stopped = true;
@@ -360,6 +373,23 @@ struct Server {
     }
     if (!docs.contains(path))
       return reply(nullptr);
+    if (method == "textDocument/formatting") {
+      SourceMgr source;
+      auto &text = docs.at(path);
+      auto buffer = MemoryBuffer::getMemBufferCopy(text, path);
+      Text input = buffer->getBuffer();
+      source.AddNewSourceBuffer(std::move(buffer), {});
+      Diagnostics quiet{source};
+      quiet.silent = true;
+      auto result = format(input, quiet);
+      // Broken code stays as it is. Its errors are already on display.
+      if (!result || *result == text)
+        return reply(Array{});
+      auto lines = unsigned(std::ranges::count(text, '\n'));
+      return reply(Array{Object{{"range", Object{{"start", point(0, 0)},
+                                                 {"end", point(lines + 1, 0)}}},
+                                {"newText", *result}}});
+    }
     if (method == "textDocument/hover" || method == "textDocument/definition" ||
         method == "textDocument/completion" ||
         method == "textDocument/documentSymbol") {

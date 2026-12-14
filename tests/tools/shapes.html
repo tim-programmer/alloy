@@ -1,0 +1,78 @@
+<body>
+<nav><a href="../index.html">All modules</a></nav>
+<h1>shapes.alloy</h1>
+<h2>Types</h2>
+<article id="Square">
+<h3>Square</h3>
+<pre>Square :: struct</pre>
+<p>Four equal sides.</p>
+<h4>Fields</h4>
+<dl>
+<dt><code>side: u32</code></dt>
+<dd><p>Length of one side.</p>
+</dd>
+<dt><code>#units(&quot;mm&quot;) color: <a href="#Color">Color</a></code></dt>
+<dd></dd>
+</dl>
+<h4>Implementations</h4>
+<ul><li><code><a href="#Area-for-Square">Area for Square</a></code></li>
+</ul>
+<p class="dim">Line 10</p>
+</article>
+<article id="Color">
+<h3>Color</h3>
+<pre>Color :: enum u8</pre>
+<h4>Variants</h4>
+<dl>
+<dt><code>green = 1</code></dt>
+<dd><p>Like grass.</p>
+</dd>
+<dt><code>red</code></dt>
+<dd></dd>
+</dl>
+<p class="dim">Line 16</p>
+</article>
+<article id="Token">
+<h3>Token<span class="tag">opaque</span></h3>
+<pre>#opaque Token :: struct</pre>
+<p>Cannot be made elsewhere.</p>
+<p class="dim">Only its own module can construct it or use its fields.</p>
+<p class="dim">Line 23</p>
+</article>
+<h2>Traits</h2>
+<article id="Area">
+<h3>Area</h3>
+<pre>#trait Area</pre>
+<p>Anything with a surface.</p>
+<h4>Methods</h4>
+<dl>
+<dt><code>area :: (shape: &amp;Self) -&gt; u32</code></dt>
+<dd><p>In square units.</p>
+</dd>
+<dt><code>empty :: (shape: &amp;Self) -&gt; bool</code><span class="tag">default</span></dt>
+<dd><p>Has a default.</p>
+</dd>
+</dl>
+<h4>Implementations</h4>
+<ul><li><code><a href="#Area-for-Square">Area for Square</a></code></li>
+</ul>
+<p class="dim">Line 2</p>
+</article>
+<h2>Implementations</h2>
+<article id="Area-for-Square">
+<h3>Area for Square</h3>
+<pre>#impl <a href="#Area">Area</a> for <a href="#Square">Square</a></pre>
+<p>The usual formula.</p>
+<dl>
+<dt><code>area = <a href="#square_area">square_area</a></code></dt>
+</dl>
+<p class="dim">Line 28</p>
+</article>
+<h2>Functions</h2>
+<article id="square_area">
+<h3>square_area</h3>
+<pre>square_area :: (shape: &amp;<a href="#Square">Square</a>) -&gt; u32</pre>
+<p class="dim">Line 25</p>
+</article>
+</body>
+</html>

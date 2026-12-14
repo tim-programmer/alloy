@@ -9,7 +9,7 @@ square :: (x: i32) -> i32 {
 }
 
 main :: () -> i32 {
-    scale := 32.0f;
+    _scale := 32.0f;
     start: i32 = 12;
     mut count := start;
     while (count < LIMIT) {

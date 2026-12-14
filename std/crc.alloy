@@ -1,4 +1,6 @@
-// CRC-32/ISO-HDLC, reflected polynomial. No lookup table in flash.
+//! Checksums.
+
+/// CRC-32/ISO-HDLC, reflected polynomial. No lookup table in flash.
 crc32 :: (data: []u8) -> u32 {
     mut crc: u32 = 0xFFFFFFFF;
     mut i: usize = 0;

@@ -3,7 +3,7 @@ project(Alloy LANGUAGES C CXX)
 find_package(LLVM REQUIRED CONFIG)
 find_package(LibXml2 REQUIRED)
 message(STATUS "LLVM ${LLVM_PACKAGE_VERSION}")
-add_executable(alloyc src/main.cpp src/Diagnostics.cpp src/Packages.cpp src/Lsp.cpp src/Size.cpp src/Cache.cpp src/Stack.cpp src/Project.cpp src/Imports.cpp src/Expand.cpp src/Generator.cpp src/Lexer.cpp src/Parser.cpp src/Sema.cpp src/Ownership.cpp src/Borrow.cpp src/Calls.cpp src/Comptime.cpp src/Backend.cpp)
+add_executable(alloyc src/main.cpp src/Diagnostics.cpp src/Packages.cpp src/Lsp.cpp src/Size.cpp src/Format.cpp src/Files.cpp src/Lint.cpp src/Doc.cpp src/Cache.cpp src/Stack.cpp src/Project.cpp src/Imports.cpp src/Expand.cpp src/Generator.cpp src/Lexer.cpp src/Parser.cpp src/Sema.cpp src/Ownership.cpp src/Borrow.cpp src/Calls.cpp src/Comptime.cpp src/Backend.cpp)
 find_library(ALLOY_CLANG NAMES clang HINTS ${LLVM_LIBRARY_DIRS} REQUIRED)
 target_link_libraries(alloyc PRIVATE ${ALLOY_CLANG} LibXml2::LibXml2)
 target_compile_features(alloyc PRIVATE cxx_std_23)
@@ -67,6 +67,8 @@ if(BUILD_TESTING)
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/async.py $<TARGET_FILE:alloyc>)
   add_test(NAME stack COMMAND Python3::Interpreter
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/stack.py $<TARGET_FILE:alloyc>)
+  add_test(NAME tools COMMAND Python3::Interpreter
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools.py $<TARGET_FILE:alloyc>)
   add_test(NAME cache COMMAND Python3::Interpreter
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/cache.py $<TARGET_FILE:alloyc>)
   add_test(NAME traits COMMAND Python3::Interpreter

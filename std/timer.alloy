@@ -1,4 +1,5 @@
-// Time for tasks, counted in ticks. A timer interrupt calls timer_advance.
+//! Time for tasks, counted in ticks. A timer interrupt calls timer_advance.
+
 #import "time.alloy";
 
 #event timer_tick;
@@ -9,8 +10,8 @@ timer_advance :: () {
     event_signal(timer_tick);
 }
 
-// Waits for at least this many further ticks. The first may already be
-// partly over.
+/// Waits for at least this many further ticks. The first may already be
+/// partly over.
 #async sleep :: (ticks: u32) {
     start := atomic_load(timer_now);
     await until(timer_tick, ticks_since(atomic_load(timer_now), start) >= ticks);

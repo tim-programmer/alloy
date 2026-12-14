@@ -1,10 +1,10 @@
-// Typed registers and field constants from a CMSIS-SVD description.
-// Everything here runs on the build host. See docs/svd.md for the supported
-// subset. Anything outside it stops the build instead of being guessed.
+//! Typed registers and field constants from a CMSIS-SVD description.
+//! Everything here runs on the build host. See docs/svd.md for the supported
+//! subset. Anything outside it stops the build instead of being guessed.
 
 #meta svd_has :: (node, name) { return xml_children(node, name).len != 0; }
 
-// Decimal, 0x hexadecimal and # or 0b binary numbers.
+/// Decimal, 0x hexadecimal and # or 0b binary numbers.
 #meta svd_number :: (value) {
     mut digits := lower(value);
     if (digits.len > 1 && digits[0] == 43) { digits = digits[1..]; }
@@ -20,8 +20,8 @@
     return number;
 }
 
-// The first node that has the property wins. Returns an empty list if none
-// does, so callers decide whether it is required.
+/// The first node that has the property wins. Returns an empty list if none
+/// does, so callers decide whether it is required.
 #meta svd_find :: (nodes, name) {
     for node in nodes {
         if (svd_has(node, name)) { return [xml_text(node, name)]; }
@@ -45,8 +45,8 @@
     return found[0];
 }
 
-// The node of a derivation chain that holds the registers or fields. Merging
-// two lists is ambiguous, so only one node may have its own.
+/// The node of a derivation chain that holds the registers or fields. Merging
+/// two lists is ambiguous, so only one node may have its own.
 #meta svd_holder :: (chain, kinds) {
     mut found := [];
     for node in chain {
@@ -58,8 +58,8 @@
     return found;
 }
 
-// Find a derivedFrom target and the element that contains it. A plain name
-// is a sibling, a dotted path starts at a peripheral.
+/// Find a derivedFrom target and the element that contains it. A plain name
+/// is a sibling, a dotted path starts at a peripheral.
 #meta svd_resolve :: (device, kind, path, siblings) {
     parts := split(path, ".");
     last := parts.len - 1;
@@ -84,7 +84,7 @@
     return xml_child(found[0], kind);
 }
 
-// The node followed by everything it derives from, nearest first.
+/// The node followed by everything it derives from, nearest first.
 #meta svd_derive :: (device, kind, node, parent) {
     mut chain := [node];
     mut at := node;
@@ -130,7 +130,7 @@
     return labels;
 }
 
-// Names and offsets of each array element, or of the node itself.
+/// Names and offsets of each array element, or of the node itself.
 #meta svd_instances :: (chain) {
     node := chain[0];
     name := xml_text(node, "name");
@@ -151,7 +151,7 @@
     return out;
 }
 
-// Every register as [name, address, own chain, enclosing nodes].
+/// Every register as [name, address, own chain, enclosing nodes].
 #meta svd_collect :: (device, inside, around, address, prefix) {
     mut out := [];
     for node in xml_children(inside, "register") {
@@ -173,7 +173,7 @@
     return out;
 }
 
-// Bit 0 permits reads, bit 1 writes, and bit 2 marks a single write.
+/// Bit 0 permits reads, bit 1 writes, and bit 2 marks a single write.
 #meta svd_access :: (value) {
     if (value == "read-only") { return 1; }
     if (value == "write-only") { return 2; }
@@ -183,7 +183,7 @@
     #error("unsupported access " + value);
 }
 
-// Offset and width from any of the three SVD spellings.
+/// Offset and width from any of the three SVD spellings.
 #meta svd_position :: (own) {
     name := xml_text(own[0], "name");
     offset := svd_find(own, "bitOffset");
@@ -206,7 +206,7 @@
     return [low, high - low + 1];
 }
 
-// Fields as [name, offset, mask, access, write effect].
+/// Fields as [name, offset, mask, access, write effect].
 #meta svd_fields :: (device, own, access, effect, size) {
     mut out := [];
     holder := svd_holder(own, ["fields"]);
@@ -238,7 +238,7 @@
             if ((clash & mask) != 0) {
                 for other in out {
                     #assert((other[2] & mask) == 0 || (other[3] & allowed & 3) == 0,
-                            "overlapping fields " + name + " and " + other[0]);
+                        "overlapping fields " + name + " and " + other[0]);
                 }
             }
             out += [[name, offset, mask, allowed, writes]];
@@ -247,8 +247,8 @@
     return out;
 }
 
-// What a register may be declared as, given how writes to it behave.
-// Returns [declaration suffix, access] pairs.
+/// What a register may be declared as, given how writes to it behave.
+/// Returns [declaration suffix, access] pairs.
 #meta svd_views :: (name, access, fields, effect, view) {
     mut all := fields;
     if (fields.len == 0) { all = [["", 0, 0, access, effect]]; }
@@ -346,11 +346,11 @@
     return out;
 }
 
-// Declarations for a peripheral. Select registers by their generated name
-// without the peripheral prefix, optionally followed by ":read-only" or
-// ":write-only" to narrow the access. An empty list selects all of them.
-// The alias offset is added to the base address, for example to move from
-// the non-secure to the secure view of a peripheral.
+/// Declarations for a peripheral. Select registers by their generated name
+/// without the peripheral prefix, optionally followed by ":read-only" or
+/// ":write-only" to narrow the access. An empty list selects all of them.
+/// The alias offset is added to the base address, for example to move from
+/// the non-secure to the secure view of a peripheral.
 #meta svd_registers :: (device, peripheral, select, alias) {
     #assert(xml_text(device, "addressUnitBits") == "8", "expected byte addressing");
     peripherals := xml_child(device, "peripherals");

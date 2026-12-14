@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <llvm/ADT/STLFunctionalExtras.h>
 #include <llvm/Support/SourceMgr.h>
 #include <llvm/Support/raw_ostream.h>
 #include <map>
@@ -50,6 +51,7 @@ enum class Kind {
   String,
   Directive,
   Symbol,
+  Comment,
   End
 };
 struct Token {
@@ -58,7 +60,16 @@ struct Token {
 };
 bool isIdentifier(Text text);
 std::string decodeString(Text literal);
-std::vector<Token> lex(Text input, Diagnostics &diag);
+// Comments become tokens only on request, since the parser has no use for them.
+std::vector<Token> lex(Text input, Diagnostics &diag, bool comments = false);
+// Both work on one file without its imports. Nothing is returned if the file
+// has errors, which are reported.
+std::optional<std::string> format(Text input, Diagnostics &diag);
+// Joins tokens on one line with the usual spacing.
+std::string
+joinTokens(const std::vector<Token> &tokens,
+           llvm::function_ref<std::string(const Token &, size_t)> write);
+int formatFiles(const std::vector<std::string> &paths, bool check);
 
 using Id = size_t;
 struct Node {
@@ -223,6 +234,23 @@ int project(Tree &tree, Diagnostics &diag, Target target, Text path,
 Tree expand(Tree tree, Diagnostics &diag, Target target);
 Tree loadImports(Tree tree, Text path, Target target, Diagnostics &diag);
 Analysis check(const Tree &tree, Diagnostics &diag, Target target);
+// Rules have stable names. Only code written in the file itself is examined,
+// and only if the program instantiates it.
+struct Finding {
+  Text rule, span;
+  std::string message;
+};
+enum class Severity { Allow, Warning, Error };
+inline constexpr Text lintRules[] = {"redundant-mut", "unreachable-code",
+                                     "unused-local"};
+std::vector<Finding> lint(const std::vector<Token> &tokens, const Tree &tree,
+                          const Analysis &analysis);
+int lintFiles(const std::vector<std::string> &paths, Target target,
+              const std::map<Text, Severity> &levels);
+bool isBuildScript(Text path);
+// Writes one HTML page per file and an index.
+int documentFiles(const std::vector<std::string> &paths, Target target,
+                  const std::string &output);
 int generate(const Tree &tree, const Analysis &analysis, Diagnostics &diag,
              Text mode, Text output);
 } // namespace alloy

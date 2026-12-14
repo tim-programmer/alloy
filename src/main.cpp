@@ -1,6 +1,7 @@
 #include "Cache.h"
 #include "Frontend.h"
 #include "Packages.h"
+#include <algorithm>
 #include <charconv>
 #include <filesystem>
 #include <llvm/Support/FileSystem.h>
@@ -58,6 +59,76 @@ static int linkProgram(const ProjectOptions &options, std::string object,
   return runTool(args);
 }
 
+static bool selectTarget(Text name, Target &target) {
+  if (name == "thumbv7em-none-eabi")
+    target = Target::CortexM4;
+  else if (name == "thumbv8m.main-none-eabi")
+    target = Target::CortexM33;
+  else if (name == "riscv32-unknown-elf")
+    target = Target::RV32IM;
+  else {
+    llvm::errs() << "unknown target: " << name << "\n";
+    return false;
+  }
+  return true;
+}
+
+// `lint` and `doc` work on many files and share their options.
+static int toolCommand(Text mode, int argc, char **argv) {
+  Target target = Target::Host;
+  std::map<Text, Severity> levels;
+  bool strict = false, valid = true;
+  std::string output;
+  int i = 2;
+  for (; i < argc && argv[i][0] == '-' && argv[i][1]; ++i) {
+    Text option = argv[i];
+    auto eq = option.find('=');
+    auto key = option.substr(0, eq);
+    auto value = eq == Text::npos ? Text{} : option.substr(eq + 1);
+    if (key == "--target" && target == Target::Host) {
+      if (!selectTarget(value, target))
+        return 2;
+    } else if (mode == "doc" && key == "--output" && output.empty() &&
+               !value.empty())
+      output = value;
+    else if (mode == "lint" && option == "--warnings-as-errors")
+      strict = true;
+    else if (mode == "lint" &&
+             (key == "--allow" || key == "--warn" || key == "--error")) {
+      if (std::ranges::find(lintRules, value) == std::end(lintRules)) {
+        llvm::errs() << "unknown lint rule '" << value << "', expected";
+        for (auto rule : lintRules)
+          llvm::errs() << " " << rule;
+        llvm::errs() << "\n";
+        return 2;
+      }
+      levels[value] = key == "--allow"  ? Severity::Allow
+                      : key == "--warn" ? Severity::Warning
+                                        : Severity::Error;
+    } else
+      valid = false;
+  }
+  std::vector<std::string> paths(argv + i, argv + argc);
+  if (!valid || paths.empty()) {
+    llvm::errs() << (mode == "lint"
+                         ? "usage: alloyc lint [--target=TRIPLE] "
+                           "[--warnings-as-errors] [--allow=RULE] "
+                           "[--warn=RULE] [--error=RULE] "
+                           "{<file or directory>...|-}\n"
+                         : "usage: alloyc doc [--target=TRIPLE] "
+                           "[--output=DIRECTORY] <file or directory>...\n");
+    return 2;
+  }
+  if (mode == "doc")
+    return documentFiles(paths, target, output.empty() ? "build/docs" : output);
+  if (strict)
+    for (auto rule : lintRules)
+      if (levels.try_emplace(rule, Severity::Error).first->second ==
+          Severity::Warning)
+        levels[rule] = Severity::Error;
+  return lintFiles(paths, target, levels);
+}
+
 int main(int argc, char **argv) {
   Text mode = argc > 1 ? argv[1] : "";
   Target target = Target::Host;
@@ -81,6 +152,21 @@ int main(int argc, char **argv) {
     }
     return Cache::manage(command, argc > 3 ? argv[3] : "build/alloy/.cache");
   }
+  if (mode == "fmt") {
+    bool check = argc > 2 && Text(argv[2]) == "--check";
+    std::vector<std::string> paths(argv + std::min(argc, 2 + check),
+                                   argv + argc);
+    if (paths.empty() || std::ranges::any_of(paths, [](auto &path) {
+          return path.size() > 1 && path.starts_with('-');
+        })) {
+      llvm::errs()
+          << "usage: alloyc fmt [--check] {<file or directory>...|-}\n";
+      return 2;
+    }
+    return formatFiles(paths, check);
+  }
+  if (mode == "lint" || mode == "doc")
+    return toolCommand(mode, argc, argv);
   ProjectOptions options;
   Text depfile, report, cacheDir;
   auto &debug = options.debug;
@@ -224,17 +310,8 @@ int main(int argc, char **argv) {
     }
     if (!option.starts_with("--target=") || target != Target::Host)
       break;
-    Text name = option.substr(9);
-    if (name == "thumbv7em-none-eabi")
-      target = Target::CortexM4;
-    else if (name == "thumbv8m.main-none-eabi")
-      target = Target::CortexM33;
-    else if (name == "riscv32-unknown-elf")
-      target = Target::RV32IM;
-    else {
-      llvm::errs() << "unknown target: " << name << "\n";
+    if (!selectTarget(option.substr(9), target))
       return 2;
-    }
     ++first;
   }
   if (!options.board.empty()) {
@@ -293,6 +370,11 @@ int main(int argc, char **argv) {
            "[--flash [--probe=SERIAL]]] [build.alloy]\n"
            "       alloyc package [--locked] [directory]\n"
            "       alloyc cache {info|clear} [directory]\n"
+           "       alloyc fmt [--check] {<file or directory>...|-}\n"
+           "       alloyc lint [--target=TRIPLE] [--warnings-as-errors] "
+           "[--{allow|warn|error}=RULE] {<file or directory>...|-}\n"
+           "       alloyc doc [--target=TRIPLE] [--output=DIRECTORY] "
+           "<file or directory>...\n"
            "       alloyc lsp [--target=TRIPLE]\n"
            "       alloyc size [budgets] <firmware.elf>\n"
            "       alloyc stack [--max-stack=N] [--max-tasks=N] [assumptions] "
@@ -421,8 +503,9 @@ int main(int argc, char **argv) {
   if (diag.errors)
     return 1;
   if (mode == "tokens") {
-    constexpr const char *names[] = {"name",   "keyword",   "int",    "float",
-                                     "string", "directive", "symbol", "end"};
+    constexpr const char *names[] = {"name",   "keyword", "int",
+                                     "float",  "string",  "directive",
+                                     "symbol", "comment", "end"};
     for (auto t : tokens)
       llvm::outs() << (t.text.data() - input.data()) << " "
                    << names[static_cast<int>(t.kind)] << " " << t.text << "\n";

@@ -1,26 +1,26 @@
-// Device operations that drivers can use through static generic bounds.
-// An implementing type is the right to use one device. Methods borrow it
-// exclusively, so two parts of a program cannot drive it at the same time.
+//! Device operations that drivers can use through static generic bounds.
+//! An implementing type is the right to use one device. Methods borrow it
+//! exclusively, so two parts of a program cannot drive it at the same time.
 
 #trait OutputPin {
-    // The electrical level. A board decides whether high means on.
+    /// The electrical level. A board decides whether high means on.
     set_high :: (pin: &mut Self);
     set_low :: (pin: &mut Self);
     toggle :: (pin: &mut Self);
 }
 
-// Methods return at once, whether or not a byte was transferred.
+/// Methods return at once, whether or not a byte was transferred.
 #trait SerialPort {
-    // False if the transmitter cannot accept the byte yet.
+    /// False if the transmitter cannot accept the byte yet.
     try_send :: (port: &mut Self, byte: u8) -> bool;
-    // None if nothing has arrived.
+    /// None if nothing has arrived.
     try_receive :: (port: &mut Self) -> Option(u8);
-    // True if received data was lost or damaged since the last call.
+    /// True if received data was lost or damaged since the last call.
     take_fault :: (port: &mut Self) -> bool;
 }
 
-// Send all bytes in order, polling up to the given number of extra times
-// for each. Returns how many were accepted.
+/// Send all bytes in order, polling up to the given number of extra times
+/// for each. Returns how many were accepted.
 #generic(S: SerialPort)
 serial_write :: (port: &mut S, data: []u8, retries: u32) -> usize {
     mut sent: usize = 0;

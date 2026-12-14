@@ -126,6 +126,8 @@ safety or compatibility with a particular C library.
 - Space, tab, CR, LF, line comments (`//`) and non-nesting block comments
   (`/* ... */`) separate tokens. The longest operator takes priority, so
   write `& &T` for nested shared references.
+  Comments starting with `///` or `//!` are
+  [documentation](tools.md#documentation-comments) and have no other effect.
 - Integers use decimal digits or `0x` followed by hexadecimal digits.
   Decimal floats use a fractional part, an exponent, an `f` suffix or a
   combination, in that order. A decimal point requires digits on both sides.

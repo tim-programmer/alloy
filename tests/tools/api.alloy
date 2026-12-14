@@ -1,0 +1,42 @@
+//! An interface with `code`, <markup> & "quotes".
+//!
+//! Only the first paragraph appears in the index.
+#import "shapes.alloy";
+
+/// Draws a [`Square`] scaled by `LIMIT`.
+/// See `scale` too.
+///
+/// - one item
+/// - another with `missing`
+///
+/// ```
+/// draw(&x); // <b>
+/// ```
+draw :: (shape: &Square, Square_count: u32) -> u32 { return shape.side; }
+
+/// Reads a word.
+///
+/// # Safety
+/// `at` must be aligned.
+#unsafe peek :: (at: *u32) -> u32 { return *at; }
+
+#foreign "C" {
+    /// A C function.
+    poke :: (at: u32) -> u32;
+}
+
+// Not documentation.
+//// Neither is this.
+LIMIT: u32 : 1 << 3;
+TEXT :: "</pre><script>";
+
+/// Widens anything that has an area.
+#generic(T: Area, N: usize)
+scale :: (shape: &T, by: [N]u32) -> u32 { return T.area(&*shape); }
+#insert scale(Square, 2) as scale_square;
+
+#run {
+    #insert "/// Made by a generator.\nMADE: u32 : 7;";
+}
+
+#test hidden :: () { }

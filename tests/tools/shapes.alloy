@@ -1,0 +1,28 @@
+/// Anything with a surface.
+#trait Area {
+    /// In square units.
+    area :: (shape: &Self) -> u32;
+    /// Has a default.
+    empty :: (shape: &Self) -> bool { return false; }
+}
+
+/// Four equal sides.
+Square :: struct {
+    /// Length of one side.
+    side: u32; /// Ignored, not on a line of its own.
+    #units("mm") color: Color;
+}
+
+Color :: enum u8 {
+    /// Like grass.
+    green = 1,
+    red
+}
+
+/// Cannot be made elsewhere.
+#opaque Token :: struct { secret: u32; }
+
+square_area :: (shape: &Square) -> u32 { return shape.side * shape.side; }
+
+/// The usual formula.
+#impl Area for Square { area = square_area; }

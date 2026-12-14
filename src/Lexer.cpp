@@ -44,7 +44,7 @@ std::string decodeString(Text text) {
   return bytes;
 }
 
-std::vector<Token> lex(Text input, Diagnostics &diag) {
+std::vector<Token> lex(Text input, Diagnostics &diag, bool comments) {
   std::vector<Token> tokens;
   size_t i = 0;
   auto peek = [&](size_t n = 0) {
@@ -60,6 +60,8 @@ std::vector<Token> lex(Text input, Diagnostics &diag) {
     if (c == '/' && peek() == '/') {
       while (i < input.size() && peek() != '\n')
         ++i;
+      if (comments)
+        emit(Kind::Comment);
       continue;
     }
     if (c == '/' && peek() == '*') {
@@ -69,6 +71,8 @@ std::vector<Token> lex(Text input, Diagnostics &diag) {
         break;
       }
       i = end + 2;
+      if (comments)
+        emit(Kind::Comment);
       continue;
     }
     if (letter(c) || c == '#') {
