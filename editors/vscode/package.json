@@ -1,0 +1,53 @@
+{
+  "name": "alloy",
+  "displayName": "Alloy",
+  "description": "Highlighting, errors, completion and navigation for the Alloy language",
+  "version": "0.1.0",
+  "publisher": "alloy",
+  "private": true,
+  "engines": { "vscode": "^1.91.0" },
+  "categories": ["Programming Languages"],
+  "main": "./extension.js",
+  "activationEvents": [],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "The language server runs generators of the project, so it only starts in trusted folders.",
+      "restrictedConfigurations": ["alloy.compiler"]
+    },
+    "virtualWorkspaces": { "supported": "limited", "description": "Only highlighting works without local files." }
+  },
+  "contributes": {
+    "languages": [
+      {
+        "id": "alloy",
+        "aliases": ["Alloy"],
+        "extensions": [".alloy"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      { "language": "alloy", "scopeName": "source.alloy", "path": "./syntaxes/alloy.tmLanguage.json" }
+    ],
+    "commands": [{ "command": "alloy.restart", "title": "Restart Language Server", "category": "Alloy" }],
+    "configuration": {
+      "title": "Alloy",
+      "properties": {
+        "alloy.compiler": {
+          "type": "string",
+          "default": "alloyc",
+          "scope": "machine-overridable",
+          "markdownDescription": "The compiler that runs as the language server. A name is looked up on `PATH`. `${workspaceFolder}` stands for the first open folder."
+        },
+        "alloy.target": {
+          "type": "string",
+          "default": "host",
+          "enum": ["host", "thumbv7em-none-eabi", "thumbv8m.main-none-eabi", "riscv32-unknown-elf"],
+          "description": "Check code for this target. It decides layouts and which features are available."
+        }
+      }
+    }
+  },
+  "scripts": { "test": "test/run.sh", "package": "npx --yes @vscode/vsce package --skip-license --allow-missing-repository --out alloy.vsix" },
+  "dependencies": { "vscode-languageclient": "^12.0.0" }
+}

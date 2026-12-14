@@ -24,7 +24,7 @@ To build the examples together, run `build/alloyc project`. See
 
 For FRDM-MCXN947, see the [flash and RAM guide](examples/frdm-mcxn947/README.md).
 
-See [editor setup](docs/editor.md) for `alloyc lsp` and Neovim.
+See [editor setup](docs/editor.md) for `alloyc lsp`, Neovim and VS Code.
 
 [Local packages](docs/packages.md) use `alloy.json`, `alloy.lock` and named imports.
 

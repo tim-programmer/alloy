@@ -1,0 +1,249 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Alloy",
+  "scopeName": "source.alloy",
+  "patterns": [
+    {
+      "include": "#comments"
+    },
+    {
+      "include": "#strings"
+    },
+    {
+      "include": "#directives"
+    },
+    {
+      "include": "#declarations"
+    },
+    {
+      "include": "#keywords"
+    },
+    {
+      "include": "#types"
+    },
+    {
+      "include": "#numbers"
+    },
+    {
+      "include": "#constants"
+    },
+    {
+      "include": "#calls"
+    },
+    {
+      "include": "#members"
+    },
+    {
+      "include": "#operators"
+    },
+    {
+      "include": "#punctuation"
+    }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.documentation.alloy",
+          "match": "//[/!].*$"
+        },
+        {
+          "name": "comment.line.double-slash.alloy",
+          "match": "//.*$"
+        },
+        {
+          "name": "comment.block.alloy",
+          "begin": "/\\*",
+          "end": "\\*/"
+        }
+      ]
+    },
+    "strings": {
+      "name": "string.quoted.double.alloy",
+      "begin": "\"",
+      "end": "\"|$",
+      "patterns": [
+        {
+          "name": "constant.character.escape.alloy",
+          "match": "\\\\(?:[nrt0\\\\\\\"]|x[0-9A-Fa-f]{2})"
+        },
+        {
+          "name": "invalid.illegal.escape.alloy",
+          "match": "\\\\."
+        }
+      ]
+    },
+    "directives": {
+      "patterns": [
+        {
+          "match": "(#(?:trait|impl))\\s+([A-Za-z_][A-Za-z0-9_]*)(?:\\s+(for)\\s+([A-Za-z_][A-Za-z0-9_]*))?",
+          "captures": {
+            "1": {
+              "name": "keyword.other.directive.alloy"
+            },
+            "2": {
+              "name": "entity.name.type.trait.alloy"
+            },
+            "3": {
+              "name": "keyword.control.alloy"
+            },
+            "4": {
+              "name": "entity.name.type.alloy"
+            }
+          }
+        },
+        {
+          "match": "(#meta)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "keyword.other.directive.alloy"
+            },
+            "2": {
+              "name": "entity.name.function.alloy"
+            }
+          }
+        },
+        {
+          "name": "keyword.other.directive.alloy",
+          "match": "#[A-Za-z_][A-Za-z0-9_]*"
+        }
+      ]
+    },
+    "declarations": {
+      "patterns": [
+        {
+          "match": "\\b([A-Za-z_][A-Za-z0-9_]*)\\s*(::)\\s*(struct|enum|union)\\b",
+          "captures": {
+            "1": {
+              "name": "entity.name.type.alloy"
+            },
+            "2": {
+              "name": "keyword.operator.declaration.alloy"
+            },
+            "3": {
+              "name": "storage.type.alloy"
+            }
+          }
+        },
+        {
+          "match": "\\b([A-Za-z_][A-Za-z0-9_]*)\\s*(::)\\s*(?=\\(\\s*(?:\\)|mut\\b|[A-Za-z_][A-Za-z0-9_]*\\s*:))",
+          "captures": {
+            "1": {
+              "name": "entity.name.function.alloy"
+            },
+            "2": {
+              "name": "keyword.operator.declaration.alloy"
+            }
+          }
+        },
+        {
+          "match": "\\b([A-Za-z_][A-Za-z0-9_]*)\\s*(::)",
+          "captures": {
+            "1": {
+              "name": "variable.other.constant.alloy"
+            },
+            "2": {
+              "name": "keyword.operator.declaration.alloy"
+            }
+          }
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.alloy",
+          "match": "(?<!\\.)\\b(?:if|else|while|match|return|defer)\\b"
+        },
+        {
+          "name": "keyword.control.alloy",
+          "match": "\\b(?:break|continue)\\b(?=\\s*;)|\\bfor\\b(?=\\s*\\(|\\s+[A-Za-z_][A-Za-z0-9_]*\\s+in\\b)|(?<=[A-Za-z0-9_]\\s)in\\b|\\bawait\\b(?=\\s+[A-Za-z_])|\\bcritical\\b(?=\\s*\\{)|\\bfrom\\b(?=\\s*\\()"
+        },
+        {
+          "name": "storage.modifier.alloy",
+          "match": "\\bmut\\b|(?<=[&t] ?)\\bdyn\\b(?=\\s+[A-Za-z_])|\\bdyn\\b(?=\\s*\\()"
+        },
+        {
+          "name": "storage.type.alloy",
+          "match": "\\b(?:struct|enum|union)\\b"
+        }
+      ]
+    },
+    "types": {
+      "patterns": [
+        {
+          "name": "storage.type.primitive.alloy",
+          "match": "(?<!\\.)\\b(?:[iu](?:8|16|32|64|size)|f32|f64|int|uint|bool|void)\\b"
+        },
+        {
+          "name": "support.type.alloy",
+          "match": "\\b(?:Option|Result|Self)\\b"
+        },
+        {
+          "name": "entity.name.type.alloy",
+          "match": "\\b[A-Z][A-Za-z0-9]*[a-z][A-Za-z0-9]*\\b"
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.hex.alloy",
+          "match": "\\b0x[0-9A-Fa-f]+\\b"
+        },
+        {
+          "name": "constant.numeric.float.alloy",
+          "match": "\\b[0-9]+(?:\\.[0-9]+(?:[eE][+-]?[0-9]+)?f?|[eE][+-]?[0-9]+f?|f)\\b"
+        },
+        {
+          "name": "constant.numeric.integer.alloy",
+          "match": "\\b[0-9]+\\b"
+        }
+      ]
+    },
+    "constants": {
+      "patterns": [
+        {
+          "name": "constant.language.alloy",
+          "match": "\\b(?:true|false|null)\\b"
+        },
+        {
+          "name": "variable.other.constant.alloy",
+          "match": "\\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\\b|\\b[A-Z][A-Z0-9]+\\b"
+        }
+      ]
+    },
+    "calls": {
+      "patterns": [
+        {
+          "name": "support.function.builtin.alloy",
+          "match": "\\b(?:widen|narrow|size_of|align_of|offset_of|field_count|field_name|field_type|field_offset|type_info|atomic_(?:load|store|add|exchange)|volatile_(?:load|store)|reg_(?:load|store)|interrupts_masked|simulate_(?:interrupt|pending|mask)|task_(?:spawn|poll|ready|active|cancel)|event_signal)\\b(?=\\s*\\()"
+        },
+        {
+          "name": "entity.name.function.call.alloy",
+          "match": "\\b[A-Za-z_][A-Za-z0-9_]*(?=\\s*\\()"
+        }
+      ]
+    },
+    "members": {
+      "match": "(?<=[\\w\\)\\]]\\.)([A-Za-z_][A-Za-z0-9_]*)",
+      "name": "variable.other.member.alloy"
+    },
+    "operators": {
+      "name": "keyword.operator.alloy",
+      "match": "<<<=|>>>=|<<<|>>>|<<=|>>=|=>|->|::|:=|\\.\\.|&&|\\|\\||[-+*/%&|^<>=!]=|<<|>>|[-+*/%&|^~!<>=?]"
+    },
+    "punctuation": {
+      "patterns": [
+        {
+          "name": "punctuation.terminator.alloy",
+          "match": ";"
+        },
+        {
+          "name": "punctuation.separator.alloy",
+          "match": "[,:]"
+        }
+      ]
+    }
+  }
+}

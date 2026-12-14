@@ -30,6 +30,29 @@ embedded sources. Use K for hover, gd for definition and Ctrl-X Ctrl-O in
 insert mode for completion. Use `:lua vim.lsp.buf.document_symbol()` for
 a list of declarations and `:lua vim.lsp.buf.format()` to format the file.
 
+[The syntax file](../editors/nvim/syntax/alloy.vim) adds highlighting.
+
+## VS Code
+
+[The extension](../editors/vscode) highlights Alloy files and runs the
+language server. Building it needs npm.
+
+```sh
+cd editors/vscode
+npm install
+npm run package
+code --install-extension alloy.vsix
+```
+
+Set `alloy.compiler` to the compiler unless `alloyc` is on `PATH`, for example
+`${workspaceFolder}/build-release/alloyc`, and `alloy.target` to check embedded
+sources. Changing either restarts the server, as does the command *Alloy:
+Restart Language Server*. In a folder that is not trusted the server does not
+start, and only highlighting works.
+
+`npm test` checks the extension with `build/alloyc` in a separate VS Code
+profile without a window.
+
 ## Scope
 
 Clients can request hover and definitions for resolved names, struct
