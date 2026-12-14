@@ -122,8 +122,10 @@ class Checker {
     }
   }
   std::map<Id, uint64_t> lengths;
-  // Only type resolution can see later module-level literal lengths.
-  std::map<Text, uint64_t> moduleLengths;
+  // Initializers of module constants, which types can use before they are
+  // declared, and their values as far as anything asked for them.
+  std::map<Text, Id> moduleConstants;
+  std::map<Text, std::optional<uint64_t>> moduleLengths;
   Type result = 0;
   Analysis &analysis;
   bool inTest = false;
@@ -170,15 +172,61 @@ class Checker {
         return found->second;
     return {};
   }
-  std::optional<uint64_t> length(Id id) {
+  // The value of a constant expression that can size an array. Computes with 64
+  // bits and gives up on negative values. Constants themselves are evaluated
+  // with their own types later. With `global`, only module constants count.
+  std::optional<uint64_t> length(Id id, bool global = false) {
+    if (depth >= 256)
+      return {};
+    llvm::SaveAndRestore guard(depth, depth + 1);
     auto &n = nodes[id];
     if (n.kind == "literal")
       return magnitude(n.value);
     if (n.kind == "name") {
-      auto decl = lookup(n.value);
-      if (decl && lengths.contains(*decl))
-        return lengths.at(*decl);
+      if (auto decl = global ? std::nullopt : lookup(n.value)) {
+        auto it = lengths.find(*decl);
+        return it == lengths.end() ? std::nullopt : std::optional(it->second);
+      }
+      auto constant = moduleConstants.find(n.value);
+      if (constant == moduleConstants.end())
+        return {};
+      // A constant that depends on itself has no value.
+      auto [it, fresh] = moduleLengths.try_emplace(n.value);
+      if (fresh) {
+        auto value = length(constant->second, true);
+        moduleLengths[n.value] = value;
+        return value;
+      }
+      return it->second;
     }
+    if (n.kind != "binary")
+      return {};
+    auto a = length(n.children[0], global), b = length(n.children[1], global);
+    if (!a || !b)
+      return {};
+    uint64_t out;
+    auto op = n.value;
+    if (op == "+")
+      return __builtin_add_overflow(*a, *b, &out) ? std::nullopt
+                                                  : std::optional(out);
+    if (op == "-")
+      return __builtin_sub_overflow(*a, *b, &out) ? std::nullopt
+                                                  : std::optional(out);
+    if (op == "*")
+      return __builtin_mul_overflow(*a, *b, &out) ? std::nullopt
+                                                  : std::optional(out);
+    if ((op == "/" || op == "%") && *b)
+      return op == "/" ? *a / *b : *a % *b;
+    if (op == "<<" && *b < 64 && (*a << *b) >> *b == *a)
+      return *a << *b;
+    if (op == ">>" && *b < 64)
+      return *a >> *b;
+    if (op == "&")
+      return *a & *b;
+    if (op == "|")
+      return *a | *b;
+    if (op == "^")
+      return *a ^ *b;
     return {};
   }
   std::map<Text, Id> interfaces;
@@ -262,13 +310,9 @@ class Checker {
       return 0;
     if (n.kind == "array") {
       auto count = length(n.children.front());
-      auto &size = nodes[n.children.front()];
-      if (!count && size.kind == "name" && !lookup(size.value) &&
-          moduleLengths.contains(size.value))
-        count = moduleLengths.at(size.value);
       if (!count)
-        return error(id, "array length requires an integer literal or literal "
-                         "constant")
+        return error(id, "array length requires a constant integer expression "
+                         "without calls or negative values")
             .type;
       if (analysis.pointerBits() == 32 && *count > UINT32_MAX)
         return error(id, "array length exceeds target usize").type;
@@ -1217,7 +1261,7 @@ class Checker {
                          "variant without payload");
       auto count = length(n.children[1]);
       if (!count || *count > 65536)
-        return error(id, "expected a literal array count up to 65536");
+        return error(id, "expected a constant array count up to 65536");
       return {intern("[]<fixed>", elem.type, *count), false, false, !empty};
     }
     if (n.kind == "elements") {
@@ -1550,11 +1594,8 @@ public:
         declare(scopes.front(), id);
         records.try_emplace(n.value);
         analysis.records[n.value] = id;
-      } else if (n.kind == "constant" &&
-                 nodes[n.children.back()].kind == "literal") {
-        if (auto count = magnitude(nodes[n.children.back()].value))
-          moduleLengths.emplace(n.value, *count);
-      }
+      } else if (n.kind == "constant")
+        moduleConstants.emplace(n.value, n.children.back());
     }
     for (Id id : items) {
       auto &n = nodes[id];

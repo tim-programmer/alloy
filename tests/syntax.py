@@ -26,6 +26,7 @@ rejected = {
     "call": ("(*d).next();", only),
     "assignment": ("*d = *d;", only),
 }
+length = "array length requires a constant integer expression"
 sources = {
     "shared to exclusive": (DEVICE + "f :: (d: &dyn Device) { use(&mut *d); }", "cannot modify an immutable location"),
     "no digits": (r'X :: "\x";', digits),
@@ -42,6 +43,18 @@ sources = {
     "narrow signed to wider": ("f :: (x: i32) -> i64 { return narrow(i64, x); }", "without widening"),
     "widen signed to narrower": ("f :: (x: i32) -> i16 { return widen(i16, x); }", "without narrowing"),
     "widen to signed": ("f :: (x: u8) -> i32 { return widen(i32, x); }", "between signed and unsigned"),
+    "length in a circle": ("A :: B; B :: A; f :: (x: [A]u8) {}", length),
+    "growing circle": ("A :: B + B; B :: A + A; f :: (x: [A]u8) {}", length),
+    "negative length": ("A :: 3; f :: (x: [A - 4]u8) {}", length),
+    "length too large": ("f :: (x: [0xFFFFFFFFFFFFFFFF + 1]u8) {}", length),
+    "shifted out": ("f :: (x: [3 << 63]u8) {}", length),
+    "length by zero": ("f :: (x: [1 / 0]u8) {}", length),
+    "length from a call": ("g :: () -> i32 { return 1; } f :: (x: [g() * 2]u8) {}", length),
+    "length from a variable": ("f :: (n: usize) { x: [n * 2]u8 = [0; 4]; }", length),
+    "shadowed constant": ("N :: 2; f :: (N: usize) { x: [N * 2]u8 = [0; 4]; }", length),
+    "wrong computed length": ("N :: 2; f :: () { x: [N * 2]u8 = [0; N * 3]; }", "expected [4]u8, found [6]u8"),
+    "computed index": ("N :: 2; f :: (x: [N * 2]u8) -> u8 { return x[N * 2]; }", "array index out of bounds"),
+    "unstable constant": ("N: u8 : 200 + 100; f :: (x: [N]u8) {}", "integer overflow"),
     "widen float": ("f :: (x: f32) -> i64 { return widen(i64, x); }", "requires integers"),
     "narrow signed at compile time": ("X :: #run narrow(i8, f()); f :: () -> i32 { return -129; }",
                                       "value does not fit in narrower type"),
@@ -58,6 +71,13 @@ class Syntax(unittest.TestCase):
 
     def test_values(self):
         self.assertIn("4 passed, 0 failed", self.run_tool("test", repo / "tests/syntax.alloy"))
+
+    def test_lengths(self):
+        self.assertIn("1 passed, 0 failed", self.run_tool("test", repo / "tests/lengths.alloy"))
+        # A length must fit the target.
+        source = "f :: (x: &[1 << 32]u8) {}"
+        self.run_tool("check", "-", text=source)
+        self.assertIn("exceeds target usize", self.run_tool("check", target, "-", text=source, code=1))
 
     def test_rejected(self):
         cases = {name: (DEVICE + "f :: (d: &mut dyn Device) { " + body + " }", error)

@@ -18,6 +18,9 @@ std::string spell(const std::vector<Node> &nodes, Id id) {
   if (n.kind == "array")
     return (n.value == "#soa" ? "#soa [" : "[") + spell(nodes, n.children[0]) +
            "]" + spell(nodes, n.children[1]);
+  if (n.kind == "binary")
+    return "(" + spell(nodes, n.children[0]) + " " + std::string(n.value) +
+           " " + spell(nodes, n.children[1]) + ")";
   if (dynamicRef(n.kind))
     return std::string(n.kind) + " " + std::string(n.value);
   if (n.kind == "sum-type" || n.kind == "applied") {

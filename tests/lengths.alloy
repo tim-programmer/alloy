@@ -1,0 +1,26 @@
+// Array lengths from constant expressions.
+f :: (a: &[SIZE]u8) -> usize { return a.len; }
+WORDS :: 4;
+HEADER :: 1 << 1;
+SIZE :: WORDS * 4 + HEADER;
+Frame :: struct { data: [(SIZE - 2) / 2]u16; }
+#generic(T: type, N: usize) Twice :: struct { items: [N * 2]T; }
+#generic(T: type) Pair :: struct { a: T; b: T; }
+#generic(T: type, N: usize) twice :: (t: &Twice(T, N)) -> usize { return t.items.len; }
+#insert twice(u8, 3) as twice3;
+#test t :: () {
+    b := [0; SIZE];
+    c: [SIZE]u8 = [0; SIZE];
+    LOCAL :: 3;
+    d: [LOCAL * 2]i32 = [1; LOCAL + 3];
+    #assert(b.len == 18 && f(&c) == 18 && d.len == 6 && size_of(Frame) == 16 && SIZE == 18);
+    WORDS :: 100;
+    e: [SIZE]u8 = [0; SIZE];
+    g := [0; WORDS - 99];
+    #assert(e.len == 18 && g.len == 1);
+    x := Twice(u8, 3).{[0; 6]};
+    #assert(twice3(&x) == 6 && twice(&x) == 6);
+    p := Pair([2 * 2]u8).{[0; 4], [0; 4]};
+    q := Pair([2 * 3]u8).{[0; 6], [0; 6]};
+    #assert(size_of(Pair([2 * 2]u8)) == 8 && size_of(Pair([2 * 3]u8)) == 12 && p.a.len + q.a.len == 10);
+}

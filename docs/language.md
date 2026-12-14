@@ -75,9 +75,12 @@ this. The checker conservatively assumes a loop may execute zero times.
 - Strings have type `[]u8`. The literal `null` needs a raw pointer context.
   A pointer to `void` is permitted but cannot be dereferenced.
 - The checker accepts literals, constants and supported unary and binary
-  operations on them as constant initializers. It does not evaluate general
-  constant expressions. Array sizes currently require an integer literal or
-  a constant with a known literal value.
+  operations on them as constant initializers.
+- An array size or repeat count can be a constant integer expression, such as
+  `[HEADER + 2 * WORDS]u8`. It can use literals, constants and the operators
+  `+ - * / % << >> & | ^`. It is computed with 64 bits and no step may be
+  negative or overflow. Types can use module constants declared further down.
+  Calls, `#run` and `size_of` are not available here.
 - Arrays and slices use integer indices. The checker catches negative literal
   indices and known literal offsets beyond fixed array bounds. Field and
   index access can implicitly dereference one reference. A structure cannot
@@ -393,8 +396,8 @@ functions. It rejects references, `match`, unsafe operations, foreign calls and
 reads of runtime bindings. Evaluation
 is limited to 100,000 steps and 256 nested expressions per
 directive. Results are substituted in LLVM IR. See
-[comptime.alloy](../examples/comptime.alloy). Array lengths still require
-literal sizes or literal constants during type resolution.
+[comptime.alloy](../examples/comptime.alloy). Array lengths cannot use
+`#run`, because types are resolved first.
 
 The result can initialize a constant, a local or module storage.
 
