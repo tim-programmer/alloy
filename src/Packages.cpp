@@ -39,6 +39,7 @@ struct Graph {
   std::map<fs::path, Package> packages;
   std::map<std::string, fs::path> names;
   std::set<fs::path> active;
+  std::vector<std::string> paths;
   const Package &visit(const fs::path &dir) {
     auto file = dir / "alloy.json";
     auto fail = [&](std::string message) -> void {
@@ -76,6 +77,7 @@ struct Graph {
         !fs::is_regular_file(dir / entry))
       fail("expected a relative .alloy entry file");
     pkg.entry = fs::canonical(dir / entry);
+    paths.insert(paths.end(), {file.string(), (dir / entry).string()});
     if (*pkg.entry.lexically_relative(dir).begin() == "..")
       fail("entry escapes its package");
     SHA256 sha;
@@ -97,6 +99,7 @@ struct Graph {
                "version");
         if (!fs::is_directory(dir / path))
           fail("missing dependency " + name.str());
+        paths.push_back((dir / path).string());
         const auto &child = visit(fs::canonical(dir / path));
         if (child.name != name.str())
           fail("dependency name mismatch for " + name.str());
@@ -129,10 +132,13 @@ struct Graph {
 };
 } // namespace
 
-PackageImports resolvePackages(fs::path dir, PackageMode mode) {
+PackageImports resolvePackages(fs::path dir, PackageMode mode,
+                               std::vector<std::string> *consulted) {
   dir = fs::canonical(dir);
+  std::vector<std::string> paths;
   if (mode == PackageMode::Import) {
     while (!fs::exists(dir / "alloy.json")) {
+      paths.push_back((dir / "alloy.json").string());
       if (!dir.has_relative_path())
         throw std::runtime_error(
             "package import requires an alloy.json manifest");
@@ -142,6 +148,11 @@ PackageImports resolvePackages(fs::path dir, PackageMode mode) {
   Graph graph;
   graph.visit(dir);
   auto lock = dir / "alloy.lock";
+  if (consulted) {
+    paths.push_back(lock.string());
+    paths.insert(paths.end(), graph.paths.begin(), graph.paths.end());
+    *consulted = std::move(paths);
+  }
   if (fs::is_symlink(lock))
     throw std::runtime_error("alloy.lock must not be a symlink");
   auto bytes = graph.lock(dir);

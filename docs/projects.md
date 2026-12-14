@@ -26,9 +26,88 @@ Output names must be single filenames.
 
 Firmware builds require clang, ld.lld and llvm-objcopy on PATH. They do
 not program a device by default. The compiler validates the plan and input paths
-before running actions in order. Every action runs on each build. Outputs
+before running actions in order. Every action runs on each build, but can
+take its result from the [build cache](#build-cache). Outputs
 are staged until all actions pass, then published one file at a time under
 `build/alloy/<target>/`. Steps cannot consume new outputs in the same run.
+
+## Build cache
+
+Project builds keep compiled objects and linked images in
+`build/alloy/.cache` and reuse them when nothing they depend on has changed.
+The results are the same files that a build without the cache produces.
+
+```sh
+build/alloyc project --target=thumbv8m.main-none-eabi --explain-cache
+build/alloyc project --target=thumbv8m.main-none-eabi --no-cache
+build/alloyc cache info
+build/alloyc cache clear
+```
+
+`--explain-cache` shows why each result was reused or not.
+
+```
+cache hit  object large_values.alloy
+cache miss object blink.alloy (board.alloy changed)
+cache part object uart_echo.alloy (board.alloy changed, same generated code)
+```
+
+Alloy compiles a program and all of its imports as one unit, so there is no
+reuse of single modules. These are the stages.
+
+| Stage | Reused if |
+|---|---|
+| Whole compilation of a program | All inputs, flags and tools are the same (`hit`) |
+| LLVM optimization and code generation | The frontend ran again, but its LLVM IR is the same (`part`), for instance after editing a comment |
+| Startup assembly | The source, its headers, flags and Clang are the same |
+| Linking and the `.bin` image | The objects, linker script and tools are the same |
+
+Planning, tests, `build_check`, size and stack reports, budgets, the flash
+image check and programming always run. Linking host programs and compiling
+their C files is not cached either. A failed step is never stored.
+
+Inputs are compared by content. They include all imports, package manifests
+and `alloy.lock`, generator files such as SVD descriptions, and C headers.
+Files that appear or disappear count too, if they would change which file is
+found, and so do changed symbolic links. Flags, the target, the compiler,
+Clang, LLD and their shared libraries are part of every entry. Tool contents
+are hashed again when their size, inode or timestamps change.
+
+Some results are not recorded, because their inputs or messages cannot be
+known. The frontend or tool then runs in every build.
+
+- Programs whose generators print or warn
+- C headers and assembly that use `__has_include`, `#embed`, computed
+  includes, `.include`, `.incbin` or the date and time macros
+- Linker scripts that name other files, as with `INCLUDE`
+- Files edited while the build was reading them
+
+Each target and set of flags has its own entries, and the last 16 versions of
+a step are remembered. Entries are written completely or not at all, so
+several builds can share a cache. Damaged entries are ignored and rebuilt.
+Above 512 MiB the least recently used ones are removed.
+
+`alloyc cache clear [directory]` removes only files that the cache made, and
+refuses a directory that is not a cache. `object` and `build` use a cache
+only with `--cache-dir=PATH`.
+
+Do not share a cache with people you do not trust, as it holds code that ends
+up in your program. Wrapper scripts in place of Clang are hashed, but not
+what they run.
+
+Median times of seven runs for the two board projects in this checkout on a
+12-thread desktop, with tests included:
+
+| Build | build.alloy | hal.build.alloy |
+|---|---|---|
+| `--no-cache` | 1145 ms | 677 ms |
+| Empty cache | 1373 ms, 15 of 17 steps built | 963 ms, 4 of 4 built |
+| Nothing changed | 283 ms, all 17 reused | 375 ms, all 4 reused |
+| Edit to blink.alloy | 376 ms, 14 reused | - |
+| Edit to the shared board.alloy | 513 ms, 11 reused | - |
+
+Most of the extra time with an empty cache goes into hashing LLVM and Clang
+once. The warm time is mostly tests.
 
 ## Board builds and programming
 

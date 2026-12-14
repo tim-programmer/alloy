@@ -271,6 +271,10 @@ firmware.
 build/alloyc project --target=thumbv8m.main-none-eabi --max-stack=208 --max-tasks=150 examples/resources/build.alloy
 ```
 
+Project builds reuse unchanged objects from a
+[build cache](docs/projects.md#build-cache). Add `--explain-cache` to see why
+something was rebuilt.
+
 The [hardware abstraction layer](docs/hal.md) runs one UART echo on a simulated
 port and on the board. Device handles prevent reuse after closing, and a
 comparison checks that static traits add no instructions to `-O2` operations.

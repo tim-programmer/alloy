@@ -1,3 +1,4 @@
+#include "Cache.h"
 #include "Frontend.h"
 #include "Packages.h"
 #include <clang-c/Index.h>
@@ -105,6 +106,7 @@ std::unique_ptr<llvm::MemoryBuffer> header(const fs::path &path, Target target,
                                          args.data(), args.size(), nullptr, 0,
                                          CXTranslationUnit_SkipFunctionBodies);
   Bindings bindings;
+  auto first = tree.inputs.size();
   if (!unit)
     diag.error(site, "unable to parse C header " + path.string());
   else {
@@ -121,6 +123,11 @@ std::unique_ptr<llvm::MemoryBuffer> header(const fs::path &path, Target target,
           static_cast<Tree *>(data)->addInput(str(clang_getFileName(file)));
         },
         &tree);
+    for (size_t i = first; i < tree.inputs.size(); ++i)
+      if (!includeProbes(tree.inputs[i], tree.consulted))
+        tree.untracked = "includes of " +
+                         fs::path(tree.inputs[i]).filename().string() +
+                         " cannot be tracked";
     if (!diag.errors) {
       clang_visitChildren(
           clang_getTranslationUnitCursor(unit),
@@ -149,7 +156,8 @@ class Loader {
   PackageImports packages;
   fs::path dependency(fs::path dir, Text name) {
     if (packages.empty()) {
-      packages = resolvePackages(entryDir, PackageMode::Import);
+      packages =
+          resolvePackages(entryDir, PackageMode::Import, &merged.consulted);
       // Only the root package has a lockfile that affects resolution.
       for (auto &[dir, edges] : packages) {
         merged.addInput((dir / "alloy.json").string());
@@ -186,8 +194,10 @@ class Loader {
           diag.error(n.span, error.what());
           return;
         }
-      } else
+      } else {
+        merged.consulted.push_back((path.parent_path() / name).string());
         file = fs::canonical(path.parent_path() / name, ec);
+      }
       if (ec || !fs::is_regular_file(file, ec)) {
         diag.error(n.span, "cannot read import " + std::string(name));
         return;
@@ -258,8 +268,10 @@ public:
     std::error_code ec;
     auto file = fs::weakly_canonical(fs::absolute(path, ec), ec);
     entryDir = file.parent_path();
-    if (path != "-")
+    if (path != "-") {
       merged.addInput(file.string());
+      merged.consulted.push_back(fs::absolute(path, ec).string());
+    }
     visit(std::move(tree), file);
     merged.root = merged.nodes.size();
     merged.nodes.push_back({"module", {}, span, std::move(items)});

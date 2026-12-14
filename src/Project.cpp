@@ -1,3 +1,4 @@
+#include "Cache.h"
 #include "Frontend.h"
 #include <algorithm>
 #include <cstdlib>
@@ -43,6 +44,7 @@ class Project {
   fs::path root, output;
   std::string compiler;
   Staging staging;
+  std::unique_ptr<Cache> cache;
   std::set<fs::path> inputs, outputs;
   Text span;
 
@@ -122,6 +124,12 @@ class Project {
         command.insert(command.begin() + 2, "-g");
       if (!options.optimization.empty())
         command.insert(command.begin() + 2, std::string(options.optimization));
+      if (cache) {
+        command.insert(command.begin() + 2,
+                       "--cache-dir=" + cacheDirectory().string());
+        if (options.explainCache)
+          command.insert(command.begin() + 2, "--explain-cache");
+      }
     }
     auto tool = llvm::sys::findProgramByName(command.front());
     if (!tool)
@@ -131,6 +139,82 @@ class Project {
     if (llvm::sys::ExecuteAndWait(*tool, args, std::nullopt, {}, 0, 0,
                                   &message) != 0)
       fail("project step failed running " + command.front() + " " + message);
+  }
+  fs::path cacheDirectory() const { return root / "build/alloy/.cache"; }
+  static std::string content(const std::string &path) {
+    return Cache::hashFile(path).value_or("missing");
+  }
+  // Runs a command whose result depends only on the facts and the files that
+  // `trace` lists afterwards. The last argument names its output.
+  template <class Trace>
+  void cached(std::string kind, const std::string &label, Facts facts,
+              const Args &command, Trace trace, std::string direct = {}) {
+    if (!cache)
+      return run(command);
+    facts.insert(facts.begin(),
+                 {command.front(), cache->tool(command.front())});
+    facts.emplace_back("environment", Cache::environment());
+    auto action = cache->action(kind + " " + std::string(targetName(target)),
+                                label, std::move(facts));
+    action.direct = direct;
+    auto &result = command.back();
+    if (direct.empty() && cache->reuse(action, result))
+      return;
+    bool quiet = false;
+    auto tool = llvm::sys::findProgramByName(command.front());
+    auto args = command;
+    args.front() = *tool;
+    // Only Clang is asked for colours, and the linker finds out itself.
+    if (command.front() == "clang" ? runTool(args, &quiet) : runTool(args))
+      fail("project step failed running " + command.front() + " ");
+    quiet |= command.front() != "clang";
+    Cache::Files files;
+    if (action.direct.empty())
+      action.direct = quiet ? trace(files) : "the build prints messages";
+    if (action.direct.empty()) {
+      auto key = action.facts;
+      key.emplace_back("kind", kind);
+      for (auto list : {&files.read, &files.consulted})
+        for (auto &path : *list)
+          key.emplace_back(path, content(path));
+      auto name = Cache::hash(key);
+      cache->store(name, result);
+      cache->record(action, name, files);
+    }
+    cache->report(action,
+                  "miss (" +
+                      (action.direct.empty() ? action.reason : action.direct) +
+                      ")");
+  }
+  // Reads the Make rule that Clang writes for the headers of an assembly file.
+  static std::string headers(const std::string &source, const fs::path &rule,
+                             Cache::Files &files) {
+    files.read.push_back(source);
+    if (auto text = llvm::MemoryBuffer::getFile(rule.string())) {
+      auto bytes = (*text)->getBuffer();
+      bytes = bytes.substr(bytes.find(": ") + 1);
+      std::string name;
+      for (size_t i = 0; i <= bytes.size(); ++i) {
+        char c = i < bytes.size() ? bytes[i] : ' ';
+        char next = i + 1 < bytes.size() ? bytes[i + 1] : 0;
+        if ((c == '\\' && (next == ' ' || next == '#')) ||
+            (c == '$' && next == '$')) {
+          name += next;
+          ++i;
+        } else if (c == ' ' || c == '\n' || (c == '\\' && next == '\n')) {
+          if (!name.empty() && name != source)
+            files.read.push_back(name);
+          name.clear();
+        } else
+          name += c;
+      }
+    } else if (fs::path(source).extension() == ".S")
+      return "its headers are unknown";
+    for (size_t i = 0; i < files.read.size(); ++i)
+      if (!includeProbes(files.read[i], files.consulted))
+        return "includes of " + fs::path(files.read[i]).filename().string() +
+               " cannot be tracked";
+    return {};
   }
   void checkImage(const fs::path &path) {
     constexpr uint32_t base = 0x10000000;
@@ -222,10 +306,35 @@ class Project {
           assemble.end(),
           {target == Target::CortexM33 ? "-mcpu=cortex-m33" : "-mcpu=cortex-m4",
            "-mfloat-abi=soft"});
+    Facts flags;
+    for (size_t i = 1; i < assemble.size(); ++i)
+      flags.emplace_back("options", assemble[i]);
+    flags.emplace_back("source path", args[2]);
+    // Debug information names the directory of the compilation.
+    if (options.debug)
+      flags.emplace_back("directory", fs::current_path().string());
+    auto rule = temp / "startup.d";
+    fs::remove(rule);
+    if (cache && fs::path(args[2]).extension() == ".S")
+      assemble.insert(assemble.end(), {"-MD", "-MF", rule.string()});
     assemble.insert(assemble.end(), {"-c", args[2], "-o", startup});
-    run(assemble);
-    run({"ld.lld", "-T", args[3], "--gc-sections", "--no-undefined", startup,
-         obj, "-o", base + ".elf"});
+    cached("assemble", args[2], std::move(flags), assemble,
+           [&](Cache::Files &files) { return headers(args[2], rule, files); });
+    std::string reads;
+    if (auto script = llvm::MemoryBuffer::getFile(args[3]))
+      for (auto word : {"INCLUDE", "INPUT", "GROUP", "SEARCH_DIR", "STARTUP"})
+        if ((*script)->getBuffer().contains(word))
+          reads = "the linker script names other files";
+    auto nothing = [](Cache::Files &) { return std::string(); };
+    Facts inputs;
+    if (cache)
+      inputs = {{"linker script", content(args[3])},
+                {"startup object", content(startup)},
+                {"program object", content(obj)}};
+    cached("link", (output / (args[1] + ".elf")).string(), inputs,
+           {"ld.lld", "-T", args[3], "--gc-sections", "--no-undefined", startup,
+            obj, "-o", base + ".elf"},
+           nothing, reads);
     if ((options.size || options.budget.enabled()) &&
         !reportSize(base + ".elf", args[1], options.budget))
       throw Failed{};
@@ -233,7 +342,11 @@ class Project {
         !reportStack(base + ".elf", args[1], options.budget,
                      options.stackOptions, base + ".resources.json"))
       throw Failed{};
-    run({"llvm-objcopy", "-O", "binary", base + ".elf", base + ".bin"});
+    if (cache)
+      inputs = {{"linked image", content(base + ".elf")}};
+    cached("image", (output / (args[1] + ".bin")).string(), inputs,
+           {"llvm-objcopy", "-O", "binary", base + ".elf", base + ".bin"},
+           nothing);
   }
 
 public:
@@ -271,6 +384,9 @@ public:
                 (output / ".stage").string(), tmp))
           fail(ec.message());
         staging.path = tmp.str().str();
+        if (options.cache)
+          cache =
+              std::make_unique<Cache>(cacheDirectory(), options.explainCache);
       }
       // Publish only after all checks, tests and tool invocations succeeded.
       for (auto &step : plan)
@@ -290,8 +406,12 @@ public:
       }
       if (options.flash)
         program(staging.path / ".work" / "flash.bin");
+      if (cache)
+        cache->prune();
       return 0;
     } catch (const fs::filesystem_error &error) {
+      diag.error(span, error.what());
+    } catch (const std::runtime_error &error) {
       diag.error(span, error.what());
     } catch (Failed &) {
     }

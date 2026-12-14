@@ -77,6 +77,10 @@ struct Tree {
   Id root;
   // Files that determined this tree, in the order they were first read.
   std::vector<std::string> inputs = {};
+  // Paths whose absence or symlink target affected the result as well.
+  std::vector<std::string> consulted = {};
+  // Why these lists may be incomplete.
+  std::string untracked = {};
   void addInput(const std::string &path);
   void dump() const;
 };
@@ -108,7 +112,9 @@ struct TypeLayout {
   std::string name;
   uint64_t size = 0, alignment = 0;
 };
+struct CompileCache;
 struct Analysis {
+  CompileCache *cache = nullptr;
   Text optimization;
   bool debug = false;
   std::vector<TypeLayout> layouts;
@@ -199,12 +205,17 @@ struct ProjectOptions {
   StackOptions stackOptions;
   Text board, probe;
   bool debug = false, flash = false;
+  bool cache = true, explainCache = false;
 };
 struct BuildPlan {
   Text board;
   std::vector<BuildStep> steps;
 };
 Text targetName(Target target);
+std::vector<std::string> compilerOptions(std::string clang, Text optimization,
+                                         bool debug, Target target);
+// Returns 0 or 1. With `quiet`, also tells whether the tool printed nothing.
+int runTool(const std::vector<std::string> &command, bool *quiet = nullptr);
 void runGenerators(Tree &tree, Diagnostics &diag, Target target,
                    BuildPlan *plan = nullptr);
 int project(Tree &tree, Diagnostics &diag, Target target, Text path,

@@ -1,9 +1,12 @@
+#include "Cache.h"
 #include "Frontend.h"
 #include "Packages.h"
 #include <charconv>
 #include <filesystem>
 #include <llvm/Support/FileSystem.h>
+#include <llvm/Support/FileUtilities.h>
 #include <llvm/Support/MemoryBuffer.h>
+#include <llvm/Support/Program.h>
 #include <llvm/Support/raw_ostream.h>
 
 using namespace alloy;
@@ -40,6 +43,21 @@ static int writeDependencies(llvm::StringRef path, Text output,
   return 2;
 }
 
+// Links the object of a host program like a build without a cache would.
+static int linkProgram(const ProjectOptions &options, std::string object,
+                       const std::vector<std::string> &inputs,
+                       std::string output) {
+  auto clang = llvm::sys::findProgramByName("clang");
+  if (!clang)
+    return 2;
+  auto args = compilerOptions(*clang, options.optimization, options.debug,
+                              Target::Host);
+  args.push_back(std::move(object));
+  args.insert(args.end(), inputs.begin(), inputs.end());
+  args.insert(args.end(), {"-o", std::move(output)});
+  return runTool(args);
+}
+
 int main(int argc, char **argv) {
   Text mode = argc > 1 ? argv[1] : "";
   Target target = Target::Host;
@@ -55,8 +73,16 @@ int main(int argc, char **argv) {
     }
     return package(first < argc ? argv[first] : ".", locked);
   }
+  if (mode == "cache") {
+    Text command = argc > 2 ? argv[2] : "";
+    if ((command != "clear" && command != "info") || argc > 4) {
+      llvm::errs() << "usage: alloyc cache {info|clear} [directory]\n";
+      return 2;
+    }
+    return Cache::manage(command, argc > 3 ? argv[3] : "build/alloy/.cache");
+  }
   ProjectOptions options;
-  Text depfile, report;
+  Text depfile, report, cacheDir;
   auto &debug = options.debug;
   while (first < argc) {
     Text option = argv[first];
@@ -144,6 +170,23 @@ int main(int argc, char **argv) {
         return 2;
       }
       depfile = option.substr(10);
+      ++first;
+      continue;
+    }
+    bool compiles = mode == "object" || mode == "build";
+    if (compiles && option.starts_with("--cache-dir=") && cacheDir.empty() &&
+        option.size() > 12) {
+      cacheDir = option.substr(12);
+      ++first;
+      continue;
+    }
+    if (mode == "project" && option == "--no-cache") {
+      options.cache = false;
+      ++first;
+      continue;
+    }
+    if ((compiles || mode == "project") && option == "--explain-cache") {
+      options.explainCache = true;
       ++first;
       continue;
     }
@@ -244,10 +287,12 @@ int main(int argc, char **argv) {
       (!options.optimization.empty() && !writes && mode != "project")) {
     llvm::errs()
         << "usage: alloyc project [-g] [-OLEVEL] [--size] [--stack] "
+           "[--no-cache] [--explain-cache] "
            "[budgets] [assumptions] "
            "[--target=TRIPLE | --board=frdm-mcxn947 "
            "[--flash [--probe=SERIAL]]] [build.alloy]\n"
            "       alloyc package [--locked] [directory]\n"
+           "       alloyc cache {info|clear} [directory]\n"
            "       alloyc lsp [--target=TRIPLE]\n"
            "       alloyc size [budgets] <firmware.elf>\n"
            "       alloyc stack [--max-stack=N] [--max-tasks=N] [assumptions] "
@@ -255,10 +300,11 @@ int main(int argc, char **argv) {
            "       alloyc {test|parse|ast|tokens} <file.alloy|->\n"
            "       alloyc ir [-g] [--target=TRIPLE] <file.alloy|->\n"
            "       alloyc {check|expand} [--target=TRIPLE] <file.alloy|->\n"
-           "       alloyc object [-g] [-OLEVEL] [--depfile=PATH] "
+           "       alloyc object [-g] [-OLEVEL] [--depfile=PATH] [cache] "
            "--target=TRIPLE <file.alloy|-> <output.o>\n"
-           "       alloyc build [-g] [-OLEVEL] [--depfile=PATH] "
+           "       alloyc build [-g] [-OLEVEL] [--depfile=PATH] [cache] "
            "<file.alloy|-> <output> [driver.c|driver.o ...]\n"
+           "cache: --cache-dir=PATH --explain-cache\n"
            "levels: 0, 1, 2, 3, s, z\n"
            "budgets: --max-image=N --max-flash=N --max-ram=N --max-stack=N "
            "--max-tasks=N (bytes)\n"
@@ -281,11 +327,92 @@ int main(int argc, char **argv) {
     llvm::errs() << "dependency file must differ from the input and output\n";
     return 2;
   }
+  std::vector<std::string> linkInputs;
+  auto checkLinkInputs = [&] {
+    for (int i = first + 2; i < argc; ++i) {
+      std::filesystem::path extra = argv[i];
+      std::error_code ec;
+      if ((extra.extension() != ".c" && extra.extension() != ".o") ||
+          !std::filesystem::is_regular_file(extra, ec) ||
+          llvm::sys::fs::equivalent(argv[i], output)) {
+        llvm::errs() << "invalid C or object input: " << argv[i] << "\n";
+        return false;
+      }
+      linkInputs.push_back(std::filesystem::absolute(extra).string());
+    }
+    return true;
+  };
+  auto checkDepfile = [&](const std::vector<std::string> &inputs) {
+    for (auto &input : inputs)
+      if (!deps.empty() && llvm::sys::fs::equivalent(input, deps)) {
+        llvm::errs() << "dependency file would overwrite " << input << "\n";
+        return false;
+      }
+    return true;
+  };
+  // With a cache, `build` compiles to an object and links it separately.
+  std::unique_ptr<Cache> cache;
+  std::optional<CompileCache> compile;
+  llvm::SmallString<128> object;
+  llvm::FileRemover removeObject;
+  auto finish = [&](std::vector<std::string> inputs) {
+    if (mode == "build") {
+      if (int status =
+              linkProgram(options, object.str().str(), linkInputs, output))
+        return status;
+      inputs.insert(inputs.end(), linkInputs.begin(), linkInputs.end());
+    }
+    return deps.empty() ? 0 : writeDependencies(deps, output, inputs);
+  };
+  if (!cacheDir.empty())
+    try {
+      object = output;
+      if (mode == "build") {
+        if (auto ec =
+                llvm::sys::fs::createTemporaryFile("alloy", "o", object)) {
+          llvm::errs() << ec.message() << "\n";
+          return 2;
+        }
+        removeObject.setFile(object);
+      }
+      cache =
+          std::make_unique<Cache>(std::string(cacheDir), options.explainCache);
+      Text name = path;
+      auto full = std::filesystem::absolute(name).string();
+      Facts facts{
+          {"compiler", cache->tool(llvm::sys::fs::getMainExecutable(
+                           argv[0], reinterpret_cast<void *>(&lex)))},
+          {"clang", cache->tool("clang")},
+          {"environment", Cache::environment()},
+          {"target", std::string(targetName(target))},
+          {"optimization", std::string(options.optimization)},
+          {"debug information", debug ? "yes" : "no"},
+          {"directory", debug || !std::filesystem::path(name).is_absolute()
+                            ? std::filesystem::current_path().string()
+                            : ""},
+          {"source path", std::string(name)}};
+      compile.emplace(*cache, cache->action(std::string(mode) + " " +
+                                                std::string(targetName(target)),
+                                            full, std::move(facts)));
+      if (name == "-") {
+        compile->action.direct = "source is standard input";
+      } else if (auto inputs =
+                     cache->reuse(compile->action, object.str().str())) {
+        if (!checkLinkInputs() || !checkDepfile(*inputs) ||
+            !checkDepfile(linkInputs))
+          return 2;
+        return finish(std::move(*inputs));
+      }
+    } catch (const std::runtime_error &error) {
+      llvm::errs() << "cache: " << error.what() << "\n";
+      return 2;
+    }
   auto file = llvm::MemoryBuffer::getFileOrSTDIN(path);
   if (!file) {
     llvm::errs() << path << ": " << file.getError().message() << "\n";
     return 2;
   }
+  auto printed = llvm::errs().tell();
   llvm::SourceMgr source;
   Text input = (*file)->getBuffer();
   source.AddNewSourceBuffer(std::move(*file), {});
@@ -323,26 +450,39 @@ int main(int argc, char **argv) {
       analysis.optimization = options.optimization;
       if (diag.errors)
         return 1;
-      for (int i = first + 2; i < argc; ++i) {
-        std::filesystem::path extra = argv[i];
-        std::error_code ec;
-        if ((extra.extension() != ".c" && extra.extension() != ".o") ||
-            !std::filesystem::is_regular_file(extra, ec) ||
-            llvm::sys::fs::equivalent(argv[i], output)) {
-          llvm::errs() << "invalid C or object input: " << argv[i] << "\n";
-          return 2;
-        }
-        analysis.linkInputs.push_back(
-            std::filesystem::absolute(extra).string());
-        tree.addInput(analysis.linkInputs.back());
-      }
+      if (!checkLinkInputs())
+        return 2;
       if (mode == "check")
         return 0;
-      for (auto &input : tree.inputs)
-        if (!deps.empty() && llvm::sys::fs::equivalent(input, deps)) {
-          llvm::errs() << "dependency file would overwrite " << input << "\n";
-          return 2;
-        }
+      if (!checkDepfile(tree.inputs) || !checkDepfile(linkInputs))
+        return 2;
+      if (compile) {
+        analysis.cache = &*compile;
+        int status = generate(tree, analysis, diag, mode, object.str().str());
+        if (status)
+          return status;
+        auto &action = compile->action;
+        if (action.direct.empty())
+          action.direct = tree.untracked;
+        // Warnings and #print output have to appear in every build.
+        if (action.direct.empty() && llvm::errs().tell() != printed)
+          action.direct = "the build prints messages";
+        if (!compile->artifact.empty())
+          cache->record(action, compile->artifact,
+                        {tree.inputs, tree.consulted});
+        if (!action.direct.empty())
+          action.reason = action.reason == "first build"
+                              ? action.direct
+                              : action.reason + ", " + action.direct;
+        cache->report(action,
+                      (compile->unchangedCode
+                           ? "part (" + action.reason + ", same generated code)"
+                           : "miss (" + action.reason + ")"));
+        return finish(tree.inputs);
+      }
+      analysis.linkInputs = linkInputs;
+      for (auto &input : linkInputs)
+        tree.addInput(input);
       int status = generate(tree, analysis, diag, mode, output);
       if (status || deps.empty())
         return status;
