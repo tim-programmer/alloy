@@ -6,7 +6,7 @@ From the repository root, build the compiler and board examples. These
 commands leave the board untouched.
 
 ```sh
-cmake --build build
+cmake --build --preset default
 build/alloyc project --board=frdm-mcxn947
 ```
 

@@ -1,9 +1,9 @@
 # Testing the compiler
 
 ```sh
-cmake -S . -B build
-cmake --build build
-ctest --test-dir build --output-on-failure
+cmake --preset default
+cmake --build --preset default
+ctest --preset default
 ```
 
 This runs the language and tool tests, and the seed programs in `fuzz/seeds`.
@@ -22,6 +22,9 @@ of the [FreeRTOS example](../examples/freertos/README.md) if its kernel is there
 python3 tests/board.py build/alloyc --hardware
 ```
 
+The `sanitize` preset runs the same tests with a compiler that stops at memory
+errors and undefined behaviour.
+
 ## Fuzzing
 
 The fuzz targets need Clang and have a build directory of their own. They are
@@ -29,9 +32,9 @@ built with AddressSanitizer and UndefinedBehaviorSanitizer and are not part of
 a normal build.
 
 ```sh
-cmake -S . -B build-fuzz -DALLOY_FUZZ=ON -DCMAKE_CXX_COMPILER=clang++
-cmake --build build-fuzz
-ctest --test-dir build-fuzz -R fuzz --output-on-failure
+cmake --preset fuzz
+cmake --build --preset fuzz
+ctest --preset fuzz
 ```
 
 The test fuzzes every stage for 15 seconds, which suits CI. Use the runner

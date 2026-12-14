@@ -14,13 +14,22 @@ host binaries. Tested with LLVM 23 on x86-64 Linux.
 Run from the project directory.
 
 ```sh
-cmake -S . -B build -G Ninja -DLLVM_DIR="$(llvm-config --cmakedir)"
-cmake --build build
-ctest --test-dir build --output-on-failure
+cmake --preset default
+cmake --build --preset default
+ctest --preset default
 ```
 
-This builds an optimized compiler. Add `-DCMAKE_BUILD_TYPE=Debug` to the first
-command to debug the compiler itself.
+This builds an optimized compiler, `build/alloyc`. If CMake does not find LLVM
+or finds another version, add `-DLLVM_DIR="$(llvm-config --cmakedir)"` to the
+first command. The other [presets](CMakePresets.json) work the same way.
+
+| Preset | Directory | Purpose |
+|---|---|---|
+| `default` | `build` | Optimized compiler, used in all instructions |
+| `editor` | `build-release` | [Second copy](docs/editor.md) for the language server, without tests |
+| `debug` | `build-debug` | Debugging the compiler itself |
+| `sanitize` | `build-sanitize` | Tests with AddressSanitizer and UndefinedBehaviorSanitizer, needs Clang |
+| `fuzz` | `build-fuzz` | [Fuzz targets](docs/testing.md#fuzzing), needs Clang |
 
 To build the examples together, run `build/alloyc project`. See
 [project builds](docs/projects.md) for cross compilation and firmware images.
