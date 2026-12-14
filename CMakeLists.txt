@@ -7,6 +7,18 @@ get_property(multi GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
 if(NOT multi AND NOT CMAKE_BUILD_TYPE AND NOT ALLOY_FUZZ)
   set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 endif()
+# Reuses objects of earlier builds, also between build directories. Any launcher
+# that is given explicitly, even an empty one, takes priority.
+option(ALLOY_CCACHE "Compile through ccache if it is installed" ON)
+if(ALLOY_CCACHE AND NOT DEFINED CMAKE_CXX_COMPILER_LAUNCHER
+   AND NOT DEFINED ENV{CMAKE_CXX_COMPILER_LAUNCHER})
+  find_program(ALLOY_CCACHE_PROGRAM ccache)
+  mark_as_advanced(ALLOY_CCACHE_PROGRAM)
+  if(ALLOY_CCACHE_PROGRAM)
+    message(STATUS "Using ${ALLOY_CCACHE_PROGRAM}")
+    set(CMAKE_CXX_COMPILER_LAUNCHER ${ALLOY_CCACHE_PROGRAM})
+  endif()
+endif()
 find_package(LLVM REQUIRED CONFIG)
 find_package(LibXml2 REQUIRED)
 message(STATUS "LLVM ${LLVM_PACKAGE_VERSION}")

@@ -21,7 +21,9 @@ ctest --preset default
 
 This builds an optimized compiler, `build/alloyc`. If CMake does not find LLVM
 or finds another version, add `-DLLVM_DIR="$(llvm-config --cmakedir)"` to the
-first command. The other [presets](CMakePresets.json) work the same way.
+first command. Builds use [ccache](https://ccache.dev) if it is installed, unless
+you add `-DALLOY_CCACHE=OFF`. The other [presets](CMakePresets.json) work the
+same way.
 
 | Preset | Directory | Purpose |
 |---|---|---|
