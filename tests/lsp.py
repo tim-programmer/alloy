@@ -4,25 +4,34 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 
 server = subprocess.Popen([sys.argv[1], "lsp", "--target=thumbv8m.main-none-eabi"],
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE)
 
 
-def send(method, params, request=False):
-    msg = dict(jsonrpc="2.0", method=method, params=params)
-    if request:
-        msg["id"] = "r1"
-    data = json.dumps(msg).encode()
-    server.stdin.write(f"Content-Length: {len(data)}\r\n\r\n".encode() + data)
-    server.stdin.flush()
-    if method in ("exit", "initialized"):
-        return
+def encode(**msg):
+    data = json.dumps(dict(jsonrpc="2.0", **msg)).encode()
+    return f"Content-Length: {len(data)}\r\n\r\n".encode() + data
+
+
+def receive():
     line = server.stdout.readline()
     assert line.startswith(b"Content-Length:"), line
     length = int(line.split(b":")[1])
     assert server.stdout.readline() == b"\r\n"
-    result = json.loads(server.stdout.read(length))
+    return json.loads(server.stdout.read(length))
+
+
+def send(method, params, request=False):
+    msg = dict(method=method, params=params)
+    if request:
+        msg["id"] = "r1"
+    server.stdin.write(encode(**msg))
+    server.stdin.flush()
+    if method in ("exit", "initialized"):
+        return
+    result = receive()
     if request:
         assert result["id"] == "r1", result
         return result["result"]
@@ -143,6 +152,31 @@ Inner :: struct { deep: u32; }
         assert labels(library.replace("return S.poll", "return S.|")) == ["poll", "twice"]
         assert {"Ring", "ring_size", "pull"} <= {i["name"] for i in query("documentSymbol")}
         assert at("hover", "f :: (a: [2]u8) -> usize { return a.le|n; }") is None
+        # An analysis is kept, but not past a change of a file it read.
+        disk, data = Path(tmp) / "disk.alloy", Path(tmp) / "name.txt"
+        disk.write_text("value :: () -> u8 { return 1; }")
+        data.write_text("first")
+        (Path(tmp) / "app.alloy").touch()
+        uses = '#import "disk.alloy";\n#run { #insert read_file("name.txt") + " :: 1;"; }\nf :: () -> u8 { return val|ue(); }'
+        assert "u8" in at("hover", uses)["contents"]["value"]
+        time.sleep(0.05)
+        assert "u8" in query("hover", 2, 25)["contents"]["value"]
+        assert "first" in {i["label"] for i in query("completion", 2, 16)}
+        disk.write_text("value :: () -> u16 { return 1; }")
+        assert "u16" in query("hover", 2, 25)["contents"]["value"]
+        data.write_text("other")
+        assert "other" in {i["label"] for i in query("completion", 2, 16)}
+        assert not send("textDocument/didOpen", {"textDocument": {
+            "uri": disk.as_uri(), "text": "value :: () -> i8 { return 1; }"}})
+        assert "i8" in query("hover", 2, 25)["contents"]["value"]
+        assert not send("textDocument/didClose", {"textDocument": {"uri": disk.as_uri()}})
+        assert "u16" in query("hover", 2, 25)["contents"]["value"]
+        # Only the last of several waiting edits is analyzed.
+        server.stdin.write(b"".join(encode(method="textDocument/didChange", params=dict(
+            textDocument=doc, contentChanges=[dict(text=t)])) for t in ("a", "b", types)))
+        server.stdin.flush()
+        assert receive()["params"]["diagnostics"] == []
+        assert "Point" in {i["name"] for i in query("documentSymbol")}
         assert not send("textDocument/didClose", {"textDocument": doc})
     send("shutdown", {}, True)
     send("exit", {})

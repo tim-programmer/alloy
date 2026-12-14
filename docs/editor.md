@@ -7,6 +7,15 @@ Open trusted projects only. Analysis expands generators and reads their
 inputs. Opening a build.alloy script collects its plan without executing
 the actions.
 
+Use an optimized compiler, since every edit analyzes the file with its
+imports and generators. A plain CMake build is several times slower on files
+that read a large device description.
+
+```sh
+cmake -S . -B build-release -G Ninja -DCMAKE_BUILD_TYPE=Release -DLLVM_DIR="$(llvm-config --cmakedir)"
+cmake --build build-release
+```
+
 ## Neovim
 
 From this checkout start Neovim with
@@ -40,3 +49,7 @@ importer. Diagnostics from dependencies show the originating location in
 the message. Incomplete code uses a fallback list of declaration names.
 Generated declarations and C imports may lack a navigable source
 location. Files must use local Unix file URIs.
+
+The server keeps an analysis until the document, an import or a generator
+input changes, and skips edits that are already outdated when it gets to
+them.

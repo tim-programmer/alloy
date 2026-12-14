@@ -4,7 +4,9 @@
 #include <iostream>
 #include <llvm/ADT/StringExtras.h>
 #include <llvm/Support/JSON.h>
+#include <poll.h>
 #include <set>
+#include <unistd.h>
 
 namespace alloy {
 namespace {
@@ -106,6 +108,25 @@ Text trailingWord(Text s) {
     --n;
   return s.substr(n);
 }
+// A file that an analysis depends on, or a path whose absence or target did.
+struct Stamp {
+  std::filesystem::path path, target;
+  std::optional<std::filesystem::file_time_type> time;
+  uintmax_t size = 0;
+  bool operator==(const Stamp &) const = default;
+};
+Stamp stampOf(const std::filesystem::path &path) {
+  std::error_code ec;
+  Stamp s{path, std::filesystem::canonical(path, ec), {}};
+  auto time = std::filesystem::last_write_time(path, ec);
+  if (ec)
+    return s;
+  s.time = time;
+  if (std::filesystem::is_regular_file(path, ec))
+    s.size = std::filesystem::file_size(path, ec);
+  return s;
+}
+
 // Stands for the name that is being completed after a dot.
 constexpr Text placeholder = "alloy_completion_";
 
@@ -140,6 +161,32 @@ struct Session {
                                                                 : 2},
                {"message", fixUTF8(message)}});
   }
+  // Other files the result depends on, unless that is not fully known.
+  std::vector<Stamp> inputs;
+  bool reusable = true;
+  void track(const Tree &tree) {
+    reusable &= tree.untracked.empty();
+    for (auto paths : {&tree.inputs, &tree.consulted})
+      for (auto &file : *paths)
+        if (file != path)
+          inputs.push_back(stampOf(file));
+    // Something written since the analysis began may have been read before. The
+    // clock of a file system can lag a little.
+    for (auto &s : inputs)
+      reusable &= !s.time || *s.time < began - std::chrono::milliseconds(20);
+  }
+  std::filesystem::file_time_type began =
+      std::filesystem::file_time_type::clock::now();
+  bool dependsOn(const std::string &file) const {
+    return file == path || std::ranges::any_of(inputs, [&](auto &s) {
+             return s.path == file || s.target == file;
+           });
+  }
+  bool current() const {
+    return reusable && std::ranges::all_of(inputs, [](auto &s) {
+             return stampOf(s.path) == s;
+           });
+  }
   Session(const Documents &docs, std::string file, Target target)
       : path(std::move(file)) {
     source.setDiagHandler(diagnostic, this);
@@ -153,18 +200,26 @@ struct Session {
     tree = parse(tokens, diag);
     if (diag.errors)
       return;
+    // A failed import or generator does not say which files it looked at.
+    reusable = false;
     tree = loadImports(std::move(tree), path, target, diag);
     if (diag.errors)
       return;
     if (isBuildScript(path)) {
       BuildPlan plan{};
       runGenerators(tree, diag, target, &plan);
+      reusable = !diag.errors;
+      track(tree);
       return;
     }
     auto written = tree;
     tree = expand(std::move(tree), diag, target);
-    if (!diag.errors)
+    if (!diag.errors) {
+      reusable = true;
+      track(written);
+      track(tree);
       analysis = check(tree, diag, target);
+    }
     if (!diag.errors)
       for (auto &f : lint(tokens, tree, analysis)) {
         Object item{{"range", wordRange(f.span, 1)},
@@ -636,10 +691,92 @@ std::optional<Array> completeMember(const Documents &docs,
   return Array{};
 }
 
+// Reads messages and can look ahead to one that has already arrived.
+class Input {
+  std::string bytes;
+  std::optional<Value> next;
+  bool fill() {
+    char chunk[65536];
+    ssize_t n;
+    do
+      n = ::read(STDIN_FILENO, chunk, sizeof chunk);
+    while (n < 0 && errno == EINTR);
+    if (n > 0)
+      bytes.append(chunk, n);
+    return n > 0;
+  }
+  std::optional<Value> read() {
+    for (;;) {
+      size_t size = 0;
+      for (;;) {
+        size_t end;
+        while ((end = bytes.find('\n')) == std::string::npos)
+          if (!fill())
+            return {};
+        auto line = StringRef(bytes).take_front(end).trim().str();
+        bytes.erase(0, end + 1);
+        if (line.empty())
+          break;
+        auto [key, value] = StringRef(line).split(':');
+        if (key.equals_insensitive("Content-Length") &&
+            value.trim().getAsInteger(10, size))
+          return {};
+      }
+      if (!size || size > 16 * 1024 * 1024)
+        return {};
+      while (bytes.size() < size)
+        if (!fill())
+          return {};
+      auto json = llvm::json::parse(StringRef(bytes).take_front(size));
+      bytes.erase(0, size);
+      if (json)
+        return std::move(*json);
+      consumeError(json.takeError());
+    }
+  }
+
+public:
+  // Returns nothing at the end of the input or after a malformed header.
+  std::optional<Value> take() {
+    if (next)
+      return std::exchange(next, {});
+    return read();
+  }
+  const Value *peek() {
+    pollfd in{STDIN_FILENO, POLLIN, 0};
+    if (!next && (!bytes.empty() || ::poll(&in, 1, 0) > 0))
+      next = read();
+    return next ? &*next : nullptr;
+  }
+};
+
 struct Server {
   Documents docs;
-  Target target;
+  Target target = Target::Host;
+  Input input;
   bool stopped = false;
+  std::map<std::string, std::unique_ptr<Session>> sessions;
+  // Analyses are kept until something they depend on changes.
+  Session &session(const std::string &path) {
+    auto &s = sessions[path];
+    if (!s || !s->current())
+      s = std::make_unique<Session>(docs, path, target);
+    return *s;
+  }
+  void forget(const std::string &path) {
+    std::erase_if(sessions,
+                  [&](auto &entry) { return entry.second->dependsOn(path); });
+  }
+  // Whether the next message already replaces the text of this document.
+  bool superseded(StringRef uri) {
+    auto next = input.peek();
+    auto request = next ? next->getAsObject() : nullptr;
+    if (!request || request->getString("method") != "textDocument/didChange")
+      return false;
+    auto params = request->getObject("params");
+    auto doc = params ? params->getObject("textDocument") : nullptr;
+    return doc && doc->getString("uri") == uri;
+  }
   void process(const Object &request) {
     auto method = request.getString("method").value_or("");
     auto id = request.get("id");
@@ -686,6 +823,7 @@ struct Server {
     };
     if (method == "textDocument/didClose") {
       docs.erase(path);
+      forget(path);
       return publish({});
     }
     if (method == "textDocument/didOpen" ||
@@ -700,7 +838,10 @@ struct Server {
       if (!text)
         return;
       docs[path] = text->str();
-      return publish(std::move(Session(docs, path, target).diagnostics));
+      forget(path);
+      if (superseded(uri))
+        return;
+      return publish(Array(session(path).diagnostics));
     }
     if (!docs.contains(path))
       return reply(nullptr);
@@ -728,43 +869,21 @@ struct Server {
         if (auto list = completeMember(docs, path, target,
                                        params->getObject("position")))
           return reply(std::move(*list));
-      Session session(docs, path, target);
-      return reply(session.query(method, *params));
+      return reply(session(path).query(method, *params));
     }
     error(-32601, "unsupported method");
   }
 };
 } // namespace
 int languageServer(Target target) {
-  Server server{{}, target};
-  std::string header;
-  while (std::cin) {
-    size_t size = 0;
-    while (std::getline(std::cin, header) &&
-           !StringRef(header).trim().empty()) {
-      auto [key, value] = StringRef(header).split(':');
-      if (key.equals_insensitive("Content-Length") &&
-          value.trim().getAsInteger(10, size))
-        return 1;
-    }
-    if (!std::cin)
-      break;
-    if (!size || size > 16 * 1024 * 1024)
-      return 1;
-    std::string body(size, '\0');
-    if (!std::cin.read(body.data(), size))
-      return 1;
-    auto json = llvm::json::parse(body);
-    if (!json) {
-      consumeError(json.takeError());
-      continue;
-    }
-    if (auto request = json->getAsObject()) {
+  Server server;
+  server.target = target;
+  while (auto message = server.input.take())
+    if (auto request = message->getAsObject()) {
       if (request->getString("method") == "exit")
-        return server.stopped ? 0 : 1;
+        break;
       server.process(*request);
     }
-  }
   return server.stopped ? 0 : 1;
 }
 } // namespace alloy
