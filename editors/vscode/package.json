@@ -3,6 +3,7 @@
   "displayName": "Alloy",
   "description": "Highlighting, errors, completion and navigation for the Alloy language",
   "version": "0.1.0",
+  "license": "Apache-2.0 WITH LLVM-exception",
   "publisher": "alloy",
   "private": true,
   "engines": { "vscode": "^1.91.0" },

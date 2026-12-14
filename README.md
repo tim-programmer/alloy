@@ -383,3 +383,12 @@ synthetic source files. Embedded debug builds default to `-O0` in place of the
 default `-O2`, so check image size and timing before using them on a device.
 See the [FRDM-MCXN947 instructions](examples/frdm-mcxn947/README.md#debug-alloy-source)
 for a RAM-only hardware check.
+
+## License
+
+Copyright 2026 Tim Simpson. Licensed under the
+[Apache License, Version 2.0, with LLVM Exceptions](LICENSE). The exception
+lets you ship programs compiled with Alloy, including the parts of `std/` in
+them, without the license text or notices. The device description
+`examples/frdm-mcxn947/mcxn947.svd` is from NXP and has a
+[BSD license](examples/frdm-mcxn947/mcxn947.svd.LICENSE).
