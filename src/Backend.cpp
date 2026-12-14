@@ -2093,16 +2093,23 @@ class Backend {
       forget(id);
       return b.CreateLoad(type(id), locals.at(decl));
     }
+    bool sign = a.types[id].starts_with('i');
     if (n.kind == "widen")
-      return b.CreateZExtOrTrunc(expr(c[1]), type(id));
+      return sign ? b.CreateSExtOrTrunc(expr(c[1]), type(id))
+                  : b.CreateZExtOrTrunc(expr(c[1]), type(id));
     if (n.kind == "narrow") {
       auto x = expr(c[1]);
       unsigned from = x->getType()->getIntegerBitWidth();
       unsigned to = type(id)->getIntegerBitWidth();
+      auto result = b.CreateTrunc(x, type(id));
+      // A signed value fits if extending the result gives it back.
       if (to < from)
-        guard(id, b.CreateICmpUGT(x, b.getInt(APInt::getLowBitsSet(from, to))),
-              "value does not fit in narrower type");
-      return b.CreateZExtOrTrunc(x, type(id));
+        guard(
+            id,
+            sign ? b.CreateICmpNE(b.CreateSExt(result, x->getType()), x)
+                 : b.CreateICmpUGT(x, b.getInt(APInt::getLowBitsSet(from, to))),
+            "value does not fit in narrower type");
+      return result;
     }
     if (n.kind == "atomic")
       return atomicAccess(id);

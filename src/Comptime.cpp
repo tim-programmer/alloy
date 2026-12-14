@@ -287,12 +287,17 @@ class Evaluator {
           base.items[n.kind == "index" ? index(frame, c[1], base.items.size())
                                        : field(id)]);
     }
-    if (n.kind == "widen")
-      return scalar(expr(frame, c[1]).zextOrTrunc(width(id, a.types[id])));
+    if (n.kind == "widen") {
+      auto value = expr(frame, c[1]);
+      auto bits = width(id, a.types[id]);
+      return scalar(a.types[id].starts_with('i') ? value.sextOrTrunc(bits)
+                                                 : value.zextOrTrunc(bits));
+    }
     if (n.kind == "narrow") {
       auto value = expr(frame, c[1]);
       auto bits = width(id, a.types[id]);
-      if (value.getActiveBits() > bits)
+      bool sign = a.types[id].starts_with('i');
+      if ((sign ? value.getSignificantBits() : value.getActiveBits()) > bits)
         fail(id, "value does not fit in narrower type");
       return scalar(value.zextOrTrunc(bits));
     }

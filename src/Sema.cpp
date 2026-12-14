@@ -429,6 +429,13 @@ class Checker {
     }
   }
 
+  unsigned bits(Text name) const {
+    return name.ends_with("size") ? analysis.pointerBits()
+           : name.ends_with("8")  ? 8
+           : name.ends_with("16") ? 16
+           : name.ends_with("32") ? 32
+                                  : 64;
+  }
   Value literal(Id id, Type hint, bool negative = false) {
     Text s = nodes[id].value;
     Text want = shapes[hint].name;
@@ -446,13 +453,9 @@ class Checker {
     else {
       Text target = integer(want) ? want : "i32";
       auto number = magnitude(s);
-      unsigned bits = target.ends_with("size") ? analysis.pointerBits()
-                      : target.ends_with("8")  ? 8
-                      : target.ends_with("16") ? 16
-                      : target.ends_with("32") ? 32
-                                               : 64;
+      unsigned size = bits(target);
       bool sign = target.front() == 'i';
-      uint64_t max = UINT64_MAX >> (64 - bits + sign);
+      uint64_t max = UINT64_MAX >> (64 - size + sign);
       if (!number || *number > max + (negative && sign))
         return error(id,
                      "integer literal out of range for " + std::string(target));
@@ -1059,20 +1062,18 @@ class Checker {
       bool narrow = n.kind == "narrow";
       auto dst = type(n.children[0]);
       auto src = expr(n.children[1]);
-      auto bits = [&](Type t) {
-        auto name = shapes[t].name;
-        return name == "u8"      ? 8u
-               : name == "u16"   ? 16u
-               : name == "u32"   ? 32u
-               : name == "u64"   ? 64u
-               : name == "usize" ? analysis.pointerBits()
-                                 : 0u;
-      };
-      if (!bits(src.type) || !bits(dst) ||
-          (narrow ? bits(dst) > bits(src.type) : bits(dst) < bits(src.type)))
-        return error(
-            id, narrow ? "narrow requires unsigned integers without widening"
-                       : "widen requires unsigned integers without narrowing");
+      if (!dst || !src.type)
+        return {};
+      auto to = shapes[dst].name, from = shapes[src.type].name;
+      std::string op(n.kind);
+      if (!integer(to) || !integer(from))
+        return error(id, op + " requires integers");
+      if (to.front() != from.front())
+        return error(id, op + " cannot change between signed and unsigned "
+                              "integers");
+      if (narrow ? bits(to) > bits(from) : bits(to) < bits(from))
+        return error(id, narrow ? "narrow requires a type without widening"
+                                : "widen requires a type without narrowing");
       return {dst, false, false, src.constant};
     }
     if (n.kind == "propagate") {
@@ -1362,11 +1363,7 @@ class Checker {
       } else if (t == "bool")
         remaining = {{"true", {1}}, {"false", {0}}};
       else if (integer(t))
-        bits = t.ends_with("size") ? analysis.pointerBits()
-               : t.ends_with("8")  ? 8
-               : t.ends_with("16") ? 16
-               : t.ends_with("32") ? 32
-                                   : 64;
+        bits = this->bits(t);
       else if (!aggregate) {
         error(
             id,

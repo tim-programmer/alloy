@@ -120,8 +120,8 @@ class Embedded(unittest.TestCase):
                 subprocess.run([compiler, "object", "--target=" + target,
                                 root / "examples/standard.alloy", obj], check=True, timeout=15)
                 self.assertEqual(subprocess.check_output(["llvm-nm", "-u", obj]), b"")
-        for t in ["int", "u64", "bool"]:
-            self.compile("f :: (v:" + t + ") { widen(u32,v); }", error="without narrowing")
+        for t, error in [("int", "signed and unsigned"), ("u64", "without narrowing"), ("bool", "requires integers")]:
+            self.compile("f :: (v:" + t + ") { widen(u32,v); }", error=error)
 
     def test_interrupt(self):
         source = self.example("interrupts.alloy")

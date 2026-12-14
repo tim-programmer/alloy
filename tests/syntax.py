@@ -38,7 +38,13 @@ sources = {
     "else while": ("f :: (a: bool) { if (a) {} else while (a) {} }", "expected '{'"),
     "long chain": ("f :: (a: bool) { if (a) {}" + " else if (a) {}" * 400 + " }", "nesting limit exceeded"),
     "narrow to wider": ("f :: (x: u32) -> u64 { return narrow(u64, x); }", "without widening"),
-    "narrow signed": ("f :: (x: i32) -> i8 { return narrow(i8, x); }", "requires unsigned integers"),
+    "narrow to unsigned": ("f :: (x: i32) -> u8 { return narrow(u8, x); }", "between signed and unsigned"),
+    "narrow signed to wider": ("f :: (x: i32) -> i64 { return narrow(i64, x); }", "without widening"),
+    "widen signed to narrower": ("f :: (x: i32) -> i16 { return widen(i16, x); }", "without narrowing"),
+    "widen to signed": ("f :: (x: u8) -> i32 { return widen(i32, x); }", "between signed and unsigned"),
+    "widen float": ("f :: (x: f32) -> i64 { return widen(i64, x); }", "requires integers"),
+    "narrow signed at compile time": ("X :: #run narrow(i8, f()); f :: () -> i32 { return -129; }",
+                                      "value does not fit in narrower type"),
     "narrow at compile time": ("X :: #run narrow(u8, f()); f :: () -> u32 { return 256; }",
                                "value does not fit in narrower type"),
 }
@@ -65,10 +71,30 @@ class Syntax(unittest.TestCase):
             source = f"#test t :: () {{ x: u32 = {value}; #assert(narrow(u8, x) == 255); }}"
             output = self.run_tool("test", "-", text=source, code=code)
             self.assertEqual("value does not fit in narrower type" in output, code == 1)
+        for value, code in ((127, 0), (128, 1), (-128, 0), (-129, 1), (-2147483648, 1)):
+            source = f"#test t :: () {{ x: i32 = {value}; #assert(widen(i32, narrow(i8, x)) == x); }}"
+            output = self.run_tool("test", "-", text=source, code=code)
+            self.assertEqual("value does not fit in narrower type" in output, code == 1)
         # usize has the width of the target.
         source = "f :: (x: u64) -> usize { return narrow(usize, x); }"
         self.assertNotIn("icmp", self.run_tool("ir", "-", text=source))
         self.assertIn("icmp ugt i64", self.run_tool("ir", target, "-", text=source))
+
+    def test_signed(self):
+        """The sign survives at run time, at compile time and on the target."""
+        source = """
+            wide :: (x: i8) -> i64 { return widen(i64, x); }
+            AT_BUILD: i64 : #run wide(-5);
+            LOW: i8 : #run narrow(i8, widen(i32, narrow(i16, AT_BUILD)));
+            same :: (x: i32) -> i32 { return widen(i32, narrow(i32, x)); }
+            size :: (x: i32) -> isize { return widen(isize, x); }
+            #test t :: () {
+                #assert(wide(-5) == -5 && wide(127) == 127 && AT_BUILD == -5 && LOW == -5);
+                #assert(same(-7) == -7 && size(-7) == -7);
+            }
+        """
+        self.assertIn("1 passed", self.run_tool("test", "-", text=source))
+        self.assertIn("sext i8", self.run_tool("ir", target, "-", text=source))
 
     def test_low_byte(self):
         """The check of a masked value disappears."""

@@ -899,10 +899,12 @@ Field operations, big-endian reads and reload calculations return
 ```alloy
 word := widen(u32, byte);
 low := narrow(u8, word & 0xFF);
+total: i32 = widen(i32, sample) * gain;    // sample: i16
 ```
 
-`widen` zero-extends and cannot fail. `narrow` traps if the value does not fit,
-and in `#run` it fails compilation. Both work with unsigned integers only. The
+Both keep the value. `widen` cannot fail. `narrow` traps if the value does not
+fit, and in `#run` it fails compilation. They work with signed and with unsigned
+integers, but cannot change one into the other. The
 destination of `widen` must be at least as wide as the source on the selected
 target, and that of `narrow` at most as wide. The optimizer removes the check if
 it can see that the value fits, as above. `low_byte(word)` is short for the
