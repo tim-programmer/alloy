@@ -216,5 +216,7 @@ does not know how many cycles an instruction takes. At an assumed two cycles
 each, `-O2` still lost nothing, while `-Os` and `-Oz` lost single bytes. At `-O0` a
 step can take more than 5000 instructions, so such a build loses bytes.
 
-The emulator is not a replacement for the board. It does not model the clocks,
-the pins, the baud rate or the noise on the line.
+The emulator does not model the clocks, the pins, the baud rate or the noise on
+the line. The RAM images were also
+[tested on the board](../examples/frdm-mcxn947/README.md#framed-telemetry), where
+`-O2` and `-Oz` both received 4000 requests without a pause and lost no bytes.

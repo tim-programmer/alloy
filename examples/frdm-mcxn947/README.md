@@ -183,8 +183,31 @@ build/alloyc project --target=thumbv8m.main-none-eabi telemetry.build.alloy
 The build makes `telemetry.elf` for RAM and `telemetry-flash.elf` for internal
 flash. It does not designate an image for programming, so `--flash` refuses this
 project. `alloy_status` is `0x10000` plus the number of replies, or `0xBAD02` if
-the clocks or the UART did not respond. **Neither image has run on a board yet.**
-They were only tested in an emulator with a simplified UART.
+the clocks or the UART did not respond.
+
+[check_telemetry.py](check_telemetry.py) tests the RAM image on the board. It
+starts LinkServer itself and loads SRAM only, so stop other debug sessions and
+close any serial terminal first. It also needs pyserial. Reset the board
+afterwards to start its existing boot image.
+
+```sh
+build/alloyc project --target=thumbv8m.main-none-eabi --stack telemetry.build.alloy
+python3 examples/frdm-mcxn947/check_telemetry.py /dev/ttyACM0
+```
+
+On the FRDM-MCXN947 the RAM images built at O2 and Oz with LLVM 23 gave the
+same results.
+
+| Check | Result |
+|---|---|
+| All 256 sequence numbers, and 300 random bursts of 1 to 4 requests | All answered in order |
+| Damaged, oversized and truncated frames | Counted, and the next request was answered |
+| 4000 requests without a pause | 2784 answered in order, 1216 dropped and counted, no receive errors |
+| Framing error and receiver overrun | Reported, and the next request was answered |
+| Deepest stack use | 896 of 932 bytes at O2, 768 of 804 at Oz |
+
+Some requests of the long run have to be dropped, because a reply takes 13 bytes
+and a request 9. The flash image and O0 were not tested on the board.
 
 ## UART receive over DMA
 
