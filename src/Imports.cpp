@@ -4,6 +4,7 @@
 #include <clang-c/Index.h>
 #include <filesystem>
 #include <llvm/Support/MemoryBuffer.h>
+#include <llvm/Support/Program.h>
 #include <set>
 
 namespace alloy {
@@ -87,7 +88,11 @@ struct Bindings {
 std::unique_ptr<llvm::MemoryBuffer> header(const fs::path &path, Target target,
                                            Text site, Diagnostics &diag,
                                            Tree &tree) {
-  std::vector<const char *> args{"-x", "c", "-std=c17", "-ffreestanding"};
+  // Clang finds headers of its own, such as stdbool.h, relative to itself.
+  auto clang = llvm::sys::findProgramByName("clang");
+  auto program = clang ? *clang : "clang";
+  std::vector<const char *> args{program.c_str(), "-x", "c", "-std=c17",
+                                 "-ffreestanding"};
   switch (target) {
   case Target::CortexM33:
     args.push_back("--target=thumbv8m.main-none-eabi");
@@ -102,9 +107,10 @@ std::unique_ptr<llvm::MemoryBuffer> header(const fs::path &path, Target target,
     break;
   }
   auto index = clang_createIndex(0, 0);
-  auto unit = clang_parseTranslationUnit(index, path.string().c_str(),
-                                         args.data(), args.size(), nullptr, 0,
-                                         CXTranslationUnit_SkipFunctionBodies);
+  CXTranslationUnit unit = nullptr;
+  clang_parseTranslationUnit2FullArgv(
+      index, path.string().c_str(), args.data(), args.size(), nullptr, 0,
+      CXTranslationUnit_SkipFunctionBodies, &unit);
   Bindings bindings;
   auto first = tree.inputs.size();
   if (!unit)

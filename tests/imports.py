@@ -47,6 +47,12 @@ class Imports(unittest.TestCase):
             header.write_text("void bump(int *p);")
             main.write_text('#c_import "api.h"; f :: () { x:=1; #unsafe bump(&x); }')
             self.assertIn("expected *mut", self.invoke("check", main, status=1))
+            # Headers that come with Clang, for every target.
+            header.write_text("#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n"
+                              "bool known(uint8_t id, size_t size);")
+            main.write_text('#c_import "api.h"; f :: () -> bool { return #unsafe known(1, 2); }')
+            for target in ([], ["--target=thumbv8m.main-none-eabi"], ["--target=riscv32-unknown-elf"]):
+                subprocess.run([compiler, "check", *target, main], check=True, timeout=10)
 
     def test_opaque(self):
         library = """
