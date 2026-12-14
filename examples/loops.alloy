@@ -2,15 +2,37 @@
 
 // Position of the first packet marker, or the length if there is none.
 find_marker :: (data: []u8) -> usize {
-    mut i: usize = 0;
-    while (i < data.len) {
-        if (data[i] == 0x7E) { break; }
-        i += 1;
+    for (i in 0..data.len) {
+        if (data[i] == 0x7E) { return i; }
     }
-    return i;
+    return data.len;
 }
+
+// Length of the run of equal bytes at the start.
+leading_run :: (data: []u8) -> usize {
+    mut n: usize = 0;
+    while (n < data.len) {
+        if (data[n] != data[0]) { break; }
+        n += 1;
+    }
+    return n;
+}
+
+// Bits set in every nibble. Loops also run during compilation.
+nibble_table :: () -> [16]u32 {
+    mut table: [16]u32 = [0; 16];
+    table[1] = 1;
+    for (i in 2..16) { table[i] = table[i / 2] + table[i % 2]; }
+    return table;
+}
+BITS :: #run nibble_table();
 
 #test finds_the_marker :: () {
     data: [4]u8 = [1, 2, 0x7E, 4];
     #assert(find_marker(data[..]) == 2 && find_marker(data[..2]) == 2);
 }
+#test measures_the_run :: () {
+    data: [4]u8 = [7, 7, 7, 1];
+    #assert(leading_run(data[..]) == 3 && leading_run(data[3..]) == 1 && leading_run(data[..0]) == 0);
+}
+#test table_matches :: () { #assert(BITS[0] == 0 && BITS[7] == 3 && BITS[15] == 4); }

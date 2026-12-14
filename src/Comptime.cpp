@@ -172,9 +172,12 @@ class Evaluator {
       fail(id, "#run evaluation limit exceeded");
     steps += count;
   }
-  Value eval(Frame &frame, Id id) {
+  void charge(Id id) {
     if (++steps > 100000 || depth >= 256)
       fail(id, "#run evaluation limit exceeded");
+  }
+  Value eval(Frame &frame, Id id) {
+    charge(id);
     llvm::SaveAndRestore guard(depth, depth + 1);
     auto &n = nodes[id];
     auto &c = n.children;
@@ -343,6 +346,19 @@ class Evaluator {
         std::optional<Value> result;
         while (!expr(frame, c[0]).isZero() && repeat(frame, c[1], result))
           ;
+        if (result)
+          return result;
+      } else if (n.kind == "for") {
+        auto &range = nodes[c[1]].children;
+        auto i = expr(frame, range[0]), end = expr(frame, range[1]);
+        bool sign = a.types[c[0]].starts_with('i');
+        std::optional<Value> result;
+        for (; sign ? i.slt(end) : i.ult(end); ++i) {
+          charge(child);
+          frame.insert_or_assign(c[0], i);
+          if (!repeat(frame, c[2], result))
+            break;
+        }
         if (result)
           return result;
       } else if (n.kind == "break" || n.kind == "continue") {

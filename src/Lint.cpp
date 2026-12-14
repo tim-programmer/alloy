@@ -30,7 +30,7 @@ class Linter {
   }
   static bool local(Text kind) {
     return kind == "binding" || kind == "mut" || kind == "constant" ||
-           kind == "mut-param";
+           kind == "mut-param" || kind == "item";
   }
   // Finds the variable whose own storage a place belongs to, if any.
   void change(Id id) {
@@ -100,8 +100,8 @@ class Linter {
       block(c[0]);
       return false;
     }
-    if (n.kind == "while") {
-      block(c[1]);
+    if (n.kind == "while" || n.kind == "for") {
+      block(c.back());
       return false;
     }
     if (n.kind == "if") {

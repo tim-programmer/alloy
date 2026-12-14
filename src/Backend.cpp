@@ -2323,6 +2323,33 @@ class Backend {
       b.SetInsertPoint(body);
       repeated(c[1], cond, end);
       b.SetInsertPoint(end);
+    } else if (n.kind == "for") {
+      SaveAndRestore outer(scope);
+      if (di) {
+        auto p = position(id);
+        scope = di->createLexicalBlock(scope, p.file, p.line, p.column);
+        locate(id);
+      }
+      auto &range = nodes[c[1]].children;
+      auto first = expr(range[0]), last = expr(range[1]);
+      auto index = variable(c[0]);
+      b.CreateStore(first, index);
+      place(c[0], index);
+      bool sign = a.types[c[0]].starts_with('i');
+      auto body = label("body"), step = label("step"), end = label("end");
+      b.CreateCondBr(sign ? b.CreateICmpSLT(first, last)
+                          : b.CreateICmpULT(first, last),
+                     body, end);
+      b.SetInsertPoint(body);
+      repeated(c[2], step, end);
+      b.SetInsertPoint(step);
+      // The index is below the end here, so this cannot overflow.
+      auto next =
+          b.CreateAdd(b.CreateLoad(first->getType(), index),
+                      ConstantInt::get(first->getType(), 1), "", !sign, sign);
+      b.CreateStore(next, index);
+      b.CreateCondBr(b.CreateICmpEQ(next, last), end, body);
+      b.SetInsertPoint(end);
     } else if (n.kind == "if") {
       auto cond = label("cond"), yes = label("then"), end = label("end");
       auto no = c.size() == 3 ? label("else") : end;

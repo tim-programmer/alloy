@@ -95,12 +95,13 @@ class Ownership {
       bindPattern(s, part);
   }
   // Join the zero-trip path with every way back to the start until stable.
-  void repeat(State &s, Id body, Id condition = 0) {
+  void repeat(State &s, Id body, Id condition = 0, Id item = 0) {
     for (;;) {
       auto before = s;
       if (condition)
         use(s, condition);
       auto end = s;
+      end.moved.erase(item);
       loops.emplace_back();
       block(end, body);
       auto left = std::move(loops.back());
@@ -139,6 +140,9 @@ class Ownership {
         s = join(s, other);
       } else if (n.kind == "while") {
         repeat(s, c[1], c[0]);
+      } else if (n.kind == "for") {
+        use(s, c[1]);
+        repeat(s, c[2], 0, c[0]);
       } else if (n.kind == "unsafe" || n.kind == "scope" ||
                  n.kind == "critical")
         block(s, c[0]);

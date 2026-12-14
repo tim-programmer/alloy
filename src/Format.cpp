@@ -137,6 +137,11 @@ class Formatter {
            text == "#unsafe" || text == "#async" || text == "#interrupt" ||
            text == "#test" || text == "#register";
   }
+  // The parenthesis of a loop header, as opposed to a function named for.
+  bool loop(size_t i) const {
+    return i && i + 2 < tokens.size() && tokens[i - 1].text == "for" &&
+           tokens[i].text == "(" && tokens[i + 2].text == "in";
+  }
   void comment(Text text) {
     std::string copy(text);
     std::erase(copy, '\r');
@@ -185,7 +190,7 @@ public:
                  !gap.contains('\t') && t.text.starts_with("//"))
         // Comments at the end of neighbouring lines may be aligned.
         out += gap;
-      else if (spacing.before(t, !gap.empty()))
+      else if (spacing.before(t, !gap.empty() || loop(i)))
         out += ' ';
       if (t.kind == Kind::Comment) {
         comment(t.text);

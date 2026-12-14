@@ -383,7 +383,7 @@ public:
         auto &p = nodes[i];
         if ((p.kind == "binding" || p.kind == "mut" || p.kind == "constant" ||
              p.kind == "param" || p.kind == "mut-param" ||
-             p.kind == "pattern") &&
+             p.kind == "pattern" || p.kind == "item") &&
             names.contains(p.value))
           fail(i, "local shadows generic parameter or template name");
       }

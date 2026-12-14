@@ -154,6 +154,7 @@
 "while"
 "break;"
 "continue;"
+"for (i in 0..n) {}"
 "widen"
 "xml"
 "xml_attribute"

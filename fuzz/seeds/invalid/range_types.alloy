@@ -1,0 +1,2 @@
+// error: expected u8, found u16
+f :: (a: u8, b: u16) { for (_ in a..b) { } }

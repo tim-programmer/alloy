@@ -823,6 +823,22 @@ class Parser {
       expect("}");
       return node(start, "match", {}, std::move(arms));
     }
+    if (!generating && at() == "for" && at(1) == "(" &&
+        (at(3) == "in" || at(2) == "mut")) {
+      pos += 2;
+      if (eat("mut"))
+        diag.error(tokens[pos - 1].text, "a loop variable is immutable");
+      auto p = pos;
+      auto item = node(p, "item", name());
+      expect("in");
+      auto source = pos;
+      std::vector<Id> bounds{expression()};
+      expect("..");
+      bounds.push_back(expression());
+      auto range = node(source, "range", {}, std::move(bounds));
+      expect(")");
+      return node(start, "for", {}, {item, range, repeated(Loop::Runtime)});
+    }
     if ((at() == "break" || at() == "continue") && at(1) == ";") {
       auto word = at();
       if (loop != Loop::Runtime)

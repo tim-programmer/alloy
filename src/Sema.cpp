@@ -1255,6 +1255,18 @@ class Checker {
     for (size_t i = 0; i < fields.size(); ++i)
       pattern(n.children[i], values[fields[i]].type);
   }
+  Type range(Id id) {
+    Id a = nodes[id].children[0], b = nodes[id].children[1];
+    // As in a comparison, a literal bound takes the type of the other one.
+    if (adaptable(a) && !adaptable(b))
+      std::swap(a, b);
+    auto type = expr(a).type;
+    match(b, type, expr(b, type).type);
+    if (!type || integer(shapes[type].name))
+      return type;
+    error(a, "range bounds must be integers, found " + display(type));
+    return 0;
+  }
   bool statement(Id id) {
     auto &n = nodes[id];
     auto &c = n.children;
@@ -1375,6 +1387,17 @@ class Checker {
       match(c[0], boolean, expr(c[0], boolean).type);
       bool thenReturns = block(c[1]);
       return c.size() == 3 && block(c[2]) && thenReturns;
+    }
+    if (n.kind == "for") {
+      // The source cannot see the loop variable, which lives in the body.
+      auto type = range(c[1]);
+      scopes.emplace_back();
+      values[c[0]] = {type, true};
+      if (nodes[c[0]].value != "_")
+        declare(scopes.back(), c[0]);
+      block(c[2], false);
+      scopes.pop_back();
+      return false;
     }
     if (n.kind == "scope")
       return block(c[0]);

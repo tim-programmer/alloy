@@ -164,7 +164,7 @@ struct Session {
       return 10;
     if (k == "constant")
       return 14;
-    if (k == "binding" || k == "mut" || k == "param" || k == "mut-param" ||
+    if (k == "binding" || k == "mut" || k == "item" || k == "param" || k == "mut-param" ||
         k == "shared" || k == "protected" || k == "register" || k == "event")
       return 13;
     return 0;
@@ -255,11 +255,11 @@ struct Session {
               (tokens[i + 1].text == "::" || tokens[i + 1].text == ":=" ||
                tokens[i + 1].text == ":"))
             add(tokens[i].text, 6, "declaration");
-      for (auto key :
-           {"mut",   "return",   "if",       "else",    "while",   "match",
-            "break", "continue", "struct",   "defer",   "bool",    "i32",
-            "u32",   "usize",    "#test",    "#unsafe", "#import", "#trait",
-            "#impl", "Drop",     "#generic", "#insert", "#run",    "#assert"})
+      for (auto key : {"mut",   "return",   "if",       "else",   "while",
+                       "match", "break",    "continue", "for",    "struct",
+                       "defer", "bool",     "i32",      "u32",    "usize",
+                       "#test", "#unsafe",  "#import",  "#trait", "#impl",
+                       "Drop",  "#generic", "#insert",  "#run",   "#assert"})
         add(key, 14, "Alloy");
       return list;
     }

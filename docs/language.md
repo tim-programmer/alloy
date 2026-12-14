@@ -181,6 +181,7 @@ statement   = declaration | "defer" expr ";" | "return" [expr] ";" | ("#unsafe" 
             | "#assert" "(" expr ")" ";"
             | "if" "(" expr ")" block ["else" block]
             | "while" "(" expr ")" block | ("break" | "continue") ";"
+            | "for" "(" name "in" expr ".." expr ")" block
             | expr [("=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=" | "<<<=" | ">>>=") expr] ";" ;
 expr        = unary {binary unary} ;
 unary       = await | ("#run" | "~" | "-" | "!" | "*" | "&" ["mut"] | "#unsafe") unary
@@ -223,6 +224,24 @@ execution is limited to the subset below. Code insertion uses explicit generic i
 ## Loops
 
 `while (condition) { ... }` tests its condition before every iteration.
+`for (i in start..end) { ... }` runs once for each integer from `start` up to
+but not including `end`. The bounds are evaluated once, from left to right. A
+range that is empty or reversed runs zero times.
+
+```alloy
+for (i in 0..data.len) { sum += data[i]; }
+for (_ in 0..8) { shift_out(); }
+```
+
+Both bounds need the same integer type, and the loop variable has that type. A
+literal bound takes the type of the other one, so `i` is a `usize` in the
+first loop. Two literals make an `i32`, as in a binding. The variable is
+immutable and ends with the loop. Name it `_` if it is not needed. The last
+step never overflows, so `end` can be the largest value of its type. That
+value itself cannot be reached. Both kinds of loop work in `#run` functions
+and count toward their step limit. Loops in
+[generator blocks](generators.md) are written without parentheses.
+
 `break;` leaves the innermost loop and `continue;` starts its next iteration.
 Both run the pending `defer` calls and destructors of every block they leave,
 newest first, and nothing declared outside the loop. This includes a
@@ -238,9 +257,10 @@ while (i < data.len) {
 
 Move and borrow checks follow both statements. A value moved before
 `continue` is unavailable in the next iteration, and one moved before `break`
-is unavailable after the loop. `break` and `continue` are statements, not
-keywords, so existing variables may keep these names. A function that returns
-a value needs a `return` after every loop, even `while (true)`. See
+is unavailable after the loop. `for`, `in`, `break` and `continue` are not
+reserved, so existing variables may keep these names. A function that returns
+a value needs a `return` after every loop, even `while (true)`, because the
+checker does not evaluate conditions or bounds. See
 [loops.alloy](../examples/loops.alloy).
 
 ## Aggregate values

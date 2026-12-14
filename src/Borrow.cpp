@@ -88,16 +88,25 @@ class BorrowChecker {
       auto id = *it;
       auto &n = nodes[id];
       auto &c = n.children;
-      auto edge = [&](Id to) {
+      auto link = [&](Id from, Id to) {
         if (to)
-          predecessors[to].insert(id);
+          predecessors[to].insert(from);
       };
+      auto edge = [&](Id to) { link(id, to); };
       if (n.kind == "while") {
         uses(c[0], id);
         loops.push_back({id, next});
         edge(flow(c[1], id));
         loops.pop_back();
         edge(next);
+      } else if (n.kind == "for") {
+        // Every iteration starts at the loop variable, after the source.
+        uses(c[1], id);
+        loops.push_back({c[0], next});
+        link(c[0], flow(c[2], c[0]));
+        loops.pop_back();
+        link(c[0], next);
+        edge(c[0]);
       } else if (n.kind == "break" || n.kind == "continue") {
         edge(n.kind == "break" ? loops.back().after : loops.back().again);
       } else if (n.kind == "if") {
@@ -415,6 +424,9 @@ class BorrowChecker {
         block(loans, c[1]);
         if (c.size() == 3)
           block(loans, c[2]);
+      } else if (n.kind == "for") {
+        visit(loans, c[1]);
+        block(loans, c[2]);
       } else if (n.kind == "unsafe" || n.kind == "scope" ||
                  n.kind == "critical")
         block(loans, c[0]);

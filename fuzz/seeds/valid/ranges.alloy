@@ -1,0 +1,12 @@
+count :: (low: i8, high: i8) -> u32 {
+    mut n: u32 = 0;
+    for (i in low..high) {
+        if (i == low) { continue; }
+        for (j in 0..n) { if (j == 3) { break; } n += 0; }
+        n += 1;
+    }
+    return n;
+}
+COUNT: u32 : #run count(-128, 127);
+#test reaches_the_maximum_once :: () { #assert(count(-128, 127) == 254 && COUNT == 254); }
+#test reversed_is_empty :: () { #assert(count(127, -128) == 0); }
