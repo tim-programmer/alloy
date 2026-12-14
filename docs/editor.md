@@ -8,11 +8,13 @@ inputs. Opening a build.alloy script collects its plan without executing
 the actions.
 
 Use an optimized compiler, since every edit analyzes the file with its
-imports and generators. A plain CMake build is several times slower on files
-that read a large device description.
+imports and generators. CMake builds one unless told otherwise, and a `Debug`
+build is several times slower on files that read a large device description.
+A second build directory keeps the server in use while you work on the
+compiler:
 
 ```sh
-cmake -S . -B build-release -G Ninja -DCMAKE_BUILD_TYPE=Release -DLLVM_DIR="$(llvm-config --cmakedir)"
+cmake -S . -B build-release -G Ninja -DLLVM_DIR="$(llvm-config --cmakedir)"
 cmake --build build-release
 ```
 

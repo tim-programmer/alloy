@@ -1,5 +1,12 @@
 cmake_minimum_required(VERSION 3.22)
 project(Alloy LANGUAGES C CXX)
+# Use a build directory of its own, see docs/testing.md.
+option(ALLOY_FUZZ "Build the fuzz targets with sanitizers" OFF)
+# An unoptimized compiler is several times slower. Fuzzing keeps assertions.
+get_property(multi GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+if(NOT multi AND NOT CMAKE_BUILD_TYPE AND NOT ALLOY_FUZZ)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
 find_package(LLVM REQUIRED CONFIG)
 find_package(LibXml2 REQUIRED)
 message(STATUS "LLVM ${LLVM_PACKAGE_VERSION}")
@@ -18,8 +25,6 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
   target_compile_options(alloyc PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 include(CTest)
-# Use a build directory of its own, see docs/testing.md.
-option(ALLOY_FUZZ "Build the fuzz targets with sanitizers" OFF)
 if(ALLOY_FUZZ)
   if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
     message(FATAL_ERROR "ALLOY_FUZZ requires -DCMAKE_CXX_COMPILER=clang++")

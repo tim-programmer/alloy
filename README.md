@@ -19,6 +19,9 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
+This builds an optimized compiler. Add `-DCMAKE_BUILD_TYPE=Debug` to the first
+command to debug the compiler itself.
+
 To build the examples together, run `build/alloyc project`. See
 [project builds](docs/projects.md) for cross compilation and firmware images.
 
