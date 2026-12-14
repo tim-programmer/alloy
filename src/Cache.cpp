@@ -504,7 +504,8 @@ int Cache::manage(Text command, const std::string &path) {
   return failed ? 1 : 0;
 }
 
-bool includeProbes(const std::string &file, std::vector<std::string> &paths) {
+bool includeProbes(const std::string &file, std::vector<std::string> &paths,
+                   const std::vector<std::string> &folders) {
   StringRef name = file;
   bool system = name.starts_with("/usr/") || name.contains("/lib/clang/");
   auto input = llvm::MemoryBuffer::getFile(file);
@@ -518,11 +519,20 @@ bool includeProbes(const std::string &file, std::vector<std::string> &paths) {
       if (text.contains(word))
         return false;
   auto folder = fs::path(file).parent_path();
+  auto search = [&](const std::string &path) {
+    for (auto &other : folders)
+      paths.push_back((fs::path(other) / path).string());
+    paths.push_back("/usr/local/include/" + path);
+  };
   for (size_t at = 0; (at = text.find("include", at)) != StringRef::npos;) {
     auto line = text.rfind('\n', at);
     auto lead = text.slice(line == StringRef::npos ? 0 : line + 1, at).trim();
     at += 7;
     if (lead.starts_with("//") || !lead.contains('#'))
+      continue;
+    // Another directive, such as an #error that mentions an include.
+    if (lead.starts_with("#") &&
+        llvm::isAlpha((lead.substr(1).ltrim() + " ").str().front()))
       continue;
     if (lead.trim("# \t") != "" || lead.count('#') != 1) {
       if (system)
@@ -535,9 +545,9 @@ bool includeProbes(const std::string &file, std::vector<std::string> &paths) {
     if (rest.consume_front("\"")) {
       auto path = rest.split('"').first.str();
       paths.push_back((folder / path).string());
-      paths.push_back("/usr/local/include/" + path);
+      search(path);
     } else if (rest.consume_front("<"))
-      paths.push_back("/usr/local/include/" + rest.split('>').first.str());
+      search(rest.split('>').first.str());
     else if (!system)
       return false;
   }

@@ -44,6 +44,10 @@ class Backend {
   // Tests on the host simulate registers and interrupts.
   bool simulating() const { return testing && a.target == Target::Host; }
   struct HostOnly {};
+  // C code in a board test can call functions of the program by name.
+  bool calledByC() const {
+    return testing && !simulating() && !a.linkInputs.empty();
+  }
   // What went wrong at each check of a test on a board.
   std::vector<std::string> messages;
   // An async function becomes one function that runs until its next
@@ -208,7 +212,7 @@ class Backend {
     }
     auto signature = FunctionType::get(ret, params, false);
     std::string name = test ? "main" : std::string(n.value);
-    if (testing && !foreign && !test)
+    if (testing && !foreign && !test && (!calledByC() || name == "main"))
       name = "alloy." + name;
     if (testing && foreign && name == "main")
       fail(id, "foreign main conflicts with test entry point");
@@ -2722,6 +2726,14 @@ public:
           for (Id id : nodes[tree.root].children)
             if (nodes[id].kind == "interrupt")
               vectorEntry(nodes[id].children.front());
+        if (calledByC())
+          for (Id id : nodes[tree.root].children) {
+            if (nodes[id].kind == "function")
+              declare(id);
+            if (nodes[id].kind == "unsafe")
+              for (auto child : nodes[id].children)
+                declare(child);
+          }
       } else {
         for (Id id : nodes[tree.root].children) {
           auto &n = nodes[id];

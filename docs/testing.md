@@ -15,7 +15,8 @@ also format twice and repeat diagnostics or compare cached and clean objects.
 
 `tests/board.py` checks [tests on a board](projects.md#tests-on-a-board) with a
 stand-in for the debug server that keeps memory and registers but runs no
-code. With a FRDM-MCXN947 connected, this also runs real tests on it:
+code. With a FRDM-MCXN947 connected, this also runs real tests on it, with those
+of the [FreeRTOS example](../examples/freertos/README.md) if its kernel is there:
 
 ```sh
 python3 tests/board.py build/alloyc --hardware

@@ -243,7 +243,7 @@ class Cache(unittest.TestCase):
 
     def test_project(self):
         shutil.copy(repo / "build.alloy", self.root)
-        shutil.copytree(repo / "examples", self.root / "examples")
+        shutil.copytree(repo / "examples", self.root / "examples", ignore=shutil.ignore_patterns("build", "kernel"))
         shutil.copytree(repo / "std", self.root / "std")
         self.project("--no-cache")
         clean = self.outputs()
@@ -315,6 +315,30 @@ class Cache(unittest.TestCase):
         self.write("data.bin", "1234")
         lines, _ = self.project()
         self.assertIn("miss assemble flash_start.S (includes of flash_start.S cannot be tracked)", lines)
+
+    def test_c_inputs(self):
+        for name in ("blink_start.S", "blink.ld"):
+            shutil.copy(repo / "examples/frdm-mcxn947" / name, self.root)
+        for folder in ("first", "second"):
+            (self.root / folder).mkdir()
+        self.write("second/size.h", '#ifndef BASE\n#error "include base.h before include size.h"\n#endif\n#define SIZE 1\n')
+        self.write("part.c", "#define BASE 1\n#include <size.h>\nunsigned size(void) { return SIZE; }\n")
+        self.write("main.alloy", '#foreign "C" { size :: () -> u32; }\n'
+                                 "firmware :: (status: &mut u32) { #unsafe volatile_store(&mut *status, size()); }\n")
+        self.write("build.alloy", '#run { build_firmware("main.alloy", "b", "blink_start.S", "blink.ld", "part.c", '
+                                  '"first", "second"); }')
+        self.project()
+        lines, _ = self.project()
+        self.assertIn("hit  compile part.c", lines)
+        self.assertIn("hit  link b.elf", lines)
+        self.write("second/size.h", "#define SIZE 2\n")
+        lines, _ = self.project()
+        self.assertIn("miss compile part.c (size.h changed)", lines)
+        self.assertIn("miss link b.elf (linked input changed)", lines)
+        # A header that appears in an earlier directory replaces the other.
+        self.write("first/size.h", "#define SIZE 3\n")
+        lines, _ = self.project()
+        self.assertIn("miss compile part.c (size.h appeared)", lines)
 
     def test_stdin(self):
         args = ["object", f"--cache-dir={self.store}", "--explain-cache", f"--target={m33}", "-", "a.o"]

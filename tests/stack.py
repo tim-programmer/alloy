@@ -62,7 +62,7 @@ class Stack(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        shutil.copytree(repo / "examples", self.root / "examples", ignore=shutil.ignore_patterns("build"))
+        shutil.copytree(repo / "examples", self.root / "examples", ignore=shutil.ignore_patterns("build", "kernel"))
         shutil.copytree(repo / "std", self.root / "std")
         self.dir = self.root / "examples/resources"
         self.out = self.dir / "build/alloy" / m33

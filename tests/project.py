@@ -35,7 +35,7 @@ class Project(unittest.TestCase):
 
     def test_project(self):
         shutil.copy(repo / "build.alloy", self.plan)
-        shutil.copytree(repo / "examples", self.root / "examples")
+        shutil.copytree(repo / "examples", self.root / "examples", ignore=shutil.ignore_patterns("build", "kernel"))
         shutil.copytree(repo / "std", self.root / "std")
         self.assertIn("PASS reflection", self.invoke())
         subprocess.run([self.dest / "host/sensor"], check=True, timeout=5)
@@ -60,6 +60,51 @@ class Project(unittest.TestCase):
         self.assertFalse(list(binary.parent.glob(".stage*")))
         self.invoke(cmd)
         subprocess.run([binary], check=True, timeout=5)
+
+    def test_firmware_inputs(self):
+        """C, assembly, objects, archives and header directories join an image."""
+        (self.root / "parts").mkdir()
+        (self.root / "parts/scale.h").write_text("#define SCALE 3\n")
+        files = {
+            "main.alloy": '#foreign "C" { scaled :: (x: u32) -> u32; from_s :: () -> u32; from_o :: () -> u32; '
+                          "from_a :: () -> u32; }\noffset :: () -> u32 { return 7; }\n"
+                          "firmware :: (status: &mut u32) { #unsafe volatile_store(&mut *status, "
+                          "scaled(1) + from_s() + from_o() + from_a()); }",
+            "scaled.c": "#include <scale.h>\nunsigned offset(void);\nint unused(void) { return missing(); }\n"
+                        "unsigned scaled(unsigned x) { return x * SCALE + offset(); }\n",
+            "extra.S": "#include \"scale.h\"\n.syntax unified\n.thumb\n.global from_s\n.thumb_func\nfrom_s:\n"
+                       "movs r0, #SCALE\nbx lr\n",
+            "object.c": "unsigned from_o(void) { return 5; }", "archive.c": "unsigned from_a(void) { return 6; }"}
+        files["scaled.c"] = files["scaled.c"].replace("missing()", "0")
+        for name, text in files.items():
+            (self.root / name).write_text(text)
+        for name in ("object", "archive"):
+            subprocess.run(["clang", "--target=" + m33, "-mcpu=cortex-m33", "-mfloat-abi=soft", "-O2", "-fstack-size-section", "-c",
+                            self.root / (name + ".c"), "-o", self.root / (name + ".o")], check=True)
+        subprocess.run(["llvm-ar", "rc", self.root / "archive.a", self.root / "archive.o"], check=True)
+        board = repo / "examples/frdm-mcxn947"
+        shutil.copy(board / "blink_start.S", self.root / "start.S")
+        shutil.copy(board / "blink.ld", self.root / "image.ld")
+        start = 'build_firmware("main.alloy", "image", "start.S", "image.ld"'
+        self.plan.write_text("#run { " + start + ', "scaled.c", "extra.S", "object.o", "archive.a", "parts"); }')
+        result = subprocess.run([compiler, "project", "--target=" + m33, "--stack", self.plan], text=True,
+                                capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result)
+        # The bound of the C function is known.
+        self.assertRegex(result.stdout, r"image +stack=\d+")
+        self.assertIn("firmware", result.stdout)
+        symbols = subprocess.check_output(["llvm-nm", self.dest / m33 / "image.elf"], text=True)
+        for name in ("scaled", "offset", "from_s", "from_o", "from_a"):
+            self.assertRegex(symbols, rf" T {name}\n")
+        self.assertNotIn("unused", symbols)
+        for extra, reason in [("math.alloy", "expected C, assembly"), ("image.ld", "expected C, assembly"),
+                              ("none.c", "missing project input none.c"), ("archive.c", "undefined symbol: scaled")]:
+            with self.subTest(extra=extra):
+                self.plan.write_text("#run { " + start + f', "{extra}"); }}')
+                result = subprocess.run([compiler, "project", "--target=" + m33, self.plan], text=True,
+                                        capture_output=True, timeout=30)
+                self.assertEqual(result.returncode, 1, result)
+                self.assertIn(reason, result.stderr)
 
     def test_validation(self):
         for body, reason in [

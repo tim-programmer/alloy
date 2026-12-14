@@ -23,7 +23,7 @@ class Flash(unittest.TestCase):
         self.dest = self.root / "build/alloy/frdm-mcxn947"
         self.plan = self.root / "build.alloy"
         shutil.copy(repo / "build.alloy", self.plan)
-        shutil.copytree(repo / "examples", self.root / "examples")
+        shutil.copytree(repo / "examples", self.root / "examples", ignore=shutil.ignore_patterns("build", "kernel"))
         shutil.copytree(repo / "std", self.root / "std")
         self.log = self.root / "log"
         self.tool = self.root / "LinkServer"

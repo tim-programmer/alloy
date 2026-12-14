@@ -461,7 +461,7 @@ class Telemetry(Base):
 
     def project(self, root, *args, code=0):
         for name in ("examples", "std"):
-            shutil.copytree(repo / name, root / name, ignore=shutil.ignore_patterns("build"), dirs_exist_ok=True)
+            shutil.copytree(repo / name, root / name, ignore=shutil.ignore_patterns("build", "kernel"), dirs_exist_ok=True)
         shutil.copy(repo / "telemetry.build.alloy", root)
         result = subprocess.run([compiler, "project", *args, "telemetry.build.alloy"], cwd=root, text=True,
                                 capture_output=True, timeout=120)

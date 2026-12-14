@@ -362,9 +362,11 @@ int main(int argc, char **argv) {
   else if (writes)
     valid = mode == "object" ? cross && argc == first + 2
                              : !cross && argc >= first + 2;
+  else if (onBoard)
+    valid = argc > first && !debug;
   else if (argc == first + 1)
     valid = mode == "ir" ||
-            (!debug && (mode == "expand" || mode == "check" || onBoard ||
+            (!debug && (mode == "expand" || mode == "check" ||
                         (!cross && (mode == "test" || mode == "tokens" ||
                                     mode == "parse" || mode == "ast"))));
   if (!valid || (!options.optimization.empty() && !writes &&
@@ -388,7 +390,8 @@ int main(int argc, char **argv) {
            "[--json=PATH] <firmware.elf>\n"
            "       alloyc {test|parse|ast|tokens} <file.alloy|->\n"
            "       alloyc test --board=frdm-mcxn947 [--probe=SERIAL] "
-           "[-OLEVEL] <file.alloy|->\n"
+           "[-OLEVEL] <file.alloy|-> [C, assembly, object, archive or header "
+           "directory ...]\n"
            "       alloyc ir [-g] [--target=TRIPLE] <file.alloy|->\n"
            "       alloyc {check|expand} [--target=TRIPLE] <file.alloy|->\n"
            "       alloyc object [-g] [-OLEVEL] [--depfile=PATH] [cache] "
@@ -420,13 +423,16 @@ int main(int argc, char **argv) {
   }
   std::vector<std::string> linkInputs;
   auto checkLinkInputs = [&] {
-    for (int i = first + 2; i < argc; ++i) {
+    for (int i = first + (writes ? 2 : 1); i < argc; ++i) {
       std::filesystem::path extra = argv[i];
       std::error_code ec;
-      if ((extra.extension() != ".c" && extra.extension() != ".o") ||
-          !std::filesystem::is_regular_file(extra, ec) ||
-          llvm::sys::fs::equivalent(argv[i], output)) {
-        llvm::errs() << "invalid C or object input: " << argv[i] << "\n";
+      if (onBoard ? !isImageInput(argv[i])
+                  : (extra.extension() != ".c" && extra.extension() != ".o") ||
+                        !std::filesystem::is_regular_file(extra, ec) ||
+                        llvm::sys::fs::equivalent(argv[i], output)) {
+        llvm::errs() << (onBoard ? "invalid input for the board: "
+                                 : "invalid C or object input: ")
+                     << argv[i] << "\n";
         return false;
       }
       linkInputs.push_back(std::filesystem::absolute(extra).string());

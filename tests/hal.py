@@ -119,7 +119,7 @@ class Hal(unittest.TestCase):
     def test_opt_in_project(self):
         self.assertNotIn("hal", (repo / "build.alloy").read_text())
         for name in ["examples", "std"]:
-            shutil.copytree(repo / name, self.root / name)
+            shutil.copytree(repo / name, self.root / name, ignore=shutil.ignore_patterns("build", "kernel"))
         shutil.copy(repo / "hal.build.alloy", self.root)
         project = self.root / "hal.build.alloy"
         self.assertIn("4 passed, 0 failed", self.run_compiler("project", project))

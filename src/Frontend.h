@@ -271,6 +271,15 @@ struct BuildPlan {
 Text targetName(Target target);
 std::vector<std::string> compilerOptions(std::string clang, Text optimization,
                                          bool debug, Target target);
+// Additions to an image: C, assembly, objects, archives and directories with
+// headers.
+bool isImageInput(const std::string &path);
+// The command that compiles or assembles a file for an embedded target, up to
+// the name of the output. Empty for objects and archives.
+std::vector<std::string> inputCommand(const std::string &source,
+                                      const std::vector<std::string> &inputs,
+                                      Text optimization, bool debug,
+                                      Target target);
 // Returns 0 or 1. With `quiet`, also tells whether the tool printed nothing.
 int runTool(const std::vector<std::string> &command, bool *quiet = nullptr);
 void runGenerators(Tree &tree, Diagnostics &diag, Target target,

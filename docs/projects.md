@@ -31,6 +31,30 @@ take its result from the [build cache](#build-cache). Outputs
 are staged until all actions pass, then published one file at a time under
 `build/alloy/<target>/`. Steps cannot consume new outputs in the same run.
 
+## C files in firmware
+
+```c
+build_firmware("main.alloy", "node", "start.S", "node.ld",
+               "driver.c", "extra.S", "vendor/libdsp.a", "include", "vendor/include");
+```
+
+`build_firmware` and `build_flash` take more inputs after the linker script.
+C files, assembly (`.S` or `.s`), objects and archives are linked into the
+image. Directories are searched for headers, in this order, by all of the C
+and `.S` files. There are no other flags, so put definitions into a header.
+[Tests on a board](#tests-on-a-board) take the same inputs.
+
+C files get the optimization level, CPU and soft-float ABI of the program.
+Objects and archives must use that ABI too. Functions that nothing uses are
+left out. Clang provides headers such as `stdint.h`, but no C library. Even C
+code without calls can need `memcpy` or `memset`, so add a library or a
+[small file](../examples/freertos/runtime.c) with them.
+
+Alloy functions are exported under their own names, and C declares them like
+other C functions. In the other direction use `#foreign "C"` or
+[`#c_import`](language.md#imports). The
+[FreeRTOS example](../examples/freertos/README.md) goes both ways.
+
 ## Build cache
 
 Project builds keep compiled objects and linked images in
@@ -59,7 +83,7 @@ reuse of single modules. These are the stages.
 |---|---|
 | Whole compilation of a program | All inputs, flags and tools are the same (`hit`) |
 | LLVM optimization and code generation | The frontend ran again, but its LLVM IR is the same (`part`), for instance after editing a comment |
-| Startup assembly | The source, its headers, flags and Clang are the same |
+| Startup assembly and C files of firmware | The source, its headers, flags and Clang are the same |
 | Linking and the `.bin` image | The objects, linker script and tools are the same |
 
 Planning, tests, `build_check`, size and stack reports, budgets, the flash
@@ -156,8 +180,10 @@ Registers are real, and every `#interrupt` handler of the file is in the vector
 table. Interrupts are masked when a test starts. Enable them with the foreign
 function `enable_interrupts`. `wait_interrupt`, `memory_barrier` and
 `dma_address` are there as well, as in the
-[board examples](../examples/frdm-mcxn947/README.md). A test that needs another
-C function fails to link.
+[board examples](../examples/frdm-mcxn947/README.md). C files and other
+[inputs](#c-files-in-firmware) can follow the name of the test file, and Alloy
+functions keep their names for them. A test that needs a C function from
+nowhere fails to link.
 
 ```alloy
 #foreign "C" {
@@ -177,6 +203,14 @@ C function fails to link.
         while (atomic_load(ticks) < 5) { wait_interrupt(); }
     }
 }
+```
+
+With an RTOS, the body of a test starts the kernel and never continues. A task
+then calls the foreign function `pass_test`, or `#trap("reason")` to fail. C
+can define `SVC_Handler` and `PendSV_Handler`, which such kernels need.
+
+```sh
+build/alloyc test --board=frdm-mcxn947 test.alloy kernel.c port.c include
 ```
 
 Besides failed checks, the report tells a hard fault with its address, a stack
@@ -279,8 +313,12 @@ The total is `unknown` if the program can reach one of these, and then any
 - Calls or jumps through a pointer, including `&dyn` methods. RISC-V jump
   tables for large `match` statements also count.
 - Functions with a dynamic frame or a stack switch
-- Assembly or C that changes the stack pointer without frame data. Compile C
-  with `-fstack-size-section` to include it.
+- Assembly or C that changes the stack pointer without frame data. C files of
+  a project have it. Compile others with `-fstack-size-section`.
+
+An RTOS switches stacks, so its total is always unknown. `alloyc stack` still
+lists a bound for each task function, to which the context that the kernel
+saves and an exception frame have to be added.
 
 If you know a limit, state it for the function and everything it calls.
 

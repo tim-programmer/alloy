@@ -5,6 +5,7 @@
 #include <llvm/IR/Module.h>
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/FileUtilities.h>
+#include <llvm/Support/Path.h>
 #include <llvm/Support/Program.h>
 
 namespace alloy {
@@ -72,7 +73,9 @@ int execute(Module &module, const Analysis &a, bool testing, Text output) {
     if (a.target != Target::Host)
       args.push_back("-c");
     args.push_back(path.str().str());
-    args.insert(args.end(), a.linkInputs.begin(), a.linkInputs.end());
+    // A test on a board is linked with them later.
+    if (a.target == Target::Host)
+      args.insert(args.end(), a.linkInputs.begin(), a.linkInputs.end());
     args.insert(args.end(), {"-o", std::string(output)});
     return runTool(args);
   }
@@ -106,6 +109,41 @@ std::vector<std::string> compilerOptions(std::string clang, Text optimization,
     args.insert(args.end(), {target == Target::CortexM33 ? "-mcpu=cortex-m33"
                                                          : "-mcpu=cortex-m4",
                              "-mfloat-abi=soft"});
+  return args;
+}
+bool isImageInput(const std::string &path) {
+  auto kind = sys::path::extension(path);
+  return sys::fs::is_directory(path) ||
+         (sys::fs::is_regular_file(path) &&
+          (kind == ".c" || kind == ".S" || kind == ".s" || kind == ".o" ||
+           kind == ".a"));
+}
+std::vector<std::string> inputCommand(const std::string &source,
+                                      const std::vector<std::string> &inputs,
+                                      Text optimization, bool debug,
+                                      Target target) {
+  auto kind = sys::path::extension(source);
+  std::vector<std::string> args;
+  if (kind == ".c") {
+    args = compilerOptions("clang", optimization, debug, target);
+    args.push_back("-fdata-sections");
+  } else if (kind == ".S" || kind == ".s") {
+    args = {"clang", "--target=" + std::string(targetName(target))};
+    if (debug)
+      args.push_back("-g");
+    if (target == Target::RV32IM)
+      args.insert(args.end(), {"-march=rv32im", "-mabi=ilp32"});
+    else
+      args.insert(args.end(), {target == Target::CortexM33 ? "-mcpu=cortex-m33"
+                                                           : "-mcpu=cortex-m4",
+                               "-mfloat-abi=soft"});
+  } else
+    return {};
+  if (kind != ".s")
+    for (auto &input : inputs)
+      if (sys::fs::is_directory(input))
+        args.push_back("-I" + input);
+  args.insert(args.end(), {"-c", source, "-o"});
   return args;
 }
 int runTool(const std::vector<std::string> &command, bool *quiet) {

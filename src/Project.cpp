@@ -77,7 +77,7 @@ class Project {
           fail("build_flash requires --board and a single flash image");
         flashStep = &step;
       }
-      if (host || args.size() != 4)
+      if (host || args.size() < 4)
         fail(std::string(op) + " requires an embedded target, source, name, "
                                "assembly and linker script");
       declareOutput(args[1] + ".elf");
@@ -90,6 +90,11 @@ class Project {
       if (i == 1)
         continue;
       auto path = root / args[i];
+      bool image = op == "build_firmware" || op == "build_flash";
+      if (image && i >= 4 && fs::is_directory(path)) {
+        args[i] = fs::canonical(path).string();
+        continue;
+      }
       if (!fs::is_regular_file(path))
         fail("missing project input " + args[i]);
       auto ext = path.extension();
@@ -97,9 +102,13 @@ class Project {
         fail("expected .alloy source");
       if (i >= 2 && op == "build_exe" && ext != ".c" && ext != ".o")
         fail("expected C or object input");
-      if (i >= 2 && (op == "build_firmware" || op == "build_flash") &&
+      if (image && (i == 2 || i == 3) &&
           (i == 2 ? (ext != ".S" && ext != ".s") : ext != ".ld"))
         fail("expected startup assembly and .ld script");
+      if (image && i >= 4 && !isImageInput(path.string()))
+        fail("expected C, assembly, an object, an archive or a directory "
+             "with headers, not " +
+             args[i]);
       args[i] = fs::canonical(path).string();
       inputs.insert(args[i]);
     }
@@ -173,9 +182,9 @@ class Project {
                       (action.direct.empty() ? action.reason : action.direct) +
                       ")");
   }
-  // Reads the Make rule that Clang writes for the headers of an assembly file.
+  // Reads the Make rule that Clang writes for the headers of a source.
   static std::string headers(const std::string &source, const fs::path &rule,
-                             Cache::Files &files) {
+                             const Args &folders, Cache::Files &files) {
     files.read.push_back(source);
     if (auto text = llvm::MemoryBuffer::getFile(rule.string())) {
       auto bytes = (*text)->getBuffer();
@@ -195,13 +204,40 @@ class Project {
         } else
           name += c;
       }
-    } else if (fs::path(source).extension() == ".S")
+    } else if (fs::path(source).extension() != ".s")
       return "its headers are unknown";
     for (size_t i = 0; i < files.read.size(); ++i)
-      if (!includeProbes(files.read[i], files.consulted))
+      if (!includeProbes(files.read[i], files.consulted, folders))
         return "includes of " + fs::path(files.read[i]).filename().string() +
                " cannot be tracked";
     return {};
+  }
+  // Compiles or assembles one input of an image.
+  void compile(const std::string &source, const Args &inputs,
+               const std::string &object) {
+    auto command = inputCommand(source, inputs, options.optimization,
+                                options.debug, target);
+    Facts flags;
+    for (size_t i = 1; i + 3 < command.size(); ++i)
+      flags.emplace_back("options", command[i]);
+    flags.emplace_back("source path", source);
+    // Debug information names the directory of the compilation.
+    if (options.debug)
+      flags.emplace_back("directory", fs::current_path().string());
+    auto rule = fs::path(object).replace_extension(".d");
+    fs::remove(rule);
+    auto kind = fs::path(source).extension();
+    if (cache && kind != ".s")
+      command.insert(command.end() - 3, {"-MD", "-MF", rule.string()});
+    command.push_back(object);
+    Args folders;
+    for (auto &input : inputs)
+      if (fs::is_directory(input))
+        folders.push_back(input);
+    cached(kind == ".c" ? "compile" : "assemble", source, std::move(flags),
+           command, [&](Cache::Files &files) {
+             return headers(source, rule, folders, files);
+           });
   }
   void checkImage(const fs::path &path) {
     constexpr uint32_t base = 0x10000000;
@@ -283,30 +319,20 @@ class Project {
          startup = (temp / "startup.o").string();
     auto base = (staging.path / args[1]).string();
     run({compiler, "object", triple, args[0], obj});
-    Args assemble{"clang", triple};
-    if (options.debug)
-      assemble.push_back("-g");
-    if (target == Target::RV32IM)
-      assemble.insert(assemble.end(), {"-march=rv32im", "-mabi=ilp32"});
-    else
-      assemble.insert(
-          assemble.end(),
-          {target == Target::CortexM33 ? "-mcpu=cortex-m33" : "-mcpu=cortex-m4",
-           "-mfloat-abi=soft"});
-    Facts flags;
-    for (size_t i = 1; i < assemble.size(); ++i)
-      flags.emplace_back("options", assemble[i]);
-    flags.emplace_back("source path", args[2]);
-    // Debug information names the directory of the compilation.
-    if (options.debug)
-      flags.emplace_back("directory", fs::current_path().string());
-    auto rule = temp / "startup.d";
-    fs::remove(rule);
-    if (cache && fs::path(args[2]).extension() == ".S")
-      assemble.insert(assemble.end(), {"-MD", "-MF", rule.string()});
-    assemble.insert(assemble.end(), {"-c", args[2], "-o", startup});
-    cached("assemble", args[2], std::move(flags), assemble,
-           [&](Cache::Files &files) { return headers(args[2], rule, files); });
+    Args extra(args.begin() + 4, args.end());
+    compile(args[2], extra, startup);
+    Args objects{startup, obj};
+    for (auto &input : extra) {
+      if (fs::is_directory(input))
+        continue;
+      auto kind = fs::path(input).extension();
+      objects.push_back(input);
+      if (kind == ".o" || kind == ".a")
+        continue;
+      objects.back() =
+          (temp / ("input" + std::to_string(objects.size()) + ".o")).string();
+      compile(input, extra, objects.back());
+    }
     std::string reads;
     if (auto script = llvm::MemoryBuffer::getFile(args[3]))
       for (auto word : {"INCLUDE", "INPUT", "GROUP", "SEARCH_DIR", "STARTUP"})
@@ -318,9 +344,13 @@ class Project {
       inputs = {{"linker script", content(args[3])},
                 {"startup object", content(startup)},
                 {"program object", content(obj)}};
-    cached("link", (output / (args[1] + ".elf")).string(), inputs,
-           {"ld.lld", "-T", args[3], "--gc-sections", "--no-undefined", startup,
-            obj, "-o", base + ".elf"},
+    Args link{"ld.lld", "-T", args[3], "--gc-sections", "--no-undefined"};
+    link.insert(link.end(), objects.begin(), objects.end());
+    link.insert(link.end(), {"-o", base + ".elf"});
+    if (cache)
+      for (size_t i = 2; i < objects.size(); ++i)
+        inputs.emplace_back("linked input", content(objects[i]));
+    cached("link", (output / (args[1] + ".elf")).string(), inputs, link,
            nothing, reads);
     if ((options.size || options.budget.enabled()) &&
         !reportSize(base + ".elf", args[1], options.budget))

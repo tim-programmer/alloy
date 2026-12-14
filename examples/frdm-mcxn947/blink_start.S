@@ -11,12 +11,18 @@
 .endr
 // Reserved entries in a plain unsigned MCXN947 image.
 .word 0, 0, 0
-.word Default_Handler, Default_Handler, 0, Default_Handler
+.word SVC_Handler, Default_Handler, 0, PendSV_Handler
 #else
-.rept 13
+.rept 9
 .word Default_Handler
 .endr
+.word SVC_Handler, Default_Handler, Default_Handler, PendSV_Handler
 #endif
+// C can define these two. An RTOS switches tasks in them.
+.weak SVC_Handler
+.thumb_set SVC_Handler, Default_Handler
+.weak PendSV_Handler
+.thumb_set PendSV_Handler, Default_Handler
 // SysTick and the 156 external lines. Each #interrupt(n) defines a strong
 // alloy.handler.n, and the remaining slots use Default_Handler.
 .altmacro

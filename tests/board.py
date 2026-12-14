@@ -128,11 +128,11 @@ class Board(unittest.TestCase):
         self.tool.write_text(SERVER)
         self.tool.chmod(0o755)
 
-    def run_tests(self, source, outcomes, code=0, mode="", args=()):
+    def run_tests(self, source, outcomes, code=0, mode="", args=(), inputs=()):
         self.log.write_text("")
         env = dict(os.environ, ALLOY_LINKSERVER=str(self.tool), LOG=str(self.log), MODE=mode, TMPDIR=str(self.temporary),
                    OUTCOMES=json.dumps(outcomes))
-        result = subprocess.run([compiler, "test", board, *args, "-"], input=source, env=env, text=True,
+        result = subprocess.run([compiler, "test", board, *args, "-", *inputs], input=source, env=env, text=True,
                                 capture_output=True, timeout=60)
         self.assertEqual(result.returncode, code, result)
         self.assertEqual(list(self.temporary.iterdir()), [])
@@ -184,6 +184,34 @@ class Board(unittest.TestCase):
             self.assertEqual(len(unused), 1)
             self.assertFalse(unused & {vectors[15], vectors[20]})
             self.assertEqual(run["system"], {"0xe000e010": 0, "0xe000ed0c": 0x05FA0002, "0xe000edfc": 1 << 24})
+
+    def test_inputs(self):
+        """C code is linked into every test and can call Alloy functions."""
+        folder = self.log.parent / "parts"
+        folder.mkdir()
+        (folder / "factor.h").write_text("#define FACTOR 2\n")
+        code = folder / "code.c"
+        code.write_text("#include <factor.h>\nvoid task(unsigned);\n"
+                        "void start(void) { task(FACTOR); }\nvoid SVC_Handler(void) {}\nvoid PendSV_Handler(void) {}\n")
+        source = """
+            #foreign "C" { start :: (); pass_test :: (); }
+            main :: () {}
+            task :: (n: u32) { if (n != 2) { #trap("wrong factor"); } #unsafe pass_test(); }
+            #test a :: () { #unsafe start(); }
+            #test b :: () { #unsafe start(); }
+        """
+        out, _, log = self.run_tests(source, [PASS, PASS], inputs=[code, folder])
+        self.assertEqual(out, "PASS a\nPASS b\n2 passed, 0 failed\n")
+        vectors = log[1]["vectors"]
+        self.assertEqual(len({vectors[11], vectors[14], vectors[2]}), 3)
+        self.assertEqual({vectors[i] for i in range(2, 172) if i not in (11, 14)}, {vectors[2]})
+        # Without the directory the header is missing, and nothing runs.
+        out, err, log = self.run_tests(source, [], code=1, inputs=[code])
+        self.assertEqual((out, log), ("", []))
+        self.assertIn("'factor.h' file not found", err)
+        for extra in (folder / "factor.h", folder / "none.c"):
+            _, err, _ = self.run_tests(source, [], code=2, inputs=[extra])
+            self.assertIn("invalid input for the board", err)
 
     def test_transport(self):
         """Packets can be shortened, and images need several of them."""
@@ -249,6 +277,12 @@ class Board(unittest.TestCase):
             self.assertIn("interrupt 19 has no handler\n", result.stderr)
             self.assertIn("hard fault at 0x3000", result.stderr)
             self.assertIn("no result after 10 seconds", result.stderr)
+
+    @unittest.skipUnless(hardware and (repo / "examples/freertos/kernel").exists(), "needs a board and FreeRTOS")
+    def test_freertos(self):
+        result = subprocess.run([repo / "examples/freertos/test.sh"], text=True, capture_output=True, timeout=60,
+                                env=dict(os.environ, ALLOYC=str(compiler)))
+        self.assertEqual(result.stdout.splitlines()[-1], "2 passed, 0 failed", result)
 
 
 unittest.main()

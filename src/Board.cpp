@@ -51,6 +51,15 @@ constexpr const char *startup = R"(.syntax unified
 __vectors:
 .word __stack_top
 .word Reset_Handler
+// C can define these two. An RTOS switches tasks in them.
+.weak SVC_Handler
+.thumb_set SVC_Handler, Default_Handler
+.weak PendSV_Handler
+.thumb_set PendSV_Handler, Default_Handler
+.rept 9
+.word Default_Handler
+.endr
+.word SVC_Handler, Default_Handler, Default_Handler, PendSV_Handler
 // Each #interrupt(n) defines a strong alloy.handler.n.
 .altmacro
 .macro handler_slot n
@@ -58,8 +67,8 @@ __vectors:
 .thumb_set alloy.handler.\n, Default_Handler
 .word alloy.handler.\n
 .endm
-.set slot, 2
-.rept 170
+.set slot, 15
+.rept 157
 handler_slot %slot
 .set slot, slot + 1
 .endr
@@ -94,6 +103,10 @@ Reset_Handler:
     b 1b
 2:
     bl main
+// Lets a task pass the test, whose own code never gets to its end.
+.global pass_test
+.thumb_func
+pass_test:
     movs r0, #1
     b stop
 
@@ -527,6 +540,23 @@ int testOnBoard(const Analysis &analysis, const std::vector<Text> &names,
                  "-mcpu=cortex-m33", "-mfloat-abi=soft", "-c",
                  work.file("startup.S"), "-o", work.file("startup.o")}))
       return 2;
+    std::vector<std::string> objects;
+    for (auto &input : analysis.linkInputs) {
+      if (names.empty() || sys::fs::is_directory(input))
+        continue;
+      auto command =
+          inputCommand(input, analysis.linkInputs, analysis.optimization, false,
+                       analysis.target);
+      objects.push_back(input);
+      if (command.empty())
+        continue;
+      objects.back() =
+          work.file("input" + std::to_string(objects.size()) + ".o");
+      command.front() = clang;
+      command.push_back(objects.back());
+      if (runTool(command))
+        return 1;
+    }
     std::optional<Session> board;
     for (size_t i = 0; i < names.size(); ++i) {
       auto finish = [&](StringRef outcome) {
@@ -544,10 +574,16 @@ int testOnBoard(const Analysis &analysis, const std::vector<Text> &names,
       }
       std::string problem;
       auto image = work.file("test.elf");
-      if (test.status ||
-          runTool({linker, "-T", work.file("layout.ld"), "--gc-sections",
-                   "--no-undefined", work.file("startup.o"),
-                   work.file("test.o"), "-o", image})) {
+      std::vector<std::string> link{linker,
+                                    "-T",
+                                    work.file("layout.ld"),
+                                    "--gc-sections",
+                                    "--no-undefined",
+                                    work.file("startup.o"),
+                                    work.file("test.o")};
+      link.insert(link.end(), objects.begin(), objects.end());
+      link.insert(link.end(), {"-o", image});
+      if (test.status || runTool(link)) {
         ++failed;
         finish("FAIL");
         continue;

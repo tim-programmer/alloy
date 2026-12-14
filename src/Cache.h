@@ -56,7 +56,9 @@ public:
 };
 // Finds paths that could change what a C or assembly file includes. Returns
 // false if this cannot be told from the text.
-bool includeProbes(const std::string &file, std::vector<std::string> &paths);
+// `folders` are the directories given with -I.
+bool includeProbes(const std::string &file, std::vector<std::string> &paths,
+                   const std::vector<std::string> &folders = {});
 
 // The part of a compilation shared between the driver and the backend.
 struct CompileCache {
