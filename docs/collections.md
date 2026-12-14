@@ -1,8 +1,9 @@
 # Fixed-capacity collections
 
-`std/` contains a vector that stores a bounded number of values without a heap.
-It owns its elements, so they follow the normal move and `Drop` rules, and its
-storage is part of the value itself. Put it in a local, a struct or a task.
+`std/` contains a vector and a first-in, first-out ring that store a bounded
+number of values without a heap. They own their elements, which follow the
+normal move and `Drop` rules, and their storage is part of the value itself. Put
+one in a local, a struct or a task.
 
 ```alloy
 #import "../std/vector.alloy";
@@ -33,12 +34,31 @@ Ignoring the result destroys the rejected value at that statement. Moving a
 vector moves its elements. At the end of its life it destroys the remaining
 ones, the last one first.
 
+## Ring
+
+| Function | Result | Time |
+|---|---|---|
+| `ring_new()` | An empty ring | Capacity |
+| `ring_len(&r)`, `ring_capacity(&r)` | `usize` | Constant |
+| `ring_enqueue(&mut r, value)` | `.Ok(new length)`, or `.Err(value)` if full | Constant |
+| `ring_dequeue(&mut r)` | `.Some(oldest)`, or `.None` if empty | Constant |
+| `ring_clear(&mut r)` | Destroys all values, the oldest one first | Length |
+
+Values leave in the order they arrived. A full ring rejects the new value and
+keeps the old ones. To drop the oldest instead, dequeue before enqueuing again.
+Any capacity works, with no need for a power of two. Finding a slot takes one
+comparison and no division, and the index arithmetic cannot overflow.
+
+At the end of its life a ring destroys its slots in reverse order of their
+index, which is not the order of arrival after a wraparound. Call `ring_clear`
+first if the order matters.
+
 ## Storage
 
 Each slot is an `Option(T)`, so an unused slot holds no value of `T` and none
 has to be invented. The tag costs one byte per slot, rounded up to the alignment
 of `T`. A slot for a `u8` takes 2 bytes and one for a `u32` takes 8. The vector
-adds a `usize`. `size_of(Vector(u32, 8))` gives the total.
+adds one `usize` and the ring two. `size_of(Vector(u32, 8))` gives the total.
 
 A capacity of zero is valid. Such a collection is always both empty and full,
 so it hands every value back.

@@ -1,5 +1,7 @@
 """The fixed-capacity collections in std/: results, ownership and images."""
+import collections
 from pathlib import Path
+import random
 import subprocess
 import sys
 import tempfile
@@ -143,6 +145,125 @@ popped :: (v: &mut Vector(u8, 3)) -> u32 {
             with self.subTest(body=body):
                 self.rejects(f % body, reason)
         self.rejects("#insert vector_new(&u8, 2) as refs;", "union payload cannot contain a borrow")
+
+
+class Ring(Base):
+    module = "ring"
+
+    def test_operations(self):
+        self.passes("""
+#insert ring_new(u8, 3) as bytes;
+next :: (r: &mut Ring(u8, 3)) -> u32 {
+    match (ring_dequeue(r)) { .Some(n) => { return widen(u32, n); }, .None => { return 1000; }, }
+}
+#test check :: () {
+    mut r := bytes();
+    #assert(ring_len(&r) == 0 && ring_capacity(&r) == 3 && next(&mut r) == 1000);
+    ring_enqueue(&mut r, 1);
+    ring_enqueue(&mut r, 2);
+    #assert(next(&mut r) == 1);
+    ring_enqueue(&mut r, 3);
+    match (ring_enqueue(&mut r, 4)) { .Ok(n) => { #assert(n == 3); }, .Err(_) => { #assert(false); }, }
+    match (ring_enqueue(&mut r, 5)) { .Ok(_) => { #assert(false); }, .Err(n) => { #assert(n == 5); }, }
+    #assert(ring_len(&r) == 3 && next(&mut r) == 2 && next(&mut r) == 3 && next(&mut r) == 4);
+    #assert(next(&mut r) == 1000 && ring_len(&r) == 0);
+    ring_enqueue(&mut r, 6);
+    ring_enqueue(&mut r, 7);
+    ring_clear(&mut r);
+    #assert(next(&mut r) == 1000);
+    for (n in ring_len(&r)..9) { ring_enqueue(&mut r, 8); #assert(next(&mut r) == 8 && n < 9); }
+}
+""")
+
+    def test_reference_sequence(self):
+        """Numbered values leave in order under a pseudorandom mix of calls."""
+        for capacity in (1, 2, 3, 5, 7, 8, 100):
+            with self.subTest(capacity=capacity):
+                self.passes(f"""
+#insert ring_new(u32, {capacity}) as numbers;
+#test check :: () {{
+    mut r := numbers();
+    mut sent: usize = 0; mut received: usize = 0; mut value: u32 = 0; mut expected: u32 = 0;
+    mut random: u32 = 0xACE1; mut full := 0; mut empty := 0;
+    for (step in 0..20000) {{
+        bit := random & 1;
+        random = random >> 1;
+        if (bit == 1) {{ random ^= 0xB400; }}
+        // Phases that mostly fill and mostly drain reach both ends.
+        filling := step / 300 % 2 == 0;
+        if ((random % 4 == 0) != filling) {{
+            match (ring_enqueue(&mut r, value)) {{
+                .Ok(n) => {{ sent += 1; value += 1; #assert(n == sent - received && n <= {capacity}); }},
+                .Err(back) => {{ full += 1; #assert(back == value && sent - received == {capacity}); }},
+            }}
+        }} else {{
+            match (ring_dequeue(&mut r)) {{
+                .Some(n) => {{ #assert(n == expected); expected += 1; received += 1; }},
+                .None => {{ empty += 1; #assert(sent == received); }},
+            }}
+        }}
+        #assert(ring_len(&r) == sent - received);
+    }}
+    #assert(full > 100 && empty > 100 && sent > 1000);
+}}
+""")
+
+    def test_model(self):
+        """A recorded script agrees with collections.deque at every step."""
+        rng = random.Random(50)
+        for capacity in (1, 3, 6):
+            model, lines = collections.deque(), []
+            for value in range(150):
+                action = rng.choice("eeeddd" + "c" * (value % 40 == 0))
+                if action == "e":
+                    full = len(model) == capacity
+                    if not full:
+                        model.append(value)
+                    lines.append(f"#assert(put(&mut r, {value}) == {'1000 + ' if full else ''}{value if full else len(model)});")
+                elif action == "d":
+                    lines.append(f"#assert(next(&mut r) == {model.popleft() if model else 1000});")
+                else:
+                    model.clear()
+                    lines.append("ring_clear(&mut r);")
+                lines.append(f"#assert(ring_len(&r) == {len(model)});")
+            self.passes(f"""
+#insert ring_new(u32, {capacity}) as numbers;
+put :: (r: &mut Ring(u32, {capacity}), value: u32) -> usize {{
+    match (ring_enqueue(r, value)) {{ .Ok(n) => {{ return n; }}, .Err(v) => {{ return 1000 + wide(v); }}, }}
+}}
+wide :: (v: u32) -> usize {{ return widen(usize, v); }}
+next :: (r: &mut Ring(u32, {capacity})) -> u32 {{
+    match (ring_dequeue(r)) {{ .Some(n) => {{ return n; }}, .None => {{ return 1000; }}, }}
+}}
+#test check :: () {{
+    mut r := numbers();
+    """ + "\n    ".join(lines) + "\n}\n")
+
+    def test_zero_capacity(self):
+        self.passes(OWNER + """
+#insert ring_new(Owner, 0) as nothing;
+#test check :: () {
+    mut r := nothing();
+    match (ring_enqueue(&mut r, own(1))) { .Ok(_) => { #assert(false); }, .Err(o) => { #assert(o.id == 1); }, }
+    match (ring_dequeue(&mut r)) { .Some(_) => { #assert(false); }, .None => {}, }
+    ring_clear(&mut r);
+    #assert(ring_len(&r) == 0 && ring_capacity(&r) == 0 && order() == 1 && balanced());
+}
+""")
+
+    def test_index_limits(self):
+        """The slot of a position does not overflow with the largest capacity."""
+        self.passes("""
+#test check :: () {
+    mut top: usize = 1;
+    while (top < top <<< 1) { top = top <<< 1; }
+    largest := top - 1 + top;
+    #assert(_ring_slot(largest - 1, 0, largest) == largest - 1);
+    #assert(_ring_slot(largest - 1, 1, largest) == 0);
+    #assert(_ring_slot(largest - 1, largest - 1, largest) == largest - 2);
+    #assert(_ring_slot(0, largest - 1, largest) == largest - 1);
+}
+""")
 
 
 if __name__ == "__main__":

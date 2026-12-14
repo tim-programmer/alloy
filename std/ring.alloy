@@ -1,0 +1,67 @@
+//! A first-in, first-out queue with a fixed capacity.
+//!
+//! Name the constructor once per element type and capacity, for example
+//! `#insert ring_new(u8, 64) as new_line;`. The other functions find both from
+//! their arguments. Adding and removing take constant time, and nothing
+//! allocates.
+
+/// Up to `N` values of type `T` in the order they arrived. Each slot stores an
+/// `Option(T)`, so an unused one holds no value at all. Any capacity works,
+/// also one that is not a power of two. A ring with capacity zero is always
+/// both empty and full.
+#generic(T: type, N: usize)
+#opaque Ring :: struct {
+    // `used` slots from `first` on hold a value, continuing at the start after
+    // the last slot. The others are .None.
+    slots: [N]Option(T);
+    first: usize;
+    used: usize;
+}
+
+/// An empty ring.
+#generic(T: type, N: usize)
+ring_new :: () -> Ring(T, N) { return Ring(T, N).{[.None; N], 0, 0}; }
+
+/// The number of values waiting.
+#generic(T: type, N: usize)
+ring_len :: (r: &Ring(T, N)) -> usize { return r.used; }
+
+/// The number of values that fit.
+#generic(T: type, N: usize)
+ring_capacity :: (r: &Ring(T, N)) -> usize { return r.slots.len; }
+
+/// The slot `distance` places after `first`. Both are below `capacity`, and
+/// their sum is never formed because it could exceed a `usize`.
+_ring_slot :: (first: usize, distance: usize, capacity: usize) -> usize {
+    before_end := capacity - first;
+    if (distance < before_end) { return first + distance; }
+    return distance - before_end;
+}
+
+/// Adds a value behind all others and returns the new length. A full ring is
+/// left unchanged and gives the value back as the error.
+#generic(T: type, N: usize)
+ring_enqueue :: (r: &mut Ring(T, N), value: T) -> Result(usize, T) {
+    if (r.used == r.slots.len) { return .Err(value); }
+    r.slots[_ring_slot(r.first, r.used, r.slots.len)] = .Some(value);
+    r.used += 1;
+    return .Ok(r.used);
+}
+
+/// Removes and returns the value that has waited longest, or `.None` if the
+/// ring is empty.
+#generic(T: type, N: usize)
+ring_dequeue :: (r: &mut Ring(T, N)) -> Option(T) {
+    if (r.used == 0) { return .None; }
+    slot := r.first;
+    r.first = _ring_slot(slot, 1, r.slots.len);
+    r.used -= 1;
+    return #exchange(&mut r.slots[slot], .None);
+}
+
+/// Destroys all values, the one that has waited longest first. Takes time
+/// proportional to the length.
+#generic(T: type, N: usize)
+ring_clear :: (r: &mut Ring(T, N)) {
+    while (r.used > 0) { _ := ring_dequeue(&mut *r); }
+}
