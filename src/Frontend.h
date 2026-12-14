@@ -99,6 +99,13 @@ struct Tree {
   std::vector<std::string> consulted = {};
   // Why these lists may be incomplete.
   std::string untracked = {};
+  // Mistakes in generic code without an instance. Expansion drops that code,
+  // so it finds them, and check() reports them.
+  struct Problem {
+    Text span;
+    std::string message;
+  };
+  std::vector<Problem> problems = {};
   void addInput(const std::string &path);
   void dump() const;
 };

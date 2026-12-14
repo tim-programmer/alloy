@@ -30,7 +30,7 @@ if(ALLOY_FUZZ)
   # the targets can neither start programs nor import files.
   add_library(alloy_fuzz STATIC src/Diagnostics.cpp src/Lexer.cpp src/Parser.cpp
     src/Files.cpp src/Format.cpp src/Lint.cpp src/Expand.cpp src/Generator.cpp
-    src/Sema.cpp src/Ownership.cpp src/Borrow.cpp src/Calls.cpp
+    src/Names.cpp src/Sema.cpp src/Ownership.cpp src/Borrow.cpp src/Calls.cpp
     src/Comptime.cpp src/Backend.cpp)
   target_compile_features(alloy_fuzz PUBLIC cxx_std_23)
   target_compile_options(alloy_fuzz PUBLIC ${ALLOY_FUZZ_FLAGS})

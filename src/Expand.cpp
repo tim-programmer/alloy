@@ -1,4 +1,4 @@
-#include "Frontend.h"
+#include "Names.h"
 #include <algorithm>
 #include <set>
 
@@ -49,6 +49,7 @@ class Expander {
   Diagnostics &diag;
   Tree out;
   std::map<Text, Id> templates;
+  std::set<Text> used;
   // Arguments in the expanded tree.
   std::map<Text, Id> substitutions;
   // Names of specialized structs by their spelling, such as Pair(u8, 4). An
@@ -442,6 +443,7 @@ class Expander {
     auto found = templates.find(generic);
     if (found == templates.end())
       fail(id, "unknown generic declaration");
+    used.insert(generic);
     auto &formal = nodes[found->second].children;
     if (actual.size() + 1 != formal.size())
       fail(id, "wrong number of generic arguments");
@@ -485,6 +487,21 @@ public:
   Expander(const Tree &tree, Diagnostics &diag)
       : nodes(tree.nodes), diag(diag) {}
   const std::map<Text, Instance> &specialized() const { return instances; }
+  // Generic declarations without an instance and traits nothing implements.
+  std::vector<Id> unused(Id root) const {
+    std::vector<Id> out;
+    for (auto id : nodes[root].children) {
+      auto &n = nodes[id];
+      if (n.kind == "generic" && !used.contains(n.value))
+        out.push_back(id);
+      if (n.kind == "trait" &&
+          std::ranges::none_of(implementations, [&](auto &entry) {
+            return entry.first.first == n.value;
+          }))
+        out.push_back(id);
+    }
+    return out;
+  }
   Tree fields(Id root) {
     unroll = true;
     for (auto item : nodes[root].children)
@@ -810,6 +827,8 @@ Tree expand(Tree tree, Diagnostics &diag, Target target) {
       if (hasFields(out))
         out = Expander(out, diag).fields(out.root);
       if (!inference.resolve(out, target, round)) {
+        out.problems =
+            checkTemplates(tree.nodes, tree.root, expander.unused(tree.root));
         out.inputs = std::move(tree.inputs);
         return out;
       }

@@ -1725,6 +1725,8 @@ Analysis check(const Tree &tree, Diagnostics &diag, Target target) {
   analysis.typeIds.resize(tree.nodes.size());
   analysis.types.resize(tree.nodes.size());
   analysis.declarations.resize(tree.nodes.size());
+  for (auto &problem : tree.problems)
+    diag.error(problem.span, problem.message);
   Checker(tree, diag, analysis).run(tree.root);
   if (!diag.errors)
     checkTasks(tree, analysis, diag);

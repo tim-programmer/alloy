@@ -49,6 +49,60 @@ class Generics(unittest.TestCase):
             with self.subTest(src=src):
                 self.invoke(sample + src, error=error)
 
+    def test_unused(self):
+        # Code without an instance is checked as far as no argument can fix it.
+        shared = """
+            Point :: struct { x: i32; y: i32; }
+            Color :: enum { Red, Green }
+            #trait Port { read :: (p: &Self) -> u32; write :: (p: &mut Self, v: u32); }
+            add :: (a: i32, b: i32) -> i32 { return a + b; }
+            #generic(T: type, N: usize) Box :: struct { items: [N]T; used: usize; }
+            #generic(T: type) #opaque Cell :: struct { value: T; }
+        """
+        def generic(body, params="T: Port", args="p: &mut T"):
+            return f"{shared}#generic({params}) f :: ({args}) {{ {body} }}"
+        for body, error in [
+            ("a := missing;", "unknown name 'missing'"),
+            ("if (true) { a := 1; } b := a;", "unknown name 'a'"),
+            ("a := a;", "unknown name 'a'"),
+            ("a: Missing = p;", "unknown type 'Missing'"),
+            ("a := Missing.{1};", "unknown struct type"),
+            ("a := Missing(u8).{1};", "unknown generic struct"),
+            ("a := Point.{1, 2}; b := a.z;", "unknown field 'z'"),
+            ("a := Point.{1};", "wrong number of struct fields"),
+            ("a := Cell(T).{1, 2};", "wrong number of struct fields"),
+            ("a := Color.Blue;", "unknown enum member"),
+            ("T.close(p);", "method not in trait bounds"),
+            ("T.write(p);", "expected 2 arguments, found 1"),
+            ("a := add(1);", "expected 2 arguments, found 1"),
+        ]:
+            with self.subTest(body=body):
+                self.invoke(generic(body), error=error)
+        self.invoke(generic("b.size += 1;", "T: type, N: usize", "b: &mut Box(T, N)"), error="unknown field 'size'")
+        self.invoke(shared + "#generic(T: type) S :: struct { x: Missing; }", error="unknown type 'Missing'")
+        self.invoke("#trait A { f :: () -> u32 { return missing; } }", error="unknown name 'missing'")
+        self.invoke("#trait A { f :: () -> u32 { return Self.g(); } }", error="unknown trait method")
+        # An error that depends on the argument waits for an instance.
+        self.invoke(generic("b := a + 1; c := a.x;", "T: type", "a: T"))
+        self.invoke(generic("""
+            for (i in 0..b.items.len) { b.used += i; }
+            #for field in type_info(T).fields { n := field.name; o := field.offset; v := b.items[0].[field]; }
+            match (c) { .Some(x) => { y := x; }, .None => { } }
+            z := offset_of(Box(T, N), used) + N;
+        """, "T: type, N: usize", "b: &mut Box(T, N), c: Option(T)"))
+        self.invoke(generic("o.write(T.read(&*p));", "T: Port", "p: &T, o: &mut dyn Port"))
+        # The parameter of Box has nothing to do with a type of that name.
+        self.invoke("""
+            T :: struct { a: u8; }
+            #generic(T: type) Box :: struct { item: T; }
+            #generic(U: type) f :: (b: &Box(U)) { v := b.item.other; }
+        """)
+        # All of them are reported, together with other errors.
+        result = subprocess.run([compiler, "check", "-"], input=generic("a := one; b := two;") + " g :: () { three(); }",
+                                text=True, capture_output=True)
+        for name in ("one", "two", "three"):
+            self.assertIn(f"'{name}'", result.stderr)
+
 
 # A struct whose fields are private to this text, and functions over it.
 PAIR = """

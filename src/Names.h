@@ -17,6 +17,10 @@ struct Names {
 // ones, are looked up in `known`.
 Names resolveNames(const std::vector<Node> &nodes, Id root,
                    const std::map<Text, Id> &known);
+// Checks generic declarations and default trait methods that nothing uses.
+// Finds only what is wrong for any type argument, such as unknown names.
+std::vector<Tree::Problem> checkTemplates(const std::vector<Node> &nodes,
+                                          Id root, std::vector<Id> unused);
 // A field, variant, method or associated type of a declaration.
 Id findMember(const std::vector<Node> &nodes, Id owner, Text name);
 } // namespace alloy

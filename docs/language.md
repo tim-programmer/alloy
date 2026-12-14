@@ -503,8 +503,12 @@ Buffer :: struct { data: [N]T; }
 function or struct. Use `#insert` at module scope with type arguments or
 integer literals and a fresh declaration name. The compiler clones the
 syntax tree, substitutes arguments, and redirects recursive calls to the
-generated name. Only instantiated bodies undergo semantic checking.
-Each specialization follows the same safety checks as ordinary source.
+generated name. Each specialization follows the same safety checks as
+ordinary source. Generic code without an instance is checked for mistakes that
+no argument could fix: unknown names, types, fields and trait methods, and
+wrong argument counts. The same applies to the default methods of a trait that
+nothing implements. Types, moves and borrows are only checked in an instance,
+so use each generic function in a test.
 `alloyc expand` prints the merged tree after specialization and before
 checking. A generator can also emit a specialization request using
 `#insert syntax("#insert Buffer(u8, 16) as Bytes;");` inside a `#run` block.

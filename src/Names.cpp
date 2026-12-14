@@ -1,4 +1,5 @@
 #include "Names.h"
+#include <algorithm>
 #include <llvm/Support/SaveAndRestore.h>
 
 namespace alloy {
@@ -17,7 +18,7 @@ Id findMember(const std::vector<Node> &nodes, Id owner, Text name) {
 namespace {
 class Resolver {
   const std::vector<Node> &nodes;
-  const std::map<Text, Id> &known;
+  const std::map<Text, Id> &generated;
   Names &out;
   struct Local {
     Id declaration, type;
@@ -26,6 +27,66 @@ class Resolver {
   // The generic declaration that an #insert names.
   std::map<Text, Id> aliases;
   Id trait = 0;
+  // Set to check the code. Parameters of generic structs can have the name of
+  // an unrelated type, so types with such a name count as unknown.
+  std::vector<Tree::Problem> *problems = nullptr;
+  std::set<Text> parameters;
+  void report(Text span, const llvm::Twine &message) {
+    if (problems)
+      problems->push_back({span, message.str()});
+  }
+  static std::string quoted(Text name) { return "'" + std::string(name) + "'"; }
+  void known(Id id) {
+    auto &n = nodes[id];
+    if (find(n.value) || (trait && n.value == "Self"))
+      return;
+    if (n.kind == "name")
+      report(n.value, "unknown name " + quoted(n.value));
+    else if (n.kind == "type" && !primitive(n.value))
+      report(n.span, "unknown type " + quoted(n.value));
+    else if (n.kind == "construct")
+      report(n.span, "unknown struct type");
+    else if (n.kind == "applied")
+      report(n.span, "unknown generic struct");
+  }
+  static bool primitive(Text name) {
+    constexpr Text names[] = {"i8",    "i16",  "i32",  "i64", "u8",  "u16",
+                              "u32",   "u64",  "f32",  "f64", "int", "usize",
+                              "isize", "uint", "bool", "void"};
+    return std::ranges::find(names, name) != std::end(names);
+  }
+  void count(Id id, size_t expected, size_t actual) {
+    if (expected != actual)
+      report(nodes[id].span, "expected " + std::to_string(expected) +
+                                 (expected == 1 ? " argument" : " arguments") +
+                                 ", found " + std::to_string(actual));
+  }
+  size_t arity(Id function) const {
+    return std::ranges::count_if(nodes[function].children, [&](Id p) {
+      return nodes[p].kind == "param" || nodes[p].kind == "mut-param";
+    });
+  }
+  void call(Id id) {
+    auto &c = nodes[id].children;
+    auto &callee = nodes[c.front()];
+    Id target = 0;
+    if (callee.kind == "name" && !local(callee.value))
+      target = definition(callee.value);
+    else if (auto it = owners.find(c.front()); it != owners.end())
+      target = it->second;
+    if (!target)
+      return;
+    auto kind = nodes[target].kind;
+    if (kind == "function" || kind == "prototype" || kind == "requirement")
+      count(id, arity(target), c.size() - 1);
+  }
+  // The methods that members of a type parameter stand for.
+  std::map<Id, Id> owners;
+  void construct(Id id, Id record, size_t values) {
+    if (record && nodes[record].kind == "struct" &&
+        nodes[record].children.size() != values)
+      report(nodes[id].span, "wrong number of struct fields");
+  }
   unsigned depth = 0;
 
   const Local *local(Text name) const {
@@ -37,7 +98,7 @@ class Resolver {
   Id global(Text name) const {
     if (auto it = out.globals.find(name); it != out.globals.end())
       return it->second;
-    if (auto it = known.find(name); it != known.end())
+    if (auto it = generated.find(name); it != generated.end())
       return it->second;
     return 0;
   }
@@ -78,6 +139,8 @@ class Resolver {
     if (n.kind == "construct-applied")
       return owner(n.children.front());
     if (n.kind != "type" && n.kind != "applied" && n.kind != "construct")
+      return 0;
+    if (problems && parameters.contains(n.value))
       return 0;
     auto id = definition(n.value);
     auto kind = id ? nodes[id].kind : Text{};
@@ -174,17 +237,36 @@ class Resolver {
       else if (!decl && name == "Self")
         found = trait;
     }
+    // T.read(x) names the receiver, unlike object.read().
+    bool fixed = found;
     if (!found)
       found = owner(typeOf(base));
     if (!found)
       return;
     out.owners[id] = found;
-    if (nodes[found].kind != "type-param") {
-      refer(n.value, findMember(nodes, found, n.value));
+    auto kind = nodes[found].kind;
+    Id item = 0;
+    if (kind != "type-param")
+      item = findMember(nodes, found, n.value);
+    else
+      for (auto bound : nodes[found].children)
+        if (!item)
+          item = findMember(nodes, global(nodes[bound].value), n.value);
+    refer(n.value, item);
+    if (item && fixed && (kind == "type-param" || kind == "trait"))
+      owners[id] = item;
+    if (item)
       return;
-    }
-    for (auto bound : nodes[found].children)
-      refer(n.value, findMember(nodes, global(nodes[bound].value), n.value));
+    if (kind == "struct")
+      report(n.span, "unknown field " + quoted(n.value));
+    else if (kind == "enum")
+      report(n.span, "unknown enum member");
+    else if (kind == "union")
+      report(n.span, "unknown union variant");
+    else if (kind == "type-param")
+      report(n.span, "method not in trait bounds");
+    else if (kind == "trait")
+      report(n.span, "unknown trait method");
   }
   void pattern(Id id, Id type) {
     auto &n = nodes[id];
@@ -221,7 +303,18 @@ class Resolver {
         k == "await-until" || k == "applied" || k == "insert" ||
         k == "construct" || (k == "type" && c.empty())) {
       refer(n.value, find(n.value));
+      known(id);
+      if (k == "construct")
+        construct(id, global(n.value), c.size());
       return all(id);
+    }
+    if (k == "call") {
+      all(id);
+      return call(id);
+    }
+    if (k == "construct-applied") {
+      all(id);
+      return construct(id, global(nodes[c.front()].value), c.size() - 1);
     }
     if (k == "member") {
       all(id);
@@ -331,9 +424,19 @@ class Resolver {
   }
 
 public:
-  Resolver(const std::vector<Node> &nodes, const std::map<Text, Id> &known,
+  Resolver(const std::vector<Node> &nodes, const std::map<Text, Id> &generated,
            Names &out)
-      : nodes(nodes), known(known), out(out) {}
+      : nodes(nodes), generated(generated), out(out) {}
+  void check(Id root, const std::vector<Id> &unused,
+             std::vector<Tree::Problem> &found) {
+    collect(root);
+    problems = &found;
+    for (auto &n : nodes)
+      if (n.kind == "type-param" || n.kind == "size-param")
+        parameters.insert(n.value);
+    for (auto id : unused)
+      visit(id);
+  }
   void run(Id root) {
     collect(root);
     all(root);
@@ -346,5 +449,22 @@ Names resolveNames(const std::vector<Node> &nodes, Id root,
   Names names;
   Resolver(nodes, known, names).run(root);
   return names;
+}
+std::vector<Tree::Problem> checkTemplates(const std::vector<Node> &nodes,
+                                          Id root, std::vector<Id> unused) {
+  Names names;
+  std::vector<Tree::Problem> found;
+  if (unused.empty())
+    return found;
+  // Node zero means nothing found, so move the first one out of the way.
+  std::vector<Node> shifted(1);
+  shifted.insert(shifted.end(), nodes.begin(), nodes.end());
+  for (auto &n : shifted)
+    for (auto &child : n.children)
+      ++child;
+  for (auto &id : unused)
+    ++id;
+  Resolver(shifted, {}, names).check(root + 1, unused, found);
+  return found;
 }
 } // namespace alloy
