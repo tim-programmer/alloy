@@ -196,7 +196,8 @@ python3 examples/frdm-mcxn947/check_telemetry.py /dev/ttyACM0
 ```
 
 On the FRDM-MCXN947 the RAM images built at O2 and Oz with LLVM 23 gave the
-same results.
+same results. They were built before `std/crc.alloy` used its present table, and
+the test has not been repeated since.
 
 | Check | Result |
 |---|---|

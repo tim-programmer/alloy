@@ -401,7 +401,7 @@ class Uart:
 
 class Telemetry(Base):
     images = ("telemetry", "telemetry-flash", "telemetry-irq", "telemetry-irq-flash")
-    budgets = ["--max-flash=7168", "--max-ram=7168", "--max-stack=1024"]
+    budgets = ["--max-flash=6144", "--max-ram=6144", "--max-stack=1024"]
 
     def project(self, root, *args, code=0):
         for name in ("examples", "std"):
@@ -424,10 +424,7 @@ class Telemetry(Base):
         """Budgets, a known stack bound and no symbols from elsewhere."""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            output = self.project(root, target, *self.budgets)
-            # The polled images need no more than before.
-            for flash, ram in re.findall(r"^telemetry(?:-flash)?  image=\d+  flash=(\d+)  ram=(\d+)", output, re.M):
-                self.assertLessEqual(max(int(flash), int(ram)), 6144)
+            self.project(root, target, *self.budgets)
             out = root / "build/alloy/thumbv8m.main-none-eabi"
             for name in self.images:
                 symbols = subprocess.check_output(["llvm-nm", out / f"{name}.elf"], text=True)

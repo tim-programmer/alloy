@@ -13,19 +13,28 @@ crc32 :: (data: []u8) -> u32 {
 /// data arrives in pieces.
 crc32_start :: () -> u32 { return 0xFFFFFFFF; }
 
+// The effect of each value of the lowest four bits. Working on four bits at a
+// time needs 64 bytes of table instead of the 1024 for whole bytes.
+_crc32_table :: () -> [16]u32 {
+    mut table: [16]u32 = [0; 16];
+    mut value: u32 = 0;
+    while (value < 16) {
+        mut crc := value;
+        for (_ in 0..4) {
+            if ((crc & 1) == 1) { crc = (crc >> 1) ^ 0xEDB88320; } else { crc >>= 1; }
+        }
+        table[value] = crc;
+        value += 1;
+    }
+    return table;
+}
+_CRC32_TABLE :: #run _crc32_table();
+
 /// The state after one more byte.
 crc32_add :: (state: u32, byte: u8) -> u32 {
     mut crc := state ^ widen(u32, byte);
-    mut bit := 0;
-    while (bit < 8) {
-        if ((crc & 1) == 1) {
-            crc = (crc >> 1) ^ 0xEDB88320;
-        } else {
-            crc >>= 1;
-        }
-        bit += 1;
-    }
-    return crc;
+    crc = (crc >> 4) ^ _CRC32_TABLE[crc & 15];
+    return (crc >> 4) ^ _CRC32_TABLE[crc & 15];
 }
 
 /// The checksum of all bytes added so far. The state stays usable.

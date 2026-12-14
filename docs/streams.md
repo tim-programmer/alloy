@@ -181,9 +181,8 @@ arrived for some time. The sender has to repeat a frame without an answer.
 ### Cost
 
 Each byte takes constant time, including its part of the checksum. A decoder has
-80 bytes and an encoder 76 on a 32-bit target, and neither allocates. From `-O1`
-to `-O3` LLVM adds a table of 1024 bytes for the checksum. `-Os` and `-Oz`
-leave it out.
+80 bytes and an encoder 76 on a 32-bit target, and neither allocates. The
+checksum uses a table of 64 bytes.
 
 A CRC-32 detects accidental damage. It does not protect against a sender that
 makes up frames on purpose.
@@ -240,7 +239,7 @@ own. The counters stop at their largest value.
 
 ```sh
 build/alloyc test examples/telemetry/model.alloy
-build/alloyc project --target=thumbv8m.main-none-eabi --max-flash=7168 --max-ram=7168 --max-stack=1024 telemetry.build.alloy
+build/alloyc project --target=thumbv8m.main-none-eabi --max-flash=6144 --max-ram=6144 --max-stack=1024 telemetry.build.alloy
 python3 tests/streams.py build/alloyc
 ```
 
@@ -249,42 +248,50 @@ results in bytes with LLVM 23. The stack bound includes one exception.
 
 | Image | Level | In RAM, RAM | In flash, flash | In flash, RAM | Stack |
 |---|---|---|---|---|---|
-| Polled | `-O0` | 17360 | 18396 | 16 | 2972 |
-| | `-O2` | 4448 | 5488 | 16 | 932 |
-| | `-Os` | 3192 | 4228 | 16 | 940 |
-| | `-Oz` | 3008 | 4044 | 16 | 796 |
-| Interrupts | `-O0` | 20564 | 20564 | 356 | 3260 |
-| | `-O2` | 6276 | 6288 | 356 | 1000 |
-| | `-Os` | 5156 | 5156 | 356 | 1048 |
-| | `-Oz` | 4884 | 4896 | 356 | 908 |
+| Polled | `-O0` | 17440 | 18480 | 16 | 2972 |
+| | `-O2` | 3568 | 4608 | 16 | 932 |
+| | `-Os` | 3232 | 4272 | 16 | 940 |
+| | `-Oz` | 3088 | 4128 | 16 | 796 |
+| Interrupts | `-O0` | 20628 | 20640 | 356 | 3260 |
+| | `-O2` | 5380 | 5392 | 356 | 1000 |
+| | `-Os` | 5188 | 5200 | 356 | 1048 |
+| | `-Oz` | 4964 | 4976 | 356 | 908 |
 
 The queues, decoder and encoder of the service live on the stack of `run`, so
 they count there and not as RAM. The interrupt images add the 336 bytes of the
 driver's queues and a table of 172 vectors, which the polled image for RAM does
-not need. The `-O2` images include the checksum table of 1024 bytes. No image has
-undefined symbols or uses a heap, a C library or a trait object.
+not need. No image has undefined symbols or uses a heap, a C library or a trait
+object.
 
 With the Python package `unicorn` installed, the last command also runs the
-linked images in an emulator with a simplified UART and interrupt controller. A
-byte takes 1040 cycles there. The emulator does not know how many cycles an
-instruction takes, so this table assumes a number. It shows the receive errors in
-four runs of 30 requests without a pause.
+linked images in an emulator with a simplified UART and interrupt controller.
 
-| Cycles per instruction | Polled `-O2` | `-Os` | `-Oz` | Interrupts `-O2` | `-Os` | `-Oz` |
-|---|---|---|---|---|---|---|
-| 1 | 0 | 0 | 0 | 0 | 0 | 0 |
-| 2 | 1 to 3 | 0 | 0 to 3 | 0 | 0 | 0 |
-| 3 | 3 to 5 | 13 to 18 | 42 to 59 | 0 | 5 to 7 | 3 to 6 |
-| 4 | 7 to 9 | 101 to 128 | 76 or more | 0 | 6 to 7 | 7 to 8 |
+The [board files](../examples/frdm-mcxn947/hal.alloy) run the core at 12 MHz and
+not at the 150 MHz that the chip can reach. At 115200 baud a byte then takes 1040
+cycles. At 150 MHz it would take about 13,000. The emulator counts instructions
+and does not know how many cycles they take. This table shows how many
+instructions the RAM images need per byte on the line to lose nothing. It is
+measured in steps of 20, over three runs of 30 requests without a pause. The
+other columns divide the cycles per byte by that number. They show how many
+cycles an instruction may take on average.
 
-With interrupts a step may take as long as eight bytes on the line, because it
-takes eight from the queue. The remaining errors are overflows of the queue,
-where the service is too slow for the line. The UART itself lost nothing. The
-handler took at most 280 cycles at two per instruction. At `-O0` neither image
-keeps up with requests that follow each other without a pause.
+| Image | Level | Instructions per byte | Cycles per instruction at 12 MHz | At 150 MHz |
+|---|---|---|---|---|
+| Polled | `-O2` | 540 | 1.9 | 24 |
+| | `-Os` | 640 | 1.6 | 20 |
+| | `-Oz` | 660 | 1.6 | 20 |
+| Interrupts | `-O2` | 320 | 3.2 | 41 |
+| | `-Os` | 420 | 2.5 | 31 |
+| | `-Oz` | 440 | 2.4 | 30 |
+
+A polled image must finish each step before the next byte has arrived. With
+interrupts a step may take as long as eight bytes on the line, because it takes
+eight from the queue, and only the average counts. The images built at `-O0` are
+too slow for such requests at 12 MHz.
 
 The emulator does not model the clocks, the pins, the baud rate or the noise on
 the line. The polled RAM images were also
 [tested on the board](../examples/frdm-mcxn947/README.md#framed-telemetry), where
-`-O2` and `-Oz` both received 4000 requests without a pause and lost no bytes. The interrupt
-images have not run on hardware.
+`-O2` and `-Oz` both received 4000 requests without a pause and lost no bytes.
+That was before the checksum used its present table. The interrupt images have
+not run on hardware.
