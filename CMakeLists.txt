@@ -99,6 +99,8 @@ if(BUILD_TESTING)
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/async.py $<TARGET_FILE:alloyc>)
   add_test(NAME stack COMMAND Python3::Interpreter
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/stack.py $<TARGET_FILE:alloyc>)
+  add_test(NAME loops COMMAND Python3::Interpreter
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/loops.py $<TARGET_FILE:alloyc>)
   add_test(NAME seeds COMMAND Python3::Interpreter
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/seeds.py $<TARGET_FILE:alloyc>)
   if(ALLOY_FUZZ)

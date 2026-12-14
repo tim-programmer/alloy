@@ -559,6 +559,19 @@ class Backend {
     Value *flag = nullptr;
   };
   std::vector<CapturedCall> deferred;
+  // Where break and continue go, and the cleanup that outlives the body.
+  struct Loop {
+    BasicBlock *again, *after;
+    size_t outer;
+  };
+  std::vector<Loop> loops;
+  void repeated(Id body, BasicBlock *again, BasicBlock *after) {
+    loops.push_back({again, after, deferred.size()});
+    block(body);
+    loops.pop_back();
+    if (!b.GetInsertBlock()->hasTerminator())
+      b.CreateBr(again);
+  }
   std::map<Id, Function *> dropHelpers;
   std::map<Id, AllocaInst *> dropFlags;
 
@@ -2298,8 +2311,19 @@ class Backend {
           b.CreateBr(end);
       }
       b.SetInsertPoint(end);
-    } else if (n.kind == "if" || n.kind == "while") {
-      bool loop = n.kind == "while";
+    } else if (n.kind == "break" || n.kind == "continue") {
+      auto &loop = loops.back();
+      cleanup(loop.outer);
+      b.CreateBr(n.kind == "break" ? loop.after : loop.again);
+    } else if (n.kind == "while") {
+      auto cond = label("cond"), body = label("body"), end = label("end");
+      b.CreateBr(cond);
+      b.SetInsertPoint(cond);
+      b.CreateCondBr(expr(c[0]), body, end);
+      b.SetInsertPoint(body);
+      repeated(c[1], cond, end);
+      b.SetInsertPoint(end);
+    } else if (n.kind == "if") {
       auto cond = label("cond"), yes = label("then"), end = label("end");
       auto no = c.size() == 3 ? label("else") : end;
       b.CreateBr(cond);
@@ -2308,7 +2332,7 @@ class Backend {
       b.SetInsertPoint(yes);
       block(c[1]);
       if (!b.GetInsertBlock()->hasTerminator())
-        b.CreateBr(loop ? cond : end);
+        b.CreateBr(end);
       if (no != end) {
         b.SetInsertPoint(no);
         block(c[2]);

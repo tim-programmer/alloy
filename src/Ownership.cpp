@@ -14,6 +14,11 @@ class Ownership {
   Analysis &a;
   Diagnostics &diag;
   Set reported;
+  // Paths that left the body of each enclosing loop early.
+  struct Loop {
+    State broken{{}, true}, continued{{}, true};
+  };
+  std::vector<Loop> loops;
 
   void error(Id id, Text message) {
     if (reported.insert(id).second)
@@ -89,6 +94,24 @@ class Ownership {
     for (auto part : nodes[id].children)
       bindPattern(s, part);
   }
+  // Join the zero-trip path with every way back to the start until stable.
+  void repeat(State &s, Id body, Id condition = 0) {
+    for (;;) {
+      auto before = s;
+      if (condition)
+        use(s, condition);
+      auto end = s;
+      loops.emplace_back();
+      block(end, body);
+      auto left = std::move(loops.back());
+      loops.pop_back();
+      s = join(s, join(end, left.continued));
+      if (s.moved == before.moved) {
+        s = join(s, left.broken);
+        break;
+      }
+    }
+  }
   void block(State &s, Id id) {
     for (Id child : nodes[id].children) {
       if (s.returns)
@@ -115,22 +138,18 @@ class Ownership {
           block(other, c[2]);
         s = join(s, other);
       } else if (n.kind == "while") {
-        // Join the zero-trip path with the back edge until stable.
-        for (;;) {
-          auto before = s;
-          use(s, c[0]);
-          auto body = s;
-          block(body, c[1]);
-          s = join(s, body);
-          if (s.moved == before.moved)
-            break;
-        }
+        repeat(s, c[1], c[0]);
       } else if (n.kind == "unsafe" || n.kind == "scope" ||
                  n.kind == "critical")
         block(s, c[0]);
       else if (n.kind == "assign") {
         use(s, c[1]);
         use(s, c[0], n.value == "=" ? Replace : Read);
+      } else if (n.kind == "break" || n.kind == "continue") {
+        auto &path =
+            n.kind == "break" ? loops.back().broken : loops.back().continued;
+        path = join(path, s);
+        s.returns = true;
       } else {
         if (!c.empty())
           use(s, c.back());

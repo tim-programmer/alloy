@@ -35,6 +35,9 @@ class Parser {
   size_t pos = 0;
   bool generating = false;
   unsigned depth = 0;
+  // What break and continue would leave. A #for block is repeated by the
+  // compiler and has no runtime loop.
+  enum class Loop { None, Fields, Runtime } loop = Loop::None;
   struct Guard {
     Parser &p;
     explicit Guard(Parser &p) : p(p) {
@@ -717,7 +720,7 @@ class Parser {
       expect(")");
       expect(".");
       expect("fields");
-      return node(start, "field-loop", field, {ty, block()});
+      return node(start, "field-loop", field, {ty, repeated(Loop::Fields)});
     }
     if (generating && at() == "for" && at(2) == "in") {
       ++pos;
@@ -726,7 +729,7 @@ class Parser {
       auto items = expression();
       if (eat(".."))
         items = node(start, "range", {}, {items, expression()});
-      return node(start, "for", label, {items, block()});
+      return node(start, "for", label, {items, repeated(Loop::Runtime)});
     }
     if (generating && eat("#insert")) {
       auto code = expression();
@@ -820,12 +823,23 @@ class Parser {
       expect("}");
       return node(start, "match", {}, std::move(arms));
     }
+    if ((at() == "break" || at() == "continue") && at(1) == ";") {
+      auto word = at();
+      if (loop != Loop::Runtime)
+        diag.error(word,
+                   loop == Loop::None
+                       ? llvm::Twine(word) + " outside a loop"
+                       : llvm::Twine(word) + " cannot leave a #for block");
+      pos += 2;
+      return node(start, word);
+    }
     if (eat("if") || eat("while")) {
       Text keyword = tokens[start].text;
       expect("(");
       Id condition = expression();
       expect(")");
-      std::vector<Id> parts{condition, block()};
+      std::vector<Id> parts{
+          condition, keyword == "while" ? repeated(Loop::Runtime) : block()};
       if (keyword == "if" && eat("else"))
         parts.push_back(block());
       return node(start, keyword, {}, std::move(parts));
@@ -841,6 +855,10 @@ class Parser {
     }
     expect(";");
     return node(start, "expr", {}, {lhs});
+  }
+  Id repeated(Loop kind) {
+    llvm::SaveAndRestore inside(loop, kind);
+    return block();
   }
   Id block() {
     Guard guard(*this);

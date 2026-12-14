@@ -1,0 +1,20 @@
+#shared log: u32 = 0;
+Owner :: struct { id: u32; }
+owner_drop :: (o: &mut Owner) { atomic_store(log, atomic_load(log) * 10 + o.id); }
+#impl Drop for Owner { drop = owner_drop; }
+take :: (_o: Owner) { }
+#test leaves_every_scope_once :: () {
+    _outer := Owner.{9};
+    mut n: u32 = 0;
+    while (true) {
+        n += 1;
+        a := Owner.{n};
+        critical {
+            _b := Owner.{8};
+            if (n == 1) { continue; }
+            if (n == 2) { take(a); continue; }
+            break;
+        }
+    }
+    #assert(atomic_load(log) == 812883);
+}

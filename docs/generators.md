@@ -64,6 +64,7 @@ statements inside generator blocks and helpers.
 - `for i in first..end { ... }` with an exclusive upper bound, or
   `for item in sequence { ... }` over a list or the bytes of a string.
   Iteration uses a snapshot and the loop variable is immutable.
+- `break;` and `continue;` for the innermost loop.
 - `#assert(condition);`, `#assert(condition, message);`, `#error(message);`
   and `#warning(message);`. Assertions evaluate the message only on failure.
 - `return value;` in a `#meta` helper. Helpers accept immutable positional

@@ -1399,7 +1399,9 @@ class Checker {
         error(id, "bitwise or remainder assignment requires integer operands");
       else if (n.value != "=" && lhs.type && !numeric(shapes[lhs.type].name))
         error(id, "compound assignment requires numeric operands");
-    } else if (n.kind == "expr")
+    } else if (n.kind == "break" || n.kind == "continue")
+      return false;
+    else if (n.kind == "expr")
       expr(c[0]);
     else if (n.kind == "function" || n.kind == "struct" || n.kind == "enum" ||
              n.kind == "union")

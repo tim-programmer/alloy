@@ -152,6 +152,8 @@
 "volatile_load"
 "volatile_store"
 "while"
+"break;"
+"continue;"
 "widen"
 "xml"
 "xml_attribute"

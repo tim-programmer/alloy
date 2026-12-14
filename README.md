@@ -71,12 +71,13 @@ calls. Run tests only from sources you trust.
 ## Check borrows and handle errors
 
 The [borrow example](examples/borrows.alloy) updates disjoint fields and
-slices. [Events](examples/events.alloy) shows exhaustive pattern matching.
+slices. [Loops](examples/loops.alloy) shows loop control. [Events](examples/events.alloy) shows exhaustive pattern matching.
 [Sensor readings](examples/results.alloy) uses `Result`, `Option` and `?`
 with scope cleanup on success and failure.
 
 ```sh
 build/alloyc test examples/borrows.alloy
+build/alloyc test examples/loops.alloy
 build/alloyc test examples/events.alloy
 build/alloyc test examples/results.alloy
 ```

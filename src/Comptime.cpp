@@ -4,6 +4,7 @@
 #include <llvm/Support/SaveAndRestore.h>
 #include <optional>
 #include <set>
+#include <utility>
 #include <variant>
 
 namespace alloy {
@@ -19,6 +20,8 @@ class Evaluator {
   Analysis &a;
   Diagnostics &diag;
   unsigned steps = 0, depth = 0;
+  // Set while a break or continue is on its way to the enclosing loop.
+  enum class Exit { None, Break, Continue } leaving = Exit::None;
   std::set<Id> active, restricted;
 
   [[noreturn]] void fail(Id id, Text why) {
@@ -288,8 +291,15 @@ class Evaluator {
     }
     fail(id, "unsupported or unsafe #run expression");
   }
+  // Runs the body of a loop once. Returns false if the loop has ended.
+  bool repeat(Frame &frame, Id body, std::optional<Value> &result) {
+    result = block(frame, body);
+    return std::exchange(leaving, Exit::None) != Exit::Break && !result;
+  }
   std::optional<Value> block(Frame &frame, Id id) {
     for (Id child : nodes[id].children) {
+      if (leaving != Exit::None)
+        break;
       auto &n = nodes[child];
       auto &c = n.children;
       if (n.kind == "return" && !c.empty())
@@ -330,9 +340,13 @@ class Evaluator {
           if (auto result = block(frame, c[branch]))
             return result;
       } else if (n.kind == "while") {
-        while (!expr(frame, c[0]).isZero())
-          if (auto result = block(frame, c[1]))
-            return result;
+        std::optional<Value> result;
+        while (!expr(frame, c[0]).isZero() && repeat(frame, c[1], result))
+          ;
+        if (result)
+          return result;
+      } else if (n.kind == "break" || n.kind == "continue") {
+        leaving = n.kind == "break" ? Exit::Break : Exit::Continue;
       } else
         fail(child, "unsupported or unsafe #run statement");
     }

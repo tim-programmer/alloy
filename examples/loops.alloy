@@ -1,0 +1,16 @@
+// Loop control. Run with alloyc test.
+
+// Position of the first packet marker, or the length if there is none.
+find_marker :: (data: []u8) -> usize {
+    mut i: usize = 0;
+    while (i < data.len) {
+        if (data[i] == 0x7E) { break; }
+        i += 1;
+    }
+    return i;
+}
+
+#test finds_the_marker :: () {
+    data: [4]u8 = [1, 2, 0x7E, 4];
+    #assert(find_marker(data[..]) == 2 && find_marker(data[..2]) == 2);
+}

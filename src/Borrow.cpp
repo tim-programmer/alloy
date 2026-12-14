@@ -78,6 +78,10 @@ class BorrowChecker {
     for (auto child : n.children)
       uses(child, statement);
   }
+  struct Loop {
+    Id again, after;
+  };
+  std::vector<Loop> loops;
   Id flow(Id body, Id next = 0) {
     auto &items = nodes[body].children;
     for (auto it = items.rbegin(); it != items.rend(); ++it) {
@@ -88,9 +92,17 @@ class BorrowChecker {
         if (to)
           predecessors[to].insert(id);
       };
-      if (n.kind == "if" || n.kind == "while") {
+      if (n.kind == "while") {
         uses(c[0], id);
-        edge(flow(c[1], n.kind == "while" ? id : next));
+        loops.push_back({id, next});
+        edge(flow(c[1], id));
+        loops.pop_back();
+        edge(next);
+      } else if (n.kind == "break" || n.kind == "continue") {
+        edge(n.kind == "break" ? loops.back().after : loops.back().again);
+      } else if (n.kind == "if") {
+        uses(c[0], id);
+        edge(flow(c[1], next));
         edge(c.size() == 3 ? flow(c[2], next) : next);
       } else if (n.kind == "match") {
         uses(c[0], id);

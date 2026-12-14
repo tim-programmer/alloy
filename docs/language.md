@@ -180,7 +180,7 @@ statement   = declaration | "defer" expr ";" | "return" [expr] ";" | ("#unsafe" 
             | "match" "(" expr ")" "{" arm {"," arm} [","] "}"
             | "#assert" "(" expr ")" ";"
             | "if" "(" expr ")" block ["else" block]
-            | "while" "(" expr ")" block
+            | "while" "(" expr ")" block | ("break" | "continue") ";"
             | expr [("=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=" | "<<<=" | ">>>=") expr] ";" ;
 expr        = unary {binary unary} ;
 unary       = await | ("#run" | "~" | "-" | "!" | "*" | "&" ["mut"] | "#unsafe") unary
@@ -219,6 +219,29 @@ the left operand is writable belongs to semantic analysis.
 The current parser limits recursive nesting to 256 active block, type and
 expression levels. The driver displays up to 20 errors per input. Compile-time
 execution is limited to the subset below. Code insertion uses explicit generic instantiation as described below.
+
+## Loops
+
+`while (condition) { ... }` tests its condition before every iteration.
+`break;` leaves the innermost loop and `continue;` starts its next iteration.
+Both run the pending `defer` calls and destructors of every block they leave,
+newest first, and nothing declared outside the loop. This includes a
+`critical` block, which ends as usual. Neither can leave a `#for` block, which
+the compiler repeats for each field. Use them in a loop inside that block.
+
+```alloy
+while (i < data.len) {
+    if (data[i] == 0x7E) { break; }
+    i += 1;
+}
+```
+
+Move and borrow checks follow both statements. A value moved before
+`continue` is unavailable in the next iteration, and one moved before `break`
+is unavailable after the loop. `break` and `continue` are statements, not
+keywords, so existing variables may keep these names. A function that returns
+a value needs a `return` after every loop, even `while (true)`. See
+[loops.alloy](../examples/loops.alloy).
 
 ## Aggregate values
 
@@ -540,8 +563,8 @@ See [flags.alloy](../examples/flags.alloy).
 `defer release(resource);` captures a direct void call's arguments at
 the statement, including any moves. Borrowed arguments stay borrowed
 until the enclosing block exits. Deferred calls run in reverse order on
-normal fallthrough and on return, after the result is evaluated. Each
-loop iteration has its own cleanup. A trap or failed assertion terminates
+normal fallthrough, on `break` and `continue`, and on return, after the
+result is evaluated. Each loop iteration has its own cleanup. A trap or failed assertion terminates
 execution without unwinding. Compile-time deferred calls are unsupported.
 See [cleanup.alloy](../examples/cleanup.alloy).
 

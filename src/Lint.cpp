@@ -91,7 +91,7 @@ class Linter {
   bool statement(Id id) {
     auto &n = nodes[id];
     auto &c = n.children;
-    if (n.kind == "return")
+    if (n.kind == "return" || n.kind == "break" || n.kind == "continue")
       return true;
     if (n.kind == "unsafe" || n.kind == "critical")
       return block(c[0]);

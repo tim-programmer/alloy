@@ -1175,26 +1175,36 @@ class Generator {
       storage = slice(id, s, 0, s.size());
     (*storage)[i] = static_cast<char>(byte);
   }
+  // Set while a break or continue is on its way to the enclosing loop.
+  enum class Exit { None, Break, Continue } leaving = Exit::None;
+  // Returns false if the loop has ended.
+  bool repeat(Id body, Scope scope = {}) {
+    block(body, std::move(scope));
+    return std::exchange(leaving, Exit::None) != Exit::Break;
+  }
   void loop(Id id) {
     auto &n = nodes[id];
     auto &seq = nodes[n.children.front()];
     auto iteration = [&](Value v) {
       step(id);
-      block(n.children.back(), {{n.value, {std::move(v), false}}});
+      return repeat(n.children.back(), {{n.value, {std::move(v), false}}});
     };
     if (seq.kind == "range") {
       auto first = integer(id, eval(seq.children[0]));
       auto end = integer(id, eval(seq.children[1]));
       for (auto i = first; i < end; ++i)
-        iteration(i);
+        if (!iteration(i))
+          break;
     } else {
       auto value = eval(n.children.front());
       if (auto list = std::get_if<List>(&value)) {
         for (auto &item : (*list)->items)
-          iteration(item);
+          if (!iteration(item))
+            break;
       } else
         for (unsigned char ch : text(id, value))
-          iteration(uint64_t(ch));
+          if (!iteration(uint64_t(ch)))
+            break;
     }
   }
   void diagnostic(Id id) {
@@ -1250,6 +1260,8 @@ class Generator {
     llvm::SaveAndRestore guard(depth, depth + 1);
     scopes.push_back(std::move(scope));
     for (auto child : nodes[id].children) {
+      if (leaving != Exit::None)
+        break;
       step(child);
       auto &n = nodes[child];
       auto &c = n.children;
@@ -1271,8 +1283,10 @@ class Generator {
         else if (c.size() == 3)
           block(c[2]);
       } else if (n.kind == "while") {
-        while (boolean(child, eval(c[0])))
-          block(c[1]);
+        while (boolean(child, eval(c[0])) && repeat(c[1]))
+          ;
+      } else if (n.kind == "break" || n.kind == "continue") {
+        leaving = n.kind == "break" ? Exit::Break : Exit::Continue;
       } else if (n.kind == "return") {
         if (!calls || c.empty())
           fail(child, "expected a value return inside #meta");
