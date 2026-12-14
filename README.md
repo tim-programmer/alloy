@@ -105,6 +105,11 @@ to track generator inputs.
 See the [generator guide](docs/generators.md) for staging, input restrictions,
 diagnostics and limits. The host compiler uses libxml2 for XML input.
 
+## Store values without a heap
+
+[Fixed-capacity collections](docs/collections.md) keep a bounded number of values,
+including ones with destructors, in storage their owner provides.
+
 ## Generate a lookup table
 
 [The squares example](examples/tables.alloy) fills a fixed array in a loop

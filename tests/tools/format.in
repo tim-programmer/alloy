@@ -50,6 +50,7 @@ y>>=2;}
   long := a
 + b
 * c;
+  g:Pair( u8,4 )=Pair( Pair( u8,2 ),4 ) . {#exchange( &mut a,.None ),1 };
   s := t[mut 1..]; u := t[..2]; z := t[i][j](k)?;
   v := #unsafe read(&mut*b, & &a);
   // The last word.

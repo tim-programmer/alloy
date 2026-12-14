@@ -1,0 +1,3 @@
+// error: access conflicts with an active borrow
+read :: (a: &u32) -> u32 { return *a; }
+f :: () { mut a: u32 = 1; #exchange(&mut a, read(&a)); }

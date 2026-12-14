@@ -1,0 +1,56 @@
+//! A vector with a fixed capacity that lives wherever its owner puts it.
+//!
+//! Name the constructor once per element type and capacity, for example
+//! `#insert vector_new(u32, 8) as new_samples;`. The other functions find both
+//! from their arguments. Every operation takes constant time unless it says
+//! otherwise, and none allocates.
+
+/// Up to `N` values of type `T`. Each slot stores an `Option(T)`, so an unused
+/// one holds no value at all. A vector with capacity zero is valid. It is
+/// always both empty and full.
+#generic(T: type, N: usize)
+#opaque Vector :: struct {
+    // The first `used` slots hold a value and the others are .None.
+    slots: [N]Option(T);
+    used: usize;
+}
+
+/// An empty vector.
+#generic(T: type, N: usize)
+vector_new :: () -> Vector(T, N) { return Vector(T, N).{[.None; N], 0}; }
+
+/// The number of values stored.
+#generic(T: type, N: usize)
+vector_len :: (v: &Vector(T, N)) -> usize { return v.used; }
+
+/// The number of values that fit.
+#generic(T: type, N: usize)
+vector_capacity :: (v: &Vector(T, N)) -> usize { return v.slots.len; }
+
+/// Adds a value at the end and returns the new length. A full vector is left
+/// unchanged and gives the value back as the error.
+#generic(T: type, N: usize)
+vector_push :: (v: &mut Vector(T, N), value: T) -> Result(usize, T) {
+    if (v.used == v.slots.len) { return .Err(value); }
+    v.slots[v.used] = .Some(value);
+    v.used += 1;
+    return .Ok(v.used);
+}
+
+/// Removes and returns the last value, or `.None` if the vector is empty.
+#generic(T: type, N: usize)
+vector_pop :: (v: &mut Vector(T, N)) -> Option(T) {
+    if (v.used == 0) { return .None; }
+    v.used -= 1;
+    return #exchange(&mut v.slots[v.used], .None);
+}
+
+/// Destroys all values, the last one first. Takes time proportional to the
+/// length.
+#generic(T: type, N: usize)
+vector_clear :: (v: &mut Vector(T, N)) {
+    while (v.used > 0) {
+        v.used -= 1;
+        v.slots[v.used] = .None;
+    }
+}

@@ -256,11 +256,12 @@ struct Session {
               (tokens[i + 1].text == "::" || tokens[i + 1].text == ":=" ||
                tokens[i + 1].text == ":"))
             add(tokens[i].text, 6, "declaration");
-      for (auto key : {"mut",   "return",   "if",       "else",   "while",
-                       "match", "break",    "continue", "for",    "struct",
-                       "defer", "bool",     "i32",      "u32",    "usize",
-                       "#test", "#unsafe",  "#import",  "#trait", "#impl",
-                       "Drop",  "#generic", "#insert",  "#run",   "#assert"})
+      for (auto key :
+           {"mut",    "return",   "if",    "else",     "while",   "match",
+            "break",  "continue", "for",   "struct",   "defer",   "bool",
+            "i32",    "u32",      "usize", "#test",    "#unsafe", "#import",
+            "#trait", "#impl",    "Drop",  "#generic", "#insert", "#exchange",
+            "#run",   "#assert"})
         add(key, 14, "Alloy");
       return list;
     }

@@ -171,7 +171,7 @@ union       = name "::" "union" "{" variant {"," variant} [","] "}" ;
 variant     = name ["(" type ")"] ;
 arm         = ("." name ["(" pattern ")"] | pattern | ["-"] integer | "true" | "false") "=>" (block | expr) ;
 pattern     = name | name ".{" [pattern {"," pattern}] "}" | "[" [pattern {"," pattern}] "]" ;
-type        = name ["." name] | ("&" | "*") ["mut"] type | "&" ["mut"] "dyn" name
+type        = name ["." name] | name "(" argument {"," argument} ")" | ("&" | "*") ["mut"] type | "&" ["mut"] "dyn" name
             | "Option" "(" type ")" | "Result" "(" type "," type ")"
             | "[" "]" ["mut"] type | [layout] "[" expr "]" type ;
 layout      = "#aos" | "#soa" ;
@@ -189,9 +189,9 @@ unary       = await | ("#run" | "~" | "-" | "!" | "*" | "&" ["mut"] | "#unsafe")
 await       = "await" (name "(" [expr {"," expr}] ")" | "until" "(" name "," expr ")"
             | "yield" "(" ")") {postfix} ;
 primary     = name | integer | float | string | "true" | "false" | "null"
-            | "widen" "(" type "," expr ")" | "dyn" "(" name "," expr ")"
+            | "#exchange" "(" expr "," expr ")" | "widen" "(" type "," expr ")" | "dyn" "(" name "," expr ")"
             | "." name ["(" expr ")"]
-            | name "." "{" [expr {"," expr} [","]] "}"
+            | name ["(" argument {"," argument} ")"] "." "{" [expr {"," expr} [","]] "}"
             | [layout] "[" [expr {"," expr} [","]] "]"
             | "[" expr ";" expr "]" | "(" expr ")" ;
 postfix     = "?" | "[" ["mut"] [expr] ".." [expr] "]"
@@ -394,6 +394,8 @@ literal sizes or literal constants during type resolution.
 
 Use `[value; count]` to repeat a scalar constant up to 65,536 times.
 For example, `mut data: [16]u32 = [0; 16];` creates a writable local array.
+At runtime the value can also be a variant without payload, as in
+`slots: [4]Option(Token) = [.None; 4];`.
 Compile-time functions can build, index, update and return one-dimensional
 fixed arrays of numbers, booleans or enum values. Out-of-bounds accesses
 fail compilation. Evaluating an expression costs one step and copying or
@@ -486,6 +488,38 @@ Each specialization follows the same safety checks as ordinary source.
 checking. A generator can also emit a specialization request using
 `#insert syntax("#insert Buffer(u8, 16) as Bytes;");` inside a `#run` block.
 
+### Generic struct types
+
+A specialized struct can also be written where a type is expected, without an
+`#insert`. Use the same form to construct one.
+
+```alloy
+#generic(T: type, N: usize)
+Pair :: struct { items: [N]T; extra: T; }
+
+#generic(T: type, N: usize)
+replace_extra :: (p: &mut Pair(T, N), value: T) -> T {
+    return #exchange(&mut p.extra, value);
+}
+
+#test replaces :: () {
+    mut p := Pair(u8, 2).{[1, 2], 3};
+    #assert(replace_extra(&mut p, 9) == 3);
+}
+```
+
+Equal arguments always give the same type. `#insert Pair(u8, 2) as Bytes;`
+names that type, and `Bytes` and `Pair(u8, 2)` are then interchangeable. If
+several declarations name it, each remains a type of its own, and the form
+with arguments is rejected as ambiguous.
+
+Calls infer `T` and `N` from such an argument, including compound types such as
+`Pair([4]u8, 2)`. These parameters decide before all others, so the literal
+`9` above becomes a `u8`. Parameters that occur only in the result still need
+an `#insert` of the function. The arguments are types and integer literals.
+Generators run before generic structs exist, so a module that calls
+`type_info` cannot use them as field types, with or without a name.
+
 ## Traits and static dispatch
 
 A trait describes functions required by a generic declaration. The
@@ -540,8 +574,9 @@ Call a generic function directly to infer named types and array lengths
 from arguments, including through references, slices, fixed arrays,
 `Option` and `Result`. For example, `length(&a)` can infer both parameters
 of `#generic(T:type, N:usize) length :: (a:&[N]T) -> usize { return N; }`.
-Use `#insert` for generic structs, compound type arguments bound directly
-to a parameter, or parameters that appear only in the result. Inference
+Use `#insert` for compound type arguments bound directly to a parameter and
+for parameters that appear only in the result. Structs can be named by an
+`#insert` or [written with their arguments](#generic-struct-types). Inference
 is limited to 32 expansion rounds and 1024 specializations per module.
 
 ## Borrowed trait objects
@@ -606,6 +641,22 @@ normal fallthrough, on `break` and `continue`, and on return, after the
 result is evaluated. Each loop iteration has its own cleanup. A trap or failed assertion terminates
 execution without unwinding. Compile-time deferred calls are unsupported.
 See [cleanup.alloy](../examples/cleanup.alloy).
+
+### Replacing a value in place
+
+A value cannot be moved out of a field, an array element or a reference, as
+that would leave a hole. `#exchange(&mut place, value)` fills the hole. It moves
+`value` in and returns the previous one. Neither is destroyed.
+
+```alloy
+take_slot :: (slot: &mut Option(Token)) -> Option(Token) {
+    return #exchange(slot, .None);
+}
+```
+
+The place stays borrowed while the new value is evaluated. If that returns
+early through `?`, the place is unchanged. Values that contain borrows cannot
+be exchanged, and neither can whole `#soa` rows.
 
 ### Automatic resource destruction
 
@@ -772,6 +823,7 @@ storage and require no allocation.
 |---|---|
 | [bytes](../std/bytes.alloy) | `bytes_fill`, `bytes_equal`, `bytes_copy` (false without writing if short), `read_be32` |
 | [bits](../std/bits.alloy) | `field_mask`, `field_read`, `field_write` on u32 words, with bit zero at the low end, and `low_byte` |
+| [vector](../std/vector.alloy) | A [vector with a fixed capacity](collections.md) |
 | [crc](../std/crc.alloy) | `crc32` over a byte slice |
 | [hal](../std/hal.alloy) | `OutputPin` and `SerialPort` traits for [portable drivers](hal.md), and `serial_write` |
 | [svd](../std/svd.alloy) | `svd_registers` [generates registers](svd.md) from a CMSIS-SVD file at compile time |

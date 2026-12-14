@@ -125,11 +125,40 @@ class Parser {
       expect(")");
       return node(start, "sum-type", label, std::move(args));
     }
+    if (eat("(")) {
+      auto args = arguments();
+      expect(")");
+      return node(start, "applied", label, std::move(args));
+    }
     if (at() == "." && at(1) != "{") {
       ++pos;
       return node(start, "associated", name(), {node(start, "type", label)});
     }
     return node(start, "type", label);
+  }
+  // Types and integers for the parameters of a generic declaration.
+  std::vector<Id> arguments() {
+    std::vector<Id> args;
+    do {
+      if (current().kind == Kind::Integer) {
+        auto p = pos++;
+        args.push_back(node(p, "literal", tokens[p].text));
+      } else
+        args.push_back(type());
+    } while (eat(","));
+    return args;
+  }
+  // Tells Pair(u8).{1, 2} from a call.
+  bool constructsGeneric() const {
+    if (generating || current().kind != Kind::Name || at(1) != "(")
+      return false;
+    size_t i = 1, open = 0;
+    do {
+      open += at(i) == "(";
+      open -= at(i) == ")";
+      ++i;
+    } while (open && !at(i).empty());
+    return !open && at(i) == "." && at(i + 1) == "{";
   }
   Id expression(int min = 1) {
     Guard guard(*this);
@@ -137,7 +166,18 @@ class Parser {
     Text layout = arrayLayout();
     auto t = current();
     Id left;
-    if (!generating && layout.empty() && at() == "dyn" && at(1) == "(") {
+    if (layout.empty() && constructsGeneric()) {
+      std::vector<Id> parts{type()};
+      expect(".");
+      expect("{");
+      while (at() != "}") {
+        parts.push_back(expression());
+        if (!eat(","))
+          break;
+      }
+      expect("}");
+      left = node(start, "construct-applied", {}, std::move(parts));
+    } else if (!generating && layout.empty() && at() == "dyn" && at(1) == "(") {
       pos += 2;
       auto trait = name();
       expect(",");
@@ -180,6 +220,13 @@ class Parser {
         auto call = node(callee, "call", {}, std::move(args));
         left = node(start, "await", {}, {call});
       }
+    } else if (!generating && layout.empty() && eat("#exchange")) {
+      expect("(");
+      auto place = expression();
+      expect(",");
+      auto value = expression();
+      expect(")");
+      left = node(start, "exchange", {}, {place, value});
     } else if (layout.empty() && at() == "widen" && at(1) == "(") {
       pos += 2;
       auto target = type();
@@ -523,14 +570,7 @@ class Parser {
     if (eat("#insert")) {
       auto key = name();
       expect("(");
-      std::vector<Id> parts;
-      do {
-        if (current().kind == Kind::Integer) {
-          auto p = pos++;
-          parts.push_back(node(p, "literal", tokens[p].text));
-        } else
-          parts.push_back(type());
-      } while (eat(","));
+      auto parts = arguments();
       expect(")");
       expect("as");
       auto p = pos;

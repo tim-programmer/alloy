@@ -5,12 +5,62 @@
 namespace alloy {
 namespace {
 struct Failed {};
+// One spelling per type, whatever names and layout the source used for it.
+std::string spell(const std::vector<Node> &nodes, Id id) {
+  auto &n = nodes[id];
+  if (n.kind == "literal") {
+    uint64_t value = 0;
+    llvm::StringRef text(n.value);
+    bool bad = text.consume_front("0x") ? text.getAsInteger(16, value)
+                                        : text.getAsInteger(10, value);
+    return bad ? std::string(n.value) : std::to_string(value);
+  }
+  if (n.kind == "array")
+    return (n.value == "#soa" ? "#soa [" : "[") + spell(nodes, n.children[0]) +
+           "]" + spell(nodes, n.children[1]);
+  if (dynamicRef(n.kind))
+    return std::string(n.kind) + " " + std::string(n.value);
+  if (n.kind == "sum-type" || n.kind == "applied") {
+    std::string out(n.value);
+    for (size_t i = 0; i < n.children.size(); ++i)
+      out += (i ? ", " : "(") + spell(nodes, n.children[i]);
+    return out + ")";
+  }
+  if (n.children.empty())
+    return std::string(n.value == "int"    ? "i32"
+                       : n.value == "uint" ? "u32"
+                                           : n.value);
+  return std::string(n.value) + (n.value.ends_with("mut") ? " " : "") +
+         spell(nodes, n.children.front());
+}
+// Whether some syntax names a generic struct together with its arguments.
+bool applies(const std::vector<Node> &nodes, Id id) {
+  return nodes[id].kind == "applied" ||
+         std::ranges::any_of(nodes[id].children,
+                             [&](Id child) { return applies(nodes, child); });
+}
+// A specialized struct, with its arguments in the expanded tree.
+struct Instance {
+  Text generic;
+  std::vector<Id> arguments;
+};
 class Expander {
   const std::vector<Node> &nodes;
   Diagnostics &diag;
   Tree out;
   std::map<Text, Id> templates;
+  // Arguments in the expanded tree.
   std::map<Text, Id> substitutions;
+  // Names of specialized structs by their spelling, such as Pair(u8, 4). An
+  // empty name stands for several #insert declarations with one spelling.
+  std::map<std::string, Text> names;
+  std::map<Text, Instance> instances;
+  // Specializations that no #insert has named.
+  struct Request {
+    Text generic, name;
+    Id site;
+  };
+  std::vector<Request> requests;
   Text original, alias;
   bool unroll = false;
   std::map<Text, Id> records;
@@ -36,6 +86,80 @@ class Expander {
   [[noreturn]] void fail(Id id, Text message) {
     diag.error(nodes[id].span, llvm::StringRef(message));
     throw Failed{};
+  }
+  Id copyBuilt(Id id, unsigned depth) {
+    Node n = out.nodes[id];
+    if (depth >= 512) {
+      diag.error(n.span, "expansion nesting limit exceeded");
+      throw Failed{};
+    }
+    for (auto &child : n.children)
+      child = copyBuilt(child, depth + 1);
+    return push(std::move(n));
+  }
+  std::vector<Id> arguments(llvm::ArrayRef<Id> actual, unsigned depth) {
+    std::vector<Id> args;
+    for (auto id : actual) {
+      auto &n = nodes[id];
+      // Only the template knows whether a lone name is a type or a size.
+      auto size = n.kind == "type" && n.children.empty()
+                      ? substitutions.find(n.value)
+                      : substitutions.end();
+      args.push_back(size != substitutions.end()
+                         ? copyBuilt(size->second, depth)
+                         : clone(id, depth + 1));
+    }
+    return args;
+  }
+  std::string spelling(Text generic, const std::vector<Id> &args) {
+    std::string text(generic);
+    for (size_t i = 0; i < args.size(); ++i)
+      text += (i ? ", " : "(") + spell(out.nodes, args[i]);
+    return text + ")";
+  }
+  Text apply(Id id, unsigned depth) {
+    auto &n = nodes[id];
+    auto found = templates.find(n.value);
+    if (found == templates.end() ||
+        nodes[nodes[found->second].children.back()].kind != "struct")
+      fail(id, "unknown generic struct");
+    auto args = arguments(n.children, depth);
+    auto text = spelling(n.value, args);
+    if (auto known = names.find(text); known != names.end()) {
+      if (known->second.empty())
+        fail(id, "several #insert declarations name this type, use one of "
+                 "their names");
+      return known->second;
+    }
+    if (instances.size() >= 1024)
+      fail(id, "generic instance limit exceeded");
+    auto name = literal(text);
+    names.emplace(std::move(text), name);
+    instances[name] = {n.value, std::move(args)};
+    requests.push_back({n.value, name, id});
+    return name;
+  }
+  // Inserted names come first, so that every use of a type finds its name.
+  void nameInstances(const std::vector<Id> &items) {
+    for (bool nested : {false, true})
+      for (auto id : items) {
+        auto &n = nodes[id];
+        auto found = templates.find(n.value);
+        if (n.kind != "insert" || found == templates.end() ||
+            nodes[nodes[found->second].children.back()].kind != "struct")
+          continue;
+        llvm::ArrayRef<Id> actual(n.children);
+        actual = actual.drop_back();
+        if (std::ranges::any_of(
+                actual, [&](Id arg) { return applies(nodes, arg); }) != nested)
+          continue;
+        auto args = arguments(actual, 0);
+        auto alias = nodes[n.children.back()].value;
+        auto [it, fresh] = names.emplace(spelling(n.value, args), alias);
+        if (!fresh)
+          it->second = {};
+        instances[alias] = {n.value, std::move(args)};
+      }
   }
   using Methods = std::map<Text, Id>;
   std::map<Text, Methods> traits;
@@ -206,6 +330,16 @@ class Expander {
         fail(id, "unknown associated type");
       return clone(defs.at(n.value), depth + 1, false);
     }
+    if (n.kind == "applied")
+      return push({"type", apply(id, depth), n.span, {}});
+    if (n.kind == "construct-applied") {
+      n.kind = "construct";
+      n.value = apply(n.children.front(), depth);
+      n.children.erase(n.children.begin());
+      for (auto &child : n.children)
+        child = clone(child, depth + 1, substitute);
+      return push(std::move(n));
+    }
     if (!self.empty() && n.kind == "type" && n.value == "Self")
       n.value = self;
     if (substitute && !dispatch.empty() && n.kind == "member") {
@@ -280,16 +414,17 @@ class Expander {
       else if (auto it = substitutions.find(n.value);
                it != substitutions.end()) {
         Id actual = it->second;
-        bool size = nodes[actual].kind == "literal";
+        auto &argument = out.nodes[actual];
+        bool size = argument.kind == "literal";
         if (n.kind == "type" || n.kind == "name") {
           if (size != (n.kind == "name"))
             fail(id, "incorrect use of generic parameter");
-          return clone(actual, depth + 1, false);
+          return copyBuilt(actual, depth + 1);
         }
         if (n.kind == "construct" || n.kind == "record-pattern") {
-          if (size || !nodes[actual].children.empty())
+          if (size || argument.kind != "type" || !argument.children.empty())
             fail(id, "constructor needs a named type");
-          n.value = nodes[actual].value;
+          n.value = argument.value;
         }
       }
     }
@@ -299,21 +434,29 @@ class Expander {
   }
   Id insert(Id id) {
     auto &request = nodes[id];
-    auto found = templates.find(request.value);
+    llvm::ArrayRef<Id> actual(request.children);
+    return specialize(id, request.value, arguments(actual.drop_back(), 0),
+                      nodes[actual.back()].value);
+  }
+  Id specialize(Id id, Text generic, const std::vector<Id> &actual, Text name) {
+    auto found = templates.find(generic);
     if (found == templates.end())
       fail(id, "unknown generic declaration");
     auto &formal = nodes[found->second].children;
-    auto &actual = request.children;
-    if (actual.size() != formal.size())
+    if (actual.size() + 1 != formal.size())
       fail(id, "wrong number of generic arguments");
-    original = request.value;
-    alias = nodes[actual.back()].value;
+    original = generic;
+    alias = name;
+    auto fail = [&](Id arg, Text message) {
+      diag.error(out.nodes[arg].span, llvm::StringRef(message));
+      throw Failed{};
+    };
     for (size_t i = 0; i + 1 < formal.size(); ++i) {
       auto &p = nodes[formal[i]];
-      if ((p.kind == "size-param") != (nodes[actual[i]].kind == "literal"))
+      if ((p.kind == "size-param") != (out.nodes[actual[i]].kind == "literal"))
         fail(actual[i], "expected matching type or integer generic argument");
       for (auto bound : p.children) {
-        auto &arg = nodes[actual[i]];
+        auto &arg = out.nodes[actual[i]];
         auto trait = nodes[bound].value;
         auto impl = implementations.find({trait, canonical(arg.value)});
         if (arg.kind != "type" || !arg.children.empty() ||
@@ -322,10 +465,10 @@ class Expander {
                "type does not implement '" + std::string(trait) + "'");
         for (auto &[name, ty] : definitions.at(impl->first))
           if (!projections[p.value].emplace(name, ty).second)
-            fail(bound, "ambiguous associated type in trait bounds");
+            this->fail(bound, "ambiguous associated type in trait bounds");
         for (auto &[method, fn] : targets.at(impl->first))
           if (!dispatch[p.value].emplace(method, fn).second)
-            fail(bound, "ambiguous method in trait bounds");
+            this->fail(bound, "ambiguous method in trait bounds");
       }
       substitutions.emplace(p.value, actual[i]);
     }
@@ -341,6 +484,7 @@ class Expander {
 public:
   Expander(const Tree &tree, Diagnostics &diag)
       : nodes(tree.nodes), diag(diag) {}
+  const std::map<Text, Instance> &specialized() const { return instances; }
   Tree fields(Id root) {
     unroll = true;
     for (auto item : nodes[root].children)
@@ -388,6 +532,7 @@ public:
           fail(i, "local shadows generic parameter or template name");
       }
     }
+    nameInstances(items);
     std::set<Text> requested;
     for (auto &node : nodes)
       if (node.kind == "dyn" || dynamicRef(node.kind))
@@ -404,6 +549,13 @@ public:
         continue;
       }
       expanded.push_back(n.kind == "insert" ? insert(id) : clone(id));
+    }
+    // Specializing a struct can request further ones. They follow everything
+    // else, which keeps the IDs of calls stable between rounds of inference.
+    for (size_t i = 0; i < requests.size(); ++i) {
+      auto [generic, name, site] = requests[i];
+      auto args = instances.at(name).arguments;
+      expanded.push_back(specialize(site, generic, args, name));
     }
     out.root = out.nodes.size();
     out.nodes.push_back({"module", {}, nodes[root].span, std::move(expanded)});
@@ -427,13 +579,52 @@ class Inference {
     return t;
   }
   struct Args {
-    std::map<Text, Text> types;
+    // The canonical spelling and, unless that is a plain name, the syntax.
+    std::map<Text, std::pair<Text, Id>> types;
     std::map<Text, uint64_t> sizes;
   };
+  // Specialized structs, with their arguments copied to the source tree.
+  std::map<Text, Instance> known;
+  Id import(const std::vector<Node> &from, Id id) {
+    Node n = from[id];
+    for (auto &child : n.children)
+      child = import(from, child);
+    source.nodes.push_back(std::move(n));
+    return source.nodes.size() - 1;
+  }
+  void bindApplied(Args &args, Id formal, Text actual) {
+    auto &parts = source.nodes[formal].children;
+    auto found = known.find(actual);
+    if (found == known.end() ||
+        found->second.generic != source.nodes[formal].value)
+      return;
+    auto &given = found->second.arguments;
+    for (size_t i = 0; i < std::min(parts.size(), given.size()); ++i)
+      bindSyntax(args, parts[i], given[i]);
+  }
+  void bindSyntax(Args &args, Id formal, Id actual) {
+    auto &p = source.nodes[formal];
+    auto &x = source.nodes[actual];
+    if (p.kind == "applied")
+      bindApplied(args, formal, x.value);
+    else if (p.children.empty() && (p.kind == "type" || p.kind == "name")) {
+      auto text = spell(source.nodes, actual);
+      uint64_t size;
+      if (x.kind != "literal")
+        args.types.emplace(p.value, std::pair{store(text), actual});
+      else if (!llvm::StringRef(text).getAsInteger(10, size))
+        args.sizes.emplace(p.value, size);
+    } else if (p.kind == x.kind && p.value == x.value &&
+               p.children.size() == x.children.size())
+      for (size_t i = 0; i < p.children.size(); ++i)
+        bindSyntax(args, p.children[i], x.children[i]);
+  }
   void bind(const Analysis &a, Args &args, Id formal, Id actual) {
     auto &p = source.nodes[formal];
     auto &s = a.shapes[actual];
-    if (p.kind == "array" && s.name == "[]<fixed>") {
+    if (p.kind == "applied")
+      bindApplied(args, formal, s.name);
+    else if (p.kind == "array" && s.name == "[]<fixed>") {
       auto &count = source.nodes[p.children.front()];
       if (count.kind == "name")
         args.sizes.emplace(count.value, s.length);
@@ -442,7 +633,11 @@ class Inference {
       if (p.children.empty()) {
         if (actual && !dynamicRef(s.name) && !s.element &&
             !a.applied.contains(s.name))
-          args.types.emplace(p.value, s.name);
+          args.types.emplace(p.value, std::pair{s.name, Id(0)});
+      } else if (p.value == "&" || p.value == "&mut") {
+        // A missing or different borrow is reported when the call is checked.
+        bool borrowed = s.name == "&" || s.name == "&mut";
+        bind(a, args, p.children.front(), borrowed ? s.element : actual);
       } else if (p.value == s.name && s.element)
         bind(a, args, p.children.front(), s.element);
     } else if (p.kind == "sum-type" && a.applied.contains(s.name) &&
@@ -458,17 +653,38 @@ class Inference {
     auto &g = source.nodes[generic];
     auto &params = source.nodes[g.children.back()].children;
     Args args;
-    for (size_t i = 1; i < call.children.size() && i <= params.size(); ++i) {
-      auto &param = source.nodes[params[i - 1]];
-      if (param.kind != "param" && param.kind != "mut-param")
+    auto complete = [&] {
+      return std::ranges::all_of(g.children, [&](Id id) {
+        auto &p = source.nodes[id];
+        return p.kind == "size-param"
+                   ? args.sizes.contains(p.value)
+                   : p.kind != "type-param" || args.types.contains(p.value);
+      });
+    };
+    // The arguments of a specialized struct decide first. A literal passed
+    // along with it, or a call that is not resolved yet, then adapts to them.
+    for (bool decisive : {true, false}) {
+      if (!decisive && complete())
         break;
-      auto actual = a.typeIds[call.children[i]];
-      if (!actual)
-        return {};
-      bind(a, args, param.children.front(), actual);
+      for (size_t i = 1; i < call.children.size() && i <= params.size(); ++i) {
+        auto &param = source.nodes[params[i - 1]];
+        if (param.kind != "param" && param.kind != "mut-param")
+          break;
+        auto formal = param.children.front();
+        auto actual = a.typeIds[call.children[i]];
+        if (decisive && (!actual || !applies(source.nodes, formal)))
+          continue;
+        if (!actual)
+          return {};
+        bind(a, args, formal, actual);
+      }
     }
     std::vector<Text> key{g.value};
-    std::vector<Node> argsNodes;
+    struct Argument {
+      Text kind, value;
+      Id syntax;
+    };
+    std::vector<Argument> wanted;
     for (auto id : g.children) {
       auto &p = source.nodes[id];
       if (p.kind == "function")
@@ -476,21 +692,23 @@ class Inference {
       bool size = p.kind == "size-param";
       if (size ? !args.sizes.contains(p.value) : !args.types.contains(p.value))
         return {};
-      auto value = size ? store(std::to_string(args.sizes.at(p.value)))
-                        : args.types.at(p.value);
+      auto [value, syntax] =
+          size ? std::pair{store(std::to_string(args.sizes.at(p.value))), Id(0)}
+               : args.types.at(p.value);
       key.push_back(value);
-      argsNodes.push_back({size ? "literal" : "type", value, call.span, {}});
+      wanted.push_back({size ? "literal" : "type", value, syntax});
     }
     if (instances.contains(key))
       return instances.at(key);
     auto alias = store("alloy.infer." + std::string(g.value) + "." +
                        std::to_string(instances.size()));
     instances.emplace(key, alias);
-    argsNodes.push_back({"alias", alias, call.span, {}});
     Node request{"insert", g.value, call.span, {}};
-    for (auto &arg : argsNodes) {
-      request.children.push_back(source.nodes.size());
-      source.nodes.push_back(std::move(arg));
+    wanted.push_back({"alias", alias, 0});
+    for (auto &[kind, value, syntax] : wanted) {
+      request.children.push_back(syntax ? syntax : source.nodes.size());
+      if (!syntax)
+        source.nodes.push_back({kind, value, call.span, {}});
     }
     source.nodes[source.root].children.push_back(source.nodes.size());
     source.nodes.push_back(std::move(request));
@@ -504,6 +722,14 @@ public:
       if (n.kind == "generic" &&
           tree.nodes[n.children.back()].kind == "function")
         generics[n.value] = id;
+    }
+  }
+  void learn(const Tree &tree, const std::map<Text, Instance> &instances) {
+    for (auto &[name, instance] : instances) {
+      auto [it, fresh] = known.try_emplace(name, instance);
+      if (fresh)
+        for (auto &arg : it->second.arguments)
+          arg = import(tree.nodes, arg);
     }
   }
   bool resolve(Tree &tree, Target target, unsigned round) {
@@ -567,7 +793,9 @@ Tree expand(Tree tree, Diagnostics &diag, Target target) {
                                     k == "generic" || k == "insert" ||
                                     k == "generator" || k == "meta";
                            }) &&
-      !hasFields(tree))
+      !hasFields(tree) && std::ranges::none_of(tree.nodes, [](auto &n) {
+        return n.kind == "applied";
+      }))
     return tree;
   try {
     runGenerators(tree, diag, target);
@@ -576,7 +804,9 @@ Tree expand(Tree tree, Diagnostics &diag, Target target) {
     // Rebuild the reachable tree so generator locals never enter later passes.
     Inference inference(tree, diag);
     for (unsigned round = 0;; ++round) {
-      auto out = Expander(tree, diag).run(tree.root);
+      Expander expander(tree, diag);
+      auto out = expander.run(tree.root);
+      inference.learn(out, expander.specialized());
       if (hasFields(out))
         out = Expander(out, diag).fields(out.root);
       if (!inference.resolve(out, target, round)) {

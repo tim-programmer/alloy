@@ -1,0 +1,4 @@
+// error: expansion nesting limit exceeded
+#generic(T: type)
+Grow :: struct { next: *Grow(*T); }
+f :: (g: &Grow(u8)) { }

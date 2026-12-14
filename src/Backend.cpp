@@ -884,6 +884,16 @@ class Backend {
       buildOwned(id, slot());
       return nullptr;
     }
+    if (repeatsVariant(id)) {
+      // Nothing reads the payloads, so only the tags are written.
+      auto tag = b.getInt8(a.cases.at(nodes[id].children.front()).tag);
+      auto to = slot();
+      eachElement(a.shapes[a.typeIds[id]].length, [&](Value *i) {
+        b.CreateStore(
+            tag, b.CreateGEP(type(id), to, {b.getInt32(0), i, b.getInt32(0)}));
+      });
+      return nullptr;
+    }
     if (!inPlace(id)) {
       auto value = expr(id);
       if (auto constant = dyn_cast<Constant>(value))
@@ -900,6 +910,10 @@ class Backend {
           store(constant, payload());
       }
       b.CreateStore(b.getInt8(it->second.tag), b.CreateStructGEP(t, slot(), 0));
+      return nullptr;
+    }
+    if (nodes[id].kind == "exchange") {
+      exchange(id, slot);
       return nullptr;
     }
     if (nodes[id].kind == "call") {
@@ -943,10 +957,25 @@ class Backend {
     }
     return nullptr;
   }
+  bool repeatsVariant(Id id) const {
+    return nodes[id].kind == "repeat" &&
+           a.cases.contains(nodes[id].children.front());
+  }
+  void exchange(Id id, Slot slot) {
+    auto &c = nodes[id].children;
+    auto t = type(id);
+    auto place = expr(c[0]);
+    auto fresh = scratch(t);
+    into(c[1], fresh);
+    copy(t, place, slot());
+    copy(t, fresh, place);
+  }
   bool inPlace(Id id) {
+    if (repeatsVariant(id))
+      return true;
     auto kind = nodes[id].kind;
-    return (kind == "call" || kind == "construct" || kind == "elements" ||
-            a.cases.contains(id)) &&
+    return (kind == "call" || kind == "exchange" || kind == "construct" ||
+            kind == "elements" || a.cases.contains(id)) &&
            !a.tables.contains(id) && !a.computed.contains(id) &&
            large(type(id));
   }
@@ -2002,6 +2031,11 @@ class Backend {
       if (op == "volatile_load")
         return b.CreateLoad(type(id), addr, true);
       return b.CreateStore(expr(c[1]), addr, true);
+    }
+    if (n.kind == "exchange") {
+      auto old = scratch(type(id));
+      exchange(id, [&] { return old; });
+      return b.CreateLoad(type(id), old);
     }
     if (n.kind == "call")
       return invoke(capture(id));

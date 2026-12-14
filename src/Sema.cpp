@@ -220,6 +220,9 @@ class Checker {
     Text name = n.value;
     if (dynamicRef(n.kind))
       return objectType(id, n.kind);
+    if (n.kind == "applied")
+      return error(id, "reflection runs before generic structs are expanded")
+          .type;
     if (n.kind == "sum-type") {
       bool option = name == "Option";
       Type success = type(n.children[0]);
@@ -556,7 +559,7 @@ class Checker {
     match(c[1], word, expr(c[1], word).type);
     return {intern("void")};
   }
-  std::vector<Id> guarded;
+  std::vector<Id> guarded, exchanged;
   Type optionOf(Id id, Type value) {
     auto key = "Option(" + display(value) + ")";
     auto [it, fresh] = analysis.applied.try_emplace(std::move(key), id);
@@ -730,6 +733,19 @@ class Checker {
                      : intern("void")};
     }
     return error(id, "unknown trait object method");
+  }
+  // Moves a new value into a place and returns the one it held. Neither is
+  // dropped, so values can leave storage that must stay initialized.
+  Value exchange(Id id) {
+    auto &c = nodes[id].children;
+    auto place = shapes[expr(c[0]).type];
+    if (place.name.empty() || place.name == "<error>")
+      return {};
+    if (place.name != "&mut")
+      return error(c[0], "#exchange requires an exclusive reference");
+    match(c[1], place.element, expr(c[1], place.element).type);
+    exchanged.push_back(id);
+    return {place.element};
   }
   Value call(Id id) {
     auto &args = nodes[id].children;
@@ -1161,13 +1177,17 @@ class Checker {
           expr(n.children[0],
                shapes[hint].name == "[]<fixed>" ? shapes[hint].element : 0);
       auto t = shapes[elem.type].name;
-      if (!n.value.empty() || !elem.constant ||
-          !(numeric(t) || t == "bool" || variants.contains(t)))
-        return error(id, "array repetition needs a scalar constant");
+      auto variant = analysis.cases.find(n.children[0]);
+      bool empty = variant != analysis.cases.end() && !variant->second.payload;
+      if (!n.value.empty() ||
+          !(empty || (elem.constant &&
+                      (numeric(t) || t == "bool" || variants.contains(t)))))
+        return error(id, "array repetition needs a scalar constant or a "
+                         "variant without payload");
       auto count = length(n.children[1]);
       if (!count || *count > 65536)
         return error(id, "expected a literal array count up to 65536");
-      return {intern("[]<fixed>", elem.type, *count), false, false, true};
+      return {intern("[]<fixed>", elem.type, *count), false, false, !empty};
     }
     if (n.kind == "elements") {
       Type element =
@@ -1202,6 +1222,8 @@ class Checker {
       return error(id, "trait method must be called");
     if (n.kind == "call")
       return call(id);
+    if (n.kind == "exchange")
+      return exchange(id);
     if (n.kind == "unary")
       return unary(id, hint);
     if (n.kind == "binary")
@@ -1602,6 +1624,10 @@ public:
       for (auto id : guarded)
         if (borrows(values[id].type))
           error(id, "protected state cannot contain a borrow");
+    if (!diag.errors)
+      for (auto id : exchanged)
+        if (borrows(analysis.typeIds[id]))
+          error(id, "#exchange cannot replace a borrow");
     if (!diag.errors)
       for (auto call : spawns) {
         auto &args = nodes[call].children;

@@ -21,7 +21,7 @@ def run(*args, source=None, error=None):
 
 
 assert "PASS releases_on_both_paths" in run("test", example)
-assert "13 passed" in run("test", fixture)
+assert "15 passed" in run("test", fixture)
 record = "Token :: struct { n:u32; } "
 impl = "#impl Drop for Token { drop = release; } "
 release = "release :: (t:&mut Token) {} "
@@ -42,6 +42,15 @@ for src, reason in [
     (good + "bad := [Token.{1}];", "module storage"),
     (good + "bad :: () { t:=Token.{1}; a:=t; b:=t; }", "moved value"),
     (good + "bad :: () { mut t:=Token.{1}; p:=&t; t=Token.{2}; p.n; }", "active borrow"),
+    (good + "bad :: (a:&mut Token, t:Token) { b:=#exchange(a, t); t.n; }", "moved value"),
+    (good + "bad :: (a:&Token, t:Token) { b:=#exchange(a, t); }", "requires an exclusive reference"),
+    (good + "bad :: (a:&mut Token) { b:=#exchange(a, 3); }", "expected Token, found i32"),
+    (good + "same :: (a:&Token) -> Token { return Token.{a.n}; }"
+     "bad :: () { mut a:=Token.{1}; b:=#exchange(&mut a, same(&a)); }", "active borrow"),
+    (good + "bad :: () { mut a:=Token.{1}; p:=&a; b:=#exchange(&mut a, Token.{2}); p.n; }", "active borrow"),
+    ("bad :: (a:&mut &u32, v:&u32) { #exchange(a, v); }", "#exchange cannot replace a borrow"),
+    ("f :: () -> u32 { mut a: u32=1; return #exchange(&mut a, 2); } X :: #run f();", "requires runtime"),
+    (good + "bad :: (t:Token) { a:[2]Option(Token)=[.Some(t); 2]; }", "array repetition needs"),
     (good + "bad :: (t:Token) -> &u32 { return &t.n; }", "reference input"),
     ("View :: struct { x:&int; } #impl Drop for View { drop=cleanup; }"
      "cleanup :: (v:&mut View) {} bad :: () { mut x:=0; view:=View.{&x}; x+=1; }",

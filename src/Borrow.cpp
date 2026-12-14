@@ -333,7 +333,8 @@ class BorrowChecker {
       auto root = place.root;
       if (nodes[root].kind == "call" || nodes[root].kind == "construct" ||
           nodes[root].kind == "elements" || nodes[root].kind == "propagate" ||
-          nodes[root].kind == "metadata") {
+          nodes[root].kind == "metadata" || nodes[root].kind == "exchange" ||
+          nodes[root].kind == "await") {
         visit(loans, root);
         if (borrow)
           error(id, "cannot borrow a temporary");
@@ -377,7 +378,9 @@ class BorrowChecker {
       }
       if (n.kind == "volatile")
         live[arg] = *loan;
-      if (n.kind == "call") {
+      if (n.kind == "exchange")
+        live[arg] = *loan;
+      else if (n.kind == "call") {
         live[arg] = *loan;
         auto target = a.declarations[c[0]];
         auto param = nodes[target].children[i - 1];

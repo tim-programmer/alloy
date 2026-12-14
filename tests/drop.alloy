@@ -178,3 +178,41 @@ with_guard :: () {
     finish(a);
     #assert(atomic_load(history) == 3);
 }
+
+// Values leave initialized storage only in exchange for another one.
+swapping :: (flag: bool) -> Option(u32) {
+    mut a := Token.{1};
+    mut pair := [Token.{2}, Token.{3}];
+    old := #exchange(&mut pair[0], Token.{4});
+    record(old.id);
+    other := #exchange(&mut a, #exchange(&mut pair[1], Token.{5}));
+    // The new value is evaluated first, so a failure changes nothing.
+    b := #exchange(&mut a, Token.{option(flag)? + 4});
+    return .Some(b.id);
+}
+
+#test exchanging :: () {
+    // Locals with the old values go first, then the array and `a`.
+    swapping(true);
+    #assert(atomic_exchange(history, 0) == 2312546);
+    swapping(false);
+    #assert(atomic_exchange(history, 0) == 212543);
+}
+
+Slots :: struct { items: [3]Option(Token); big: [2]Option([80]u32); }
+slots :: () {
+    mut s := Slots.{[.None; 3], [.None; 2]};
+    s.items[1] = .Some(Token.{6});
+    s.big[1] = .Some([7; 80]);
+    taken := #exchange(&mut s.items[1], .None);
+    large := #exchange(&mut s.big[1], .None);
+    match (large) { .Some(data) => { record(data[79]); }, .None => {}, }
+    match (#exchange(&mut s.big[1], .None)) { .Some(_) => { record(9); }, .None => {}, }
+    s.items[0] = .Some(Token.{1});
+    record(8);
+}
+
+#test repeated_variants :: () {
+    slots();
+    #assert(atomic_load(history) == 7861);
+}

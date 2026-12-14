@@ -1,0 +1,23 @@
+#shared log: u32 = 0;
+Owner :: struct { id: u32; }
+owner_drop :: (o: &mut Owner) { atomic_store(log, atomic_load(log) * 10 + o.id); }
+#impl Drop for Owner { drop = owner_drop; }
+#generic(T: type, N: usize)
+Slots :: struct { items: [N]Option(T); }
+#generic(T: type, N: usize)
+empty :: () -> Slots(T, N) { return Slots(T, N).{[.None; N]}; }
+#generic(T: type, N: usize)
+put :: (s: &mut Slots(T, N), i: usize, value: T) -> Option(T) { return #exchange(&mut s.items[i], .Some(value)); }
+#insert empty(Owner, 3) as owners;
+#insert empty([2]u8, 1) as bytes;
+Both :: struct { a: Slots(Owner, 3); b: Slots([2]u8, 1); }
+#test keeps_every_owner :: () {
+    if (true) {
+        mut both := Both.{owners(), bytes()};
+        put(&mut both.a, 0, Owner.{1});
+        put(&mut both.a, 2, Owner.{2});
+        put(&mut both.a, 0, Owner.{3});
+        match (put(&mut both.b, 0, [4, 5])) { .Some(_) => { #assert(false); }, .None => {}, }
+    }
+    #assert(atomic_load(log) == 123);
+}

@@ -257,6 +257,8 @@ class Evaluator {
     }
     if (n.kind == "dyn" || a.dynamicCalls.contains(id))
       fail(id, "dynamic dispatch requires runtime execution");
+    if (n.kind == "exchange")
+      fail(id, "#exchange requires runtime execution");
     if (n.kind == "call") {
       auto &fn = nodes[a.declarations[c[0]]];
       if (restricted.contains(a.declarations[c[0]]))
@@ -393,7 +395,8 @@ public:
         if (!a.tables.contains(init) && !a.computed.contains(init))
           remember(init, eval(frame, init));
       }
-      if (nodes[id].kind == "repeat" && a.types[id] == "[]<fixed>") {
+      if (nodes[id].kind == "repeat" && a.types[id] == "[]<fixed>" &&
+          !a.cases.contains(nodes[id].children.front())) {
         Frame frame;
         steps = 0;
         remember(id, eval(frame, id));

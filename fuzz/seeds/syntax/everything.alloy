@@ -44,6 +44,7 @@ calc :: (a: i32, b: &mut i32) -> i32 {
     long := a
         + b
         * c;
+    g: Pair(Pair(u8, 2), 4) = Pair(u8, 4).{#exchange(&mut a, .None), f(1).x};
     s := t[mut 1..]; u := t[..2]; z := t[i][j](k)?;
     v := #unsafe read(&mut *b, & &a);
     // The last word.
