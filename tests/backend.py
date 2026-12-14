@@ -409,7 +409,7 @@ use :: () -> u32 { return third(ramp()); }
     def test_slices(self):
         self.invoke(example.with_name("slices.alloy").read_text())
         for body, message in [
-            ("x := [1]; x[1..0];", "range out of bounds"),
+            ("x := [1]; n := 1; x[n..0];", "range out of bounds"),
             ('s := "hi"; s[2];', "index out of bounds"),
             ('s := "hi"; s[mut ..];', "writable storage"),
             ("mut x := [1]; s := x[..]; x[0] = 2; s[0];", "active borrow"),

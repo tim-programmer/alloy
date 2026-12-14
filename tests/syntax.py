@@ -62,6 +62,11 @@ sources = {
     "shadowed constant": ("N :: 2; f :: (N: usize) { x: [N * 2]u8 = [0; 4]; }", length),
     "wrong computed length": ("N :: 2; f :: () { x: [N * 2]u8 = [0; N * 3]; }", "expected [4]u8, found [6]u8"),
     "computed index": ("N :: 2; f :: (x: [N * 2]u8) -> u8 { return x[N * 2]; }", "array index out of bounds"),
+    "slice beyond an array": ("f :: (x: &[4]u8) { _ := x[0..5]; }", "slice range out of bounds"),
+    "slice from beyond an array": ("N :: 5; f :: (x: &[4]u8) { _ := x[N..]; }", "slice range out of bounds"),
+    "reversed array slice": ("f :: (x: &[4]u8) { _ := x[3..2]; }", "ends before it starts"),
+    "reversed slice": ("f :: (x: []u8) { _ := x[3..2]; }", "ends before it starts"),
+    "negative slice": ("f :: (x: []u8) { _ := x[-1..]; }", "negative slice bound"),
     "unstable constant": ("N: u8 : 200 + 100; f :: (x: [N]u8) {}", "integer overflow"),
     "widen float": ("f :: (x: f32) -> i64 { return widen(i64, x); }", "requires integers"),
     "narrow signed at compile time": ("X :: #run narrow(i8, f()); f :: () -> i32 { return -129; }",
@@ -82,6 +87,9 @@ class Syntax(unittest.TestCase):
 
     def test_lengths(self):
         self.assertIn("1 passed, 0 failed", self.run_tool("test", repo / "tests/lengths.alloy"))
+        # Slices can be empty, also at the end.
+        self.run_tool("check", "-", text="N :: 4; f :: (x: &[4]u8, y: []u8, n: usize) "
+                      "{ x[N..]; x[4..4]; x[0..N]; x[n..2]; y[2..]; y[0..9]; }")
         # A length must fit the target.
         source = "f :: (x: &[1 << 32]u8) {}"
         self.run_tool("check", "-", text=source)

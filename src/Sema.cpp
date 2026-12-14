@@ -1048,14 +1048,27 @@ class Checker {
         return error(id, iterated == id
                              ? "exclusive iteration requires writable storage"
                              : "mutable slice requires writable storage");
+      // What is known of the range. The rest is checked at run time.
+      std::optional<uint64_t> first = 0, last;
+      if (array)
+        last = shape.length;
       for (size_t i = 1; i <= 2; ++i) {
         auto bound = n.children[i];
         if (nodes[bound].kind == "omitted")
           continue;
+        if (nodes[bound].kind == "unary" && nodes[bound].value == "-" &&
+            length(nodes[bound].children.front()).value_or(0) > 0)
+          error(bound, "negative slice bound");
+        auto known = length(bound);
+        if (known && array && *known > shape.length)
+          error(bound, "slice range out of bounds");
+        (i == 1 ? first : last) = known;
         auto t = expr(bound).type;
         if (t && !integer(shapes[t].name))
           error(bound, "expected integer slice bound");
       }
+      if (first && last && *first > *last && (!array || *first <= shape.length))
+        error(id, "slice range ends before it starts");
       return {intern(n.value, shape.element)};
     }
     if (n.kind == "index") {

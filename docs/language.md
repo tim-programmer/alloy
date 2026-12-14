@@ -83,7 +83,8 @@ for `while (true)`.
   negative or overflow. Types can use module constants declared further down.
   Calls, `#run` and `size_of` are not available here.
 - Arrays and slices use integer indices. The checker catches negative literal
-  indices and known literal offsets beyond fixed array bounds. Field and
+  indices, constant offsets and slice bounds beyond the end of a fixed array,
+  and constant slice ranges that end before they start. Field and
   index access can implicitly dereference one reference. A structure cannot
   recursively contain itself by value, even through a fixed array.
 
