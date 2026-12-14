@@ -843,7 +843,7 @@ storage and require no allocation.
 
 | Module | Functions |
 |---|---|
-| [bytes](../std/bytes.alloy) | `bytes_fill`, `bytes_equal`, `bytes_copy` (false without writing if short), `read_be32` |
+| [bytes](../std/bytes.alloy) | `bytes_fill`, `bytes_equal`, `bytes_copy` and `write_be32` (false without writing if short), `read_be32` |
 | [bits](../std/bits.alloy) | `field_mask`, `field_read`, `field_write` on u32 words, with bit zero at the low end, and `low_byte` |
 | [vector](../std/vector.alloy) | A [vector with a fixed capacity](collections.md) |
 | [ring](../std/ring.alloy) | A [first-in, first-out queue](collections.md#ring) with a fixed capacity |

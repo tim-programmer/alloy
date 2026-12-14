@@ -1,0 +1,182 @@
+// Answers framed requests from a byte device. The same code runs in the host
+// model and on the board. See docs/streams.md for the protocol.
+#import "../../std/bytes.alloy";
+#import "../../std/frame.alloy";
+#import "../../std/time.alloy";
+
+// Limits for one step, in bytes. At most one request is decoded and at most
+// one reply is started in each.
+RECEIVE_LIMIT: u32 : 8;
+DECODE_LIMIT: u32 : 8;
+SEND_LIMIT: u32 : 8;
+// Milliseconds without a byte after which a partial frame is given up.
+FRAME_TIMEOUT: u32 : 20;
+
+REQUEST_READ: u8 : 1;
+REQUEST_COUNTERS: u8 : 2;
+REPLY_READ: u8 : 0x81;
+REPLY_COUNTERS: u8 : 0x82;
+REPLY_UNKNOWN: u8 : 0xFF;
+
+Request :: struct { kind: u8; sequence: u8; }
+
+// These stop at their largest value.
+Counters :: struct {
+    answered: u32;
+    // Valid requests that found the queue full.
+    dropped: u32;
+    // Frames with a wrong length or checksum, or without a valid request.
+    rejected: u32;
+    timeouts: u32;
+    read_errors: u32;
+    write_errors: u32;
+}
+
+// Received bytes wait here for the decoder.
+#insert Ring(u8, 64) as ByteQueue;
+#insert ring_new(u8, 64) as byte_queue;
+#insert ring_poll_read(64) as queue_poll_read;
+#impl ByteSource for ByteQueue { poll_read = queue_poll_read; }
+#insert ring_new(Request, 4) as request_queue;
+
+Service :: struct {
+    received: ByteQueue;
+    decoder: FrameDecoder;
+    requests: Ring(Request, 4);
+    encoder: FrameEncoder;
+    // Time of the last received byte.
+    heard: u32;
+    counters: Counters;
+}
+
+service_new :: () -> Service {
+    return Service.{byte_queue(), frame_decoder(), request_queue(), frame_encoder(), 0, Counters.{0, 0, 0, 0, 0, 0}};
+}
+
+increment :: (counter: &mut u32) { if (*counter != 0xFFFFFFFF) { *counter += 1; } }
+
+// Takes the bytes that have arrived. With a full queue they stay in the
+// device, which reports an error if it loses any. After an error nothing
+// received so far can be trusted to be complete, so it is all discarded.
+#generic(P: ByteSource + ByteSink)
+service_receive :: (s: &mut Service, port: &mut P, now: u32) {
+    for (_ in 0..RECEIVE_LIMIT) {
+        if (ring_len(&s.received) == ring_capacity(&s.received)) { return; }
+        match (source_read(&mut *port)) {
+            .Byte(byte) => {
+                ring_enqueue(&mut s.received, byte);
+                s.heard = now;
+            },
+            .WouldBlock => { return; },
+            .Failed => {
+                increment(&mut s.counters.read_errors);
+                ring_clear(&mut s.received);
+                frame_reset(&mut s.decoder);
+                return;
+            },
+        }
+    }
+}
+
+// Every request is exactly a kind and a sequence number.
+_parse :: (payload: []u8) -> Option(Request) {
+    if (payload.len != 2) { return .None; }
+    return .Some(Request.{payload[0], payload[1]});
+}
+
+// Moves at most one request from the received bytes to the queue. A request
+// that does not fit is dropped and counted, and its sender has to repeat it.
+service_decode :: (s: &mut Service, now: u32) {
+    match (frame_receive(&mut s.decoder, &mut s.received, DECODE_LIMIT)) {
+        .Ready => {
+            match (_parse(frame_payload(&s.decoder))) {
+                .Some(request) => {
+                    match (ring_enqueue(&mut s.requests, request)) {
+                        .Ok(_) => {},
+                        .Err(_) => { increment(&mut s.counters.dropped); },
+                    }
+                },
+                .None => { increment(&mut s.counters.rejected); },
+            }
+        },
+        .TooLong => { increment(&mut s.counters.rejected); },
+        .BadChecksum => { increment(&mut s.counters.rejected); },
+        .WouldBlock => {
+            if (frame_started(&s.decoder) && ticks_since(now, s.heard) >= FRAME_TIMEOUT) {
+                increment(&mut s.counters.timeouts);
+                frame_reset(&mut s.decoder);
+            }
+        },
+        .Partial => {},
+        .Failed => {},
+    }
+}
+
+// Stands in for a sensor. The same sequence number gives the same value.
+reading :: (sequence: u8) -> u32 { return 20000 + 25 * widen(u32, sequence); }
+
+// Writes the payload of a reply and returns its length.
+build_reply :: (request: &Request, counters: &Counters, reply: &mut [26]u8) -> usize {
+    reply[0] = REPLY_UNKNOWN;
+    reply[1] = request.sequence;
+    if (request.kind == REQUEST_READ) {
+        reply[0] = REPLY_READ;
+        write_be32(reply[mut 2..], reading(request.sequence));
+        return 6;
+    }
+    if (request.kind == REQUEST_COUNTERS) {
+        reply[0] = REPLY_COUNTERS;
+        write_be32(reply[mut 2..], counters.answered);
+        write_be32(reply[mut 6..], counters.dropped);
+        write_be32(reply[mut 10..], counters.rejected);
+        write_be32(reply[mut 14..], counters.timeouts);
+        write_be32(reply[mut 18..], counters.read_errors);
+        write_be32(reply[mut 22..], counters.write_errors);
+        return 26;
+    }
+    return 2;
+}
+
+// Starts the reply to the oldest request once the previous one is sent.
+service_answer :: (s: &mut Service) {
+    if (frame_active(&s.encoder)) { return; }
+    match (ring_dequeue(&mut s.requests)) {
+        .Some(request) => {
+            mut reply: [26]u8 = [0; 26];
+            length := build_reply(&request, &s.counters, &mut reply);
+            frame_begin(&mut s.encoder, reply[..length]);
+        },
+        .None => {},
+    }
+}
+
+// True if this call sent the last byte of a reply. After an error the rest of
+// the reply is given up, because repeating a byte could send it twice.
+#generic(P: ByteSource + ByteSink)
+service_send :: (s: &mut Service, port: &mut P) -> bool {
+    if (!frame_active(&s.encoder)) { return false; }
+    match (frame_send(&mut s.encoder, port, SEND_LIMIT)) {
+        .Done => {
+            increment(&mut s.counters.answered);
+            return true;
+        },
+        .Failed => {
+            increment(&mut s.counters.write_errors);
+            frame_cancel(&mut s.encoder);
+        },
+        .WouldBlock => {},
+        .Partial => {},
+    }
+    return false;
+}
+
+// One step of bounded length that never waits. Call it with the time in
+// milliseconds, often enough for the device not to lose bytes in between.
+// Returns true when a reply is complete.
+#generic(P: ByteSource + ByteSink)
+service_step :: (s: &mut Service, port: &mut P, now: u32) -> bool {
+    service_receive(&mut *s, &mut *port, now);
+    service_decode(&mut *s, now);
+    service_answer(&mut *s);
+    return service_send(&mut *s, &mut *port);
+}

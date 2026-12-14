@@ -1,0 +1,241 @@
+// Host model of the telemetry service. The board runs the same service.
+#import "script.alloy";
+#import "service.alloy";
+
+// What a client sees: the replies found in the output of the device.
+Client :: struct { decoder: FrameDecoder; seen: usize; }
+client_new :: () -> Client { return Client.{frame_decoder(), 0}; }
+
+// Adds a request frame to the input of the device.
+ask :: (port: &mut ScriptPort, kind: u8, sequence: u8) {
+    mut encoder := frame_encoder();
+    request: [2]u8 = [kind, sequence];
+    frame_begin(&mut encoder, request[..]);
+    while (true) {
+        match (frame_next(&encoder)) {
+            .Some(byte) => {
+                port.input[port.arrived] = byte;
+                port.arrived += 1;
+                frame_advance(&mut encoder);
+            },
+            .None => { break; },
+        }
+    }
+}
+
+// Moves on to the next reply. Returns its kind, or 0 if there is none.
+reply :: (client: &mut Client, port: &ScriptPort) -> u8 {
+    while (client.seen < port.sent) {
+        event := frame_add(&mut client.decoder, port.output[client.seen]);
+        client.seen += 1;
+        if (event == .Ready) { return frame_payload(&client.decoder)[0]; }
+    }
+    return 0;
+}
+reply_sequence :: (client: &Client) -> u8 { return frame_payload(&client.decoder)[1]; }
+// Number `index` in the data of a reply.
+reply_value :: (client: &Client, index: usize) -> u32 {
+    payload := frame_payload(&client.decoder);
+    match (read_be32(payload[2 + 4 * index..])) {
+        .Some(value) => { return value; },
+        .None => { return 0xFFFFFFFF; },
+    }
+}
+
+// Runs steps one millisecond apart and returns the number of replies sent. No
+// step may exceed its limits.
+run :: (s: &mut Service, port: &mut ScriptPort, start: u32, steps: u32) -> u32 {
+    mut replies: u32 = 0;
+    for (i in 0..steps) {
+        taken := port.taken;
+        sent := port.sent;
+        if (service_step(&mut *s, &mut *port, start + i)) { replies += 1; }
+        if (port.taken - taken > 8 || port.sent - sent > 8) { #trap("step limit exceeded"); }
+    }
+    return replies;
+}
+
+#test answers_in_order :: () {
+    mut s := service_new();
+    mut port := script_port();
+    ask(&mut port, REQUEST_READ, 7);
+    ask(&mut port, 9, 8);
+    ask(&mut port, REQUEST_COUNTERS, 9);
+    #assert(run(&mut s, &mut port, 0, 20) == 3);
+    mut client := client_new();
+    #assert(reply(&mut client, &port) == REPLY_READ && reply_sequence(&client) == 7);
+    #assert(reply_value(&client, 0) == 20175);
+    #assert(reply(&mut client, &port) == REPLY_UNKNOWN && reply_sequence(&client) == 8);
+    #assert(reply(&mut client, &port) == REPLY_COUNTERS && reply_sequence(&client) == 9);
+    // Two replies were complete when this one was made.
+    numbers: usize = 6;
+    #assert(reply_value(&client, 0) == 2);
+    for (i in 1..numbers) { #assert(reply_value(&client, i) == 0); }
+    #assert(reply(&mut client, &port) == 0 && client.seen == 13 + 9 + 33);
+}
+
+// The bytes of a reply do not depend on how the transfers are cut.
+#test partial_transfers :: () {
+    patterns: [5]u32 = [0, 0x55555555, 0xFFFFFFFE, 0x0F0F1337, 0xFFFF0000];
+    expected: [13]u8 = [0xA5, 0x5A, 0x06, 0x81, 0x07, 0x00, 0x00, 0x4E, 0xCF, 0xFC, 0x51, 0x4C, 0x83];
+    for (reads in &patterns) {
+        for (writes in &patterns) {
+            mut s := service_new();
+            mut port := script_port();
+            ask(&mut port, REQUEST_READ, 7);
+            port.read_stalls = *reads;
+            port.write_stalls = *writes;
+            // Many steps within one millisecond, so no pause is a timeout.
+            mut replies: u32 = 0;
+            for (_ in 0..800) { replies += run(&mut s, &mut port, 0, 1); }
+            #assert(replies == 1 && port.sent == 13);
+            for (i in 0..13) { #assert(port.output[i] == expected[i]); }
+            #assert(s.counters.answered == 1 && s.counters.timeouts == 0);
+        }
+    }
+}
+
+// Four requests fit while the client does not read. Later ones are dropped as
+// a whole, and the client learns about it from the counters.
+#test stalled_client :: () {
+    mut s := service_new();
+    mut port := script_port();
+    for (sequence in REQUEST_READ..9) { ask(&mut port, REQUEST_READ, sequence); }
+    port.write_stalls = 0xFFFFFFFF;
+    #assert(run(&mut s, &mut port, 0, 100) == 0);
+    // One reply is under way and four requests wait.
+    #assert(port.sent == 0 && port.taken == port.arrived);
+    #assert(s.counters.dropped == 3 && ring_len(&s.requests) == 4);
+    port.write_stalls = 0;
+    #assert(run(&mut s, &mut port, 100, 20) == 5);
+    mut client := client_new();
+    for (sequence in REQUEST_READ..6) {
+        #assert(reply(&mut client, &port) == REPLY_READ && reply_sequence(&client) == sequence);
+    }
+    ask(&mut port, REQUEST_COUNTERS, 50);
+    #assert(run(&mut s, &mut port, 120, 10) == 1);
+    #assert(reply(&mut client, &port) == REPLY_COUNTERS);
+    #assert(reply_value(&client, 0) == 5 && reply_value(&client, 1) == 3);
+}
+
+// A full byte queue leaves further bytes in the device.
+#test full_byte_queue :: () {
+    mut s := service_new();
+    mut port := script_port();
+    for (_ in 0..20) { ask(&mut port, REQUEST_READ, 1); }
+    for (_ in 0..20) { service_receive(&mut s, &mut port, 0); }
+    #assert(port.taken == 64 && ring_len(&s.received) == 64);
+    #assert(run(&mut s, &mut port, 0, 100) + s.counters.dropped == 20);
+    #assert(port.taken == port.arrived && s.counters.rejected == 0);
+}
+
+#test damaged_requests :: () {
+    mut s := service_new();
+    mut port := script_port();
+    ask(&mut port, REQUEST_READ, 1);
+    port.input[port.arrived - 1] ^= 1;
+    too_long: [5]u8 = [0xA5, 0x5A, 0xFF, 1, 2];
+    script_add(&mut port, too_long[..]);
+    // A valid frame without a valid request.
+    empty: [7]u8 = [0xA5, 0x5A, 0, 0xD2, 0x02, 0xEF, 0x8D];
+    script_add(&mut port, empty[..]);
+    ask(&mut port, REQUEST_READ, 2);
+    #assert(run(&mut s, &mut port, 0, 30) == 1 && s.counters.rejected == 3);
+    mut client := client_new();
+    #assert(reply(&mut client, &port) == REPLY_READ && reply_sequence(&client) == 2);
+}
+
+// Silence ends a truncated request, also while the clock wraps around.
+#test truncated_request :: () {
+    mut s := service_new();
+    mut port := script_port();
+    start: u32 = 0xFFFFFFF0;
+    ask(&mut port, REQUEST_READ, 1);
+    port.arrived -= 3;
+    mut now := start;
+    for (_ in 0..FRAME_TIMEOUT) {
+        service_step(&mut s, &mut port, now);
+        now = next_tick(now);
+    }
+    #assert(frame_started(&s.decoder) && s.counters.timeouts == 0);
+    service_step(&mut s, &mut port, now);
+    #assert(!frame_started(&s.decoder) && s.counters.timeouts == 1);
+    ask(&mut port, REQUEST_READ, 2);
+    #assert(run(&mut s, &mut port, now, 10) == 1);
+    mut client := client_new();
+    #assert(reply(&mut client, &port) == REPLY_READ && reply_sequence(&client) == 2);
+}
+next_tick :: (now: u32) -> u32 {
+    if (now == 0xFFFFFFFF) { return 0; }
+    return now + 1;
+}
+
+// A receive error discards what was not decoded yet. The service goes on with
+// the next complete request.
+#test receive_error :: () {
+    request_size: usize = 9;
+    for (position in 0..request_size) {
+        mut s := service_new();
+        mut port := script_port();
+        ask(&mut port, REQUEST_READ, 1);
+        port.read_error_at = position;
+        run(&mut s, &mut port, 0, 10);
+        #assert(s.counters.read_errors == 1);
+        ask(&mut port, REQUEST_READ, 2);
+        run(&mut s, &mut port, 10, 10);
+        mut client := client_new();
+        mut last: u8 = 0;
+        while (reply(&mut client, &port) == REPLY_READ) { last = reply_sequence(&client); }
+        #assert(last == 2 && s.counters.rejected == 0);
+    }
+}
+
+// Bytes lost in the middle of a request do not harm the next one, whether the
+// first part is still queued or already in the decoder.
+#test lost_bytes :: () {
+    for (decoded in 0..2) {
+        mut s := service_new();
+        mut port := script_port();
+        ask(&mut port, REQUEST_READ, 1);
+        port.arrived = 4;
+        port.read_error_at = 4;
+        ask(&mut port, REQUEST_READ, 2);
+        // Stalls before the error leave time to decode the first part.
+        port.read_stalls = 0x10;
+        service_receive(&mut s, &mut port, 0);
+        #assert(ring_len(&s.received) == 4);
+        if (decoded == 1) {
+            service_decode(&mut s, 0);
+            #assert(frame_started(&s.decoder));
+        }
+        #assert(run(&mut s, &mut port, 1, 10) == 1);
+        mut client := client_new();
+        #assert(reply(&mut client, &port) == REPLY_READ && reply_sequence(&client) == 2);
+        #assert(s.counters.read_errors == 1 && s.counters.rejected == 0);
+    }
+}
+
+// A send error ends the reply. The next one is complete.
+#test send_error :: () {
+    mut s := service_new();
+    mut port := script_port();
+    port.write_error_at = 5;
+    ask(&mut port, REQUEST_READ, 1);
+    ask(&mut port, REQUEST_READ, 2);
+    #assert(run(&mut s, &mut port, 0, 20) == 1 && port.sent == 5 + 13);
+    #assert(s.counters.write_errors == 1 && s.counters.answered == 1);
+    // The client gives up the truncated reply after its own timeout.
+    mut client := client_new();
+    for (_ in 0..5) {
+        frame_add(&mut client.decoder, port.output[client.seen]);
+        client.seen += 1;
+    }
+    frame_reset(&mut client.decoder);
+    #assert(reply(&mut client, &port) == REPLY_READ && reply_sequence(&client) == 2);
+}
+
+#test counters_stop :: () {
+    mut n: u32 = 0xFFFFFFFE;
+    for (_ in 0..3) { increment(&mut n); }
+    #assert(n == 0xFFFFFFFF);
+}

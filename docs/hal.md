@@ -16,6 +16,7 @@ echo_step :: (echo: &mut Echo, port: &mut S, pin: &mut P) -> bool { ... }
 | [hal/sim.alloy](../examples/hal/sim.alloy) | Host devices with scripted input, and tests |
 | [frdm-mcxn947/hal.alloy](../examples/frdm-mcxn947/hal.alloy) | Red LED and LPUART4 on the board |
 | [frdm-mcxn947/hal_echo.alloy](../examples/frdm-mcxn947/hal_echo.alloy) | Board firmware |
+| [frdm-mcxn947/telemetry.alloy](../examples/frdm-mcxn947/telemetry.alloy) | Board firmware that answers [framed requests](streams.md#telemetry-example) |
 | [hal/compare](../examples/hal/compare) | Generated code compared with direct register access |
 
 [Adapters](streams.md#implement-a-device) turn every `SerialPort` into a byte

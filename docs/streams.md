@@ -139,3 +139,82 @@ leave it out.
 
 A CRC-32 detects accidental damage. It does not protect against a sender that
 makes up frames on purpose.
+
+## Telemetry example
+
+[service.alloy](../examples/telemetry/service.alloy) answers framed requests from
+any device that is a `ByteSource` and a `ByteSink`.
+
+| File | Content |
+|---|---|
+| [telemetry/service.alloy](../examples/telemetry/service.alloy) | Requests, replies and queues |
+| [telemetry/script.alloy](../examples/telemetry/script.alloy) | Host device with scripted stalls and errors |
+| [telemetry/model.alloy](../examples/telemetry/model.alloy) | Host tests of the service |
+| [frdm-mcxn947/telemetry.alloy](../examples/frdm-mcxn947/telemetry.alloy) | Board firmware |
+
+The payload of a request is a kind and a sequence number, one byte each. The
+reply repeats the sequence number. Numbers of four bytes are sent most
+significant byte first.
+
+| Request | Reply |
+|---|---|
+| `01 seq` | `81 seq` and a reading of `20000 + 25 * seq`, which stands in for a sensor |
+| `02 seq` | `82 seq` and the counters answered, dropped, rejected, timeouts, read errors and write errors |
+| Any other kind | `FF seq` |
+
+### One step
+
+`service_step` never waits. Each call does at most this much.
+
+1. Move 8 bytes from the device to a queue for 64 bytes.
+2. Decode 8 of them, and put at most one request into a queue for 4.
+3. Start the reply to the oldest request if no reply is under way.
+4. Send 8 bytes of the reply.
+
+### Overflow and errors
+
+| Situation | Effect | Counter |
+|---|---|---|
+| Request queue full | The new request is dropped as a whole, older ones stay | dropped |
+| Byte queue full | Further bytes stay in the device, which reports an error if it loses any | - |
+| Wrong length, checksum or payload | No reply | rejected |
+| No byte for 20 ms within a frame | The partial frame is dropped | timeouts |
+| Device error while reading | All bytes not decoded yet are dropped | read errors |
+| Device error while sending | The rest of the reply is dropped | write errors |
+
+The client repeats a request that stays without an answer, and recognizes the
+reply by its sequence number. After a truncated reply it needs a timeout of its
+own. The counters stop at their largest value.
+
+### Build and check
+
+```sh
+build/alloyc test examples/telemetry/model.alloy
+build/alloyc project --target=thumbv8m.main-none-eabi --max-flash=6144 --max-ram=6144 --max-stack=1024 telemetry.build.alloy
+python3 tests/streams.py build/alloyc
+```
+
+The second command is an opt-in build, as for the [HAL](hal.md). These are its
+results in bytes with LLVM 23. The stack bound includes one exception.
+
+| Level | RAM image, RAM | Flash image, flash | Flash image, RAM | Stack |
+|---|---|---|---|---|
+| `-O0` | 17556 | 18592 | 16 | 2972 |
+| `-O2` | 4448 | 5488 | 16 | 932 |
+| `-Os` | 3196 | 4232 | 16 | 940 |
+| `-Oz` | 3008 | 4044 | 16 | 804 |
+
+Queues, decoder and encoder live on the stack of `run`, so they count there and
+not as RAM. The `-O2` image includes the checksum table of 1024 bytes. No image
+has undefined symbols or uses a heap, a C library or a trait object.
+
+With the Python package `unicorn` installed, the last command also runs both
+linked images in an emulator with a simplified UART. They answer requests that
+follow each other without a pause at 115200 baud. A byte takes 1040 cycles there,
+and the longest step 687 instructions at `-O2` and 848 at `-Oz`. The emulator
+does not know how many cycles an instruction takes. At an assumed two cycles
+each, `-O2` still lost nothing, while `-Os` and `-Oz` lost single bytes. At `-O0` a
+step can take more than 5000 instructions, so such a build loses bytes.
+
+The emulator is not a replacement for the board. It does not model the clocks,
+the pins, the baud rate or the noise on the line.

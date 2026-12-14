@@ -1,7 +1,10 @@
 """Byte streams, the frame codec and the telemetry example built on them."""
 from pathlib import Path
+import os
 import random
 import re
+import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -327,6 +330,183 @@ f :: () { mut d := frame_decoder(); p := frame_payload(&d); frame_add(&mut d, 1)
     #assert(crc32_finish(state) == {zlib.crc32(data)} && crc32(data[..]) == {zlib.crc32(data)});
 }}
 """)
+
+
+class Uart:
+    """The registers that the telemetry firmware uses, at 12 MHz and one cycle
+    per instruction. Like the real one it has a data and a shift register in
+    each direction, and needs 1040 cycles for each byte."""
+    BYTE = 1040
+
+    def __init__(self, sent):
+        # Pairs of arrival time and byte.
+        self.incoming = sent
+        self.time = self.systick = self.idle = 0
+        self.data = None
+        self.overrun = self.framing = False
+        self.output = []
+        self.overruns = 0
+
+    def arrive(self):
+        while self.incoming and self.incoming[0][0] <= self.time:
+            value = self.incoming.pop(0)[1]
+            if self.data is not None or self.overrun:
+                self.overrun = True
+                self.overruns += 1
+            elif value is None:
+                self.data, self.framing = 0, True
+            else:
+                self.data = value
+
+    def read(self, address, plain):
+        self.arrive()
+        if address == 0x500B4014:
+            ready = self.idle - self.time <= self.BYTE
+            return (ready << 23) | ((self.data is not None) << 21) | (self.overrun << 19) | (self.framing << 17)
+        if address == 0x500B401C:
+            value, self.data = self.data, None
+            return value or 0
+        if address == 0xE000E010:
+            ended = self.time // 12000 > self.systick // 12000
+            self.systick = self.time
+            return 5 | (ended << 16)
+        if address == 0x50044010:
+            return 0x02000000
+        return plain
+
+    def write(self, address, value):
+        if address == 0x500B4014:
+            self.overrun &= not value >> 19 & 1
+            self.framing &= not value >> 17 & 1
+        if address == 0x500B401C:
+            assert self.idle - self.time <= self.BYTE, "write to a full transmitter"
+            self.idle = max(self.idle, self.time) + self.BYTE
+            self.output.append(value & 0xFF)
+
+
+class Telemetry(Base):
+    budgets = ["--max-flash=6144", "--max-ram=6144", "--max-stack=1024"]
+
+    def project(self, root, *args, code=0):
+        for name in ("examples", "std"):
+            shutil.copytree(repo / name, root / name, ignore=shutil.ignore_patterns("build"), dirs_exist_ok=True)
+        shutil.copy(repo / "telemetry.build.alloy", root)
+        result = subprocess.run([compiler, "project", *args, "telemetry.build.alloy"], cwd=root, text=True,
+                                capture_output=True, timeout=120)
+        self.assertEqual(result.returncode, code, result)
+        return result.stdout if code == 0 else result.stderr
+
+    def test_model(self):
+        self.assertNotIn("telemetry", (repo / "build.alloy").read_text())
+        with tempfile.TemporaryDirectory() as tmp:
+            output = self.project(Path(tmp))
+            self.assertIn("10 passed, 0 failed", output)
+            self.assertIn("4 passed, 0 failed", output)
+
+    def test_images(self):
+        """Budgets, a known stack bound and no symbols from elsewhere."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.project(root, target, *self.budgets)
+            out = root / "build/alloy/thumbv8m.main-none-eabi"
+            for name in ("telemetry", "telemetry-flash"):
+                symbols = subprocess.check_output(["llvm-nm", out / f"{name}.elf"], text=True)
+                self.assertNotRegex(symbols, r"(?i) U |vtable|malloc|alloc\b|free\b|mem(set|cpy|move)|__aeabi|printf")
+            error = self.project(root, target, "--max-stack=512", code=1)
+            self.assertIn("stack", error)
+            # Nothing here is ever offered for programming.
+            error = self.project(root, "--board=frdm-mcxn947", "--flash", "--probe=NONE", code=1)
+            self.assertIn("requires a build_flash", error)
+
+    def emulate(self, elf, sent, cycles):
+        """Run the image from reset with bytes arriving at the UART."""
+        import unicorn
+        from unicorn import arm_const
+        uart = Uart(sent)
+        cpu = unicorn.Uc(unicorn.UC_ARCH_ARM, unicorn.UC_MODE_THUMB | unicorn.UC_MODE_MCLASS)
+        for address, size in ((0x10000000, 0x20000), (0x30000000, 0x8000), (0x50000000, 0x200000), (0xE000E000, 0x1000)):
+            cpu.mem_map(address, size)
+        data = elf.read_bytes()
+        offset, = struct.unpack_from("<I", data, 28)
+        size, count = struct.unpack_from("<HH", data, 42)
+        for i in range(count):
+            kind, start, _, physical, length = struct.unpack_from("<5I", data, offset + i * size)
+            if kind == 1:
+                cpu.mem_write(physical, data[start:start + length])
+        names = {row.split()[2]: int(row.split()[0], 16) for row in
+                 subprocess.check_output(["llvm-nm", elf], text=True).splitlines()}
+        base = 0x10000000 if "flash" in elf.name else 0x30000000
+        stack, reset = struct.unpack("<II", cpu.mem_read(base, 8))
+        cpu.mem_write(stack - 4096, b"\xA5" * 4096)
+
+        def step(*_):
+            uart.time += 1
+
+        def access(_, kind, address, size, value, __):
+            if kind == unicorn.UC_MEM_WRITE:
+                uart.write(address, value)
+            else:
+                plain, = struct.unpack("<I", cpu.mem_read(address, 4))
+                cpu.mem_write(address, struct.pack("<I", uart.read(address, plain)))
+
+        cpu.hook_add(unicorn.UC_HOOK_CODE, step)
+        for begin, end in ((0x50000000, 0x501FFFFF), (0xE000E010, 0xE000E01F)):
+            cpu.hook_add(unicorn.UC_HOOK_MEM_READ | unicorn.UC_HOOK_MEM_WRITE, access, begin=begin, end=end)
+        cpu.reg_write(arm_const.UC_ARM_REG_SP, stack)
+        cpu.emu_start(reset, names["finished" if "finished" in names else "stopped"] & ~1, count=cycles)
+        uart.status, = struct.unpack("<I", cpu.mem_read(names["alloy_status"], 4))
+        left = bytes(cpu.mem_read(stack - 4096, 4096))
+        uart.stack = 4096 - next(i for i, byte in enumerate(left) if byte != 0xA5)
+        return uart
+
+    def test_emulation(self):
+        """The linked images answer over a simulated UART at full speed."""
+        try:
+            import unicorn  # noqa: F401
+        except ImportError:
+            self.skipTest("install unicorn to emulate the telemetry images")
+
+        def at(start, data):
+            return [(start + i * Uart.BYTE, byte) for i, byte in enumerate(data)]
+
+        def read(sequence):
+            return frame(bytes([1, sequence]))
+
+        def replies(uart):
+            return decode(bytes(uart.output))
+
+        def reading(sequence):
+            return ("Ready", bytes([0x81, sequence]) + (20000 + 25 * sequence).to_bytes(4, "big"))
+
+        def counters(sequence, *values):
+            return ("Ready", bytes([0x82, sequence]) + b"".join(v.to_bytes(4, "big") for v in values))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for level in ("-O2", "-Os", "-Oz"):
+                self.project(root, target, level, "--stack")
+                out = root / "build/alloy/thumbv8m.main-none-eabi"
+                for name in ("telemetry", "telemetry-flash"):
+                    with self.subTest(level=level, image=name):
+                        elf = out / f"{name}.elf"
+                        # Requests without a pause, then one damaged by the line.
+                        burst = read(0) + read(255) + frame(b"\x07\x03") + frame(b"\x02\x04")
+                        cut = read(5)[:6]
+                        sent = at(20000, burst) + at(150000, cut + bytes([0]))
+                        sent[-1] = (sent[-1][0], None)
+                        # A truncated request, a pause and two more.
+                        sent += at(220000, read(6)[:4]) + at(600000, read(7) + frame(b"\x02\x08"))
+                        uart = self.emulate(elf, sent, 700000)
+                        self.assertEqual(uart.overruns, 0)
+                        self.assertEqual(replies(uart), [
+                            reading(0), reading(255), ("Ready", b"\xFF\x03"), counters(4, 3, 0, 0, 0, 0, 0),
+                            reading(7), counters(8, 5, 0, 0, 1, 1, 0)])
+                        self.assertEqual(uart.status, 0x10006)
+                        bound = re.search(r'"stack": *(\d+)', (out / f"{name}.resources.json").read_text())
+                        if bound:
+                            self.assertLessEqual(uart.stack, int(bound[1]))
+                        if os.environ.get("ALLOY_VERBOSE"):
+                            print(level, name, "stack", uart.stack, "bound", bound and bound[1])
 
 
 if __name__ == "__main__":

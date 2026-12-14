@@ -169,6 +169,23 @@ on the host fills after about 4 KiB and drops the rest of the echo.
 addresses and masks with NXP's headers. It needs a built `alloyc`, or its
 path in `--compiler`.
 
+## Framed telemetry
+
+[telemetry.alloy](telemetry.alloy) answers framed requests on LPUART4 and
+toggles the red LED for each reply. [The protocol](../../docs/streams.md#telemetry-example)
+runs the same code in a host model. This image is not part of the default
+project.
+
+```sh
+build/alloyc project --target=thumbv8m.main-none-eabi telemetry.build.alloy
+```
+
+The build makes `telemetry.elf` for RAM and `telemetry-flash.elf` for internal
+flash. It does not designate an image for programming, so `--flash` refuses this
+project. `alloy_status` is `0x10000` plus the number of replies, or `0xBAD02` if
+the clocks or the UART did not respond. **Neither image has run on a board yet.**
+They were only tested in an emulator with a simplified UART.
+
 ## UART receive over DMA
 
 [uart_rx.alloy](uart_rx.alloy) receives from LPUART4 through eDMA0 channel 0.

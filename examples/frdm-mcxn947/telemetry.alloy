@@ -1,0 +1,66 @@
+// Answers framed requests on the MCU-Link serial port. The red LED toggles for
+// each reply. See ../telemetry/model.alloy for the same service on the host.
+#import "hal.alloy";
+#import "../telemetry/service.alloy";
+
+// SysTick of the Cortex-M33. Reading CONTROL clears its COUNTFLAG.
+#register(rw, 0xE000E010) SYSTICK_CONTROL: u32;
+#register(wo, 0xE000E014) SYSTICK_RELOAD: u32;
+#register(wo, 0xE000E018) SYSTICK_VALUE: u32;
+SYSTICK_COUNTFLAG: u32 : 0x10000;
+
+#insert serial_poll_read(BoardUart) as uart_poll_read;
+#insert serial_poll_write(BoardUart) as uart_poll_write;
+#impl ByteSource for BoardUart { poll_read = uart_poll_read; }
+#impl ByteSink for BoardUart { poll_write = uart_poll_write; }
+
+// Counts 12,000 cycles of the core clock per millisecond, without interrupt.
+clock_start :: () {
+    #unsafe {
+        reg_store(SYSTICK_RELOAD, 11999);
+        reg_store(SYSTICK_VALUE, 0);
+        reg_store(SYSTICK_CONTROL, 5);
+    }
+}
+
+// The time, one later if a millisecond ended since the last call. It stands
+// still for a while if a step takes longer than that, which no limit relies on.
+clock_update :: (now: u32) -> u32 {
+    if ((#unsafe reg_load(SYSTICK_CONTROL) & SYSTICK_COUNTFLAG) == 0) { return now; }
+    if (now == 0xFFFFFFFF) { return 0; }
+    return now + 1;
+}
+
+run :: (status: &mut u32) -> Result(bool, BoardError) {
+    clocks := clocks_open()?;
+    mut led := led_open(&clocks)?;
+    mut uart := uart_open(&clocks)?;
+    clock_start();
+    mut service := service_new();
+    mut now: u32 = 0;
+    #unsafe volatile_store(&mut *status, 0x10000);
+    while (true) {
+        now = clock_update(now);
+        if (service_step(&mut service, &mut uart, now)) {
+            led_toggle(&mut led);
+            #unsafe volatile_store(&mut *status, 0x10000 | (service.counters.answered & 0xFFFF));
+        }
+    }
+    return .Ok(true);
+}
+
+// Status 0x10000 means ready, with the number of replies in the low half.
+// 0xBAD02 is a device that failed to open.
+firmware :: (status: &mut u32) {
+    match (run(&mut *status)) {
+        .Ok(_) => {},
+        .Err(_) => { #unsafe volatile_store(&mut *status, 0xBAD02); },
+    }
+}
+
+#test clock_counts :: () {
+    clock_start();
+    #assert(clock_update(5) == 5);
+    #unsafe reg_store(SYSTICK_CONTROL, SYSTICK_COUNTFLAG);
+    #assert(clock_update(5) == 6 && clock_update(0xFFFFFFFF) == 0);
+}

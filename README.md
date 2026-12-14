@@ -125,6 +125,15 @@ ring and a scripted device, with direct calls and through a trait object.
 build/alloyc test examples/streams.alloy
 ```
 
+[Frames](docs/streams.md#frames) carry messages over such a stream.
+[The telemetry example](docs/streams.md#telemetry-example) answers framed requests
+in a host model and on the FRDM-MCXN947, where it reads the serial port through the HAL.
+
+```sh
+build/alloyc test examples/telemetry/model.alloy
+build/alloyc project --target=thumbv8m.main-none-eabi telemetry.build.alloy
+```
+
 ## Generate a lookup table
 
 [The squares example](examples/tables.alloy) fills a fixed array in a loop
