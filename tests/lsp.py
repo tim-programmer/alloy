@@ -256,6 +256,25 @@ Inner :: struct { deep: u32; }
             ("n", "parameter", ["declaration"]), ("y", "variable", ["declaration"]), ("p", "parameter", ["readonly"]),
             ("x", "property", []), ("f", "function", []), ("p", "parameter", ["readonly"]), ("n", "parameter", [])]
         assert query("completion", 0, 0) and at("completion", "// see a.|\nf :: () { }") == []
+
+        # An error covers the text it is about, up to the end of the line.
+        def marked(text):
+            out = []
+            for e in change(text):
+                start, end = e["range"]["start"], e["range"]["end"]
+                assert start["line"] == end["line"]
+                line = text.split("\n")[start["line"]].encode("utf-16-le")
+                out.append(line[start["character"] * 2:end["character"] * 2].decode("utf-16-le"))
+            return out
+        assert marked("f :: () -> u8 { /* 🚀 */ return missing + 1; }") == ["missing"]
+        assert marked("f :: () -> u8 {\n    return g(1,\n        2);\n}\ng :: (a: u8) -> u8 { return a; }") == ["g(1,"]
+        assert marked("f :: () { a := 1 2; }") == ["2"]
+        assert marked("f :: () { ") == [""]
+        assert marked('#run { #warning("careful"); }') == ["#warning"]
+        shared.write_text("area :: () -> u32 { return missing; }")
+        assert marked('f :: () { }\n#import "shared.alloy";') == ['#import "shared.alloy";']
+        assert marked('f :: () { }\n#run { #insert "a :: () { b(); }"; }') == [
+            '#insert "a :: () { b(); }"; }', "#insert"]
         assert not send("textDocument/didClose", {"textDocument": doc})
     send("shutdown", {}, True)
     send("exit", {})

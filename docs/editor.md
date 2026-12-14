@@ -82,8 +82,9 @@ Files without errors also show [lints](tools.md#lints) as warnings, each
 with its rule name as the code. The server checks the edited file on
 open and change, using unsaved buffers for existing Alloy imports.
 Changes to a dependency are reflected on the next request or edit to its
-importer. Diagnostics from dependencies show the originating location in
-the message. In a file with syntax errors names are still resolved,
+importer. An error in a dependency or in generated code is marked at the
+import or `#insert` that it came through, with the originating location
+in the message. In a file with syntax errors names are still resolved,
 without type checks. The definition of a generated declaration is the
 code that generated it. C imports have no location to go to. Files must
 use local Unix file URIs.

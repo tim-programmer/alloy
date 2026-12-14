@@ -163,19 +163,51 @@ struct Session {
   // code share the positions of their template.
   std::map<const char *, Id, std::less<>> targets, declarations;
   std::map<Text, Id> globals;
+  // The reported text, as far as it is on the first line. Where only a position
+  // is known, the word there.
+  static Object marked(const SMDiagnostic &d) {
+    auto text = d.getLineContents();
+    size_t begin = std::clamp<int>(d.getColumnNo(), 0, text.size());
+    size_t end = begin;
+    for (auto [first, last] : d.getRanges())
+      if (first == begin)
+        end = std::max(end, std::min<size_t>(last, text.size()));
+    end = begin + text.slice(begin, end).rtrim().size();
+    if (end == begin) {
+      bool directive = text.drop_front(begin).starts_with("#");
+      end += directive + leadingWord(text.drop_front(begin + directive)).size();
+    }
+    return range(std::max(1, d.getLineNo()) - 1, units(text.take_front(begin)),
+                 units(text.slice(begin, end)));
+  }
+  // The line of this file through which another file or generated code came in.
+  Text importer(SMLoc at) {
+    auto id = at.isValid() ? source.FindBufferContainingLoc(at) : 0;
+    while (id > 1) {
+      at = source.getParentIncludeLoc(id);
+      id = at.isValid() ? source.FindBufferContainingLoc(at) : 0;
+    }
+    if (!id)
+      return {};
+    auto rest =
+        StringRef(at.getPointer(),
+                  source.getMemoryBuffer(1)->getBufferEnd() - at.getPointer());
+    return rest.split('\n').first.rtrim();
+  }
   static void diagnostic(const SMDiagnostic &d, void *opaque) {
     auto &s = *static_cast<Session *>(opaque);
     auto message = d.getMessage().str();
-    unsigned line = 0, col = 0;
-    if (d.getFilename() == s.path) {
-      line = std::max(1, d.getLineNo()) - 1;
-      col = units(d.getLineContents().take_front(std::max(0, d.getColumnNo())));
-    } else {
+    Object where = range(0, 0, 0);
+    if (d.getFilename() == s.path)
+      where = marked(d);
+    else {
       message = d.getFilename().str() + ":" + std::to_string(d.getLineNo()) +
                 ": " + message;
+      if (auto site = s.importer(d.getLoc()); !site.empty())
+        where = s.wordRange(site, 1);
     }
     s.diagnostics.push_back(
-        Object{{"range", range(line, col, 0)},
+        Object{{"range", std::move(where)},
                {"source", "alloy"},
                {"severity", d.getKind() == SourceMgr::DK_Error  ? 1
                             : d.getKind() == SourceMgr::DK_Note ? 3
