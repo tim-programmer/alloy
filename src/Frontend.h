@@ -206,6 +206,9 @@ struct Analysis {
   // Borrows of a trait object, as in &mut *object.
   std::set<Id> reborrows;
 };
+// Whether a `while` only ends by leaving the function: its condition is the
+// literal true, and no break belongs to it.
+bool endless(const std::vector<Node> &nodes, Id loop);
 void checkBorrows(const Tree &tree, const Analysis &analysis,
                   Diagnostics &diag);
 void dropTargets(const Tree &tree, const Analysis &a, Id type,

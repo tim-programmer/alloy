@@ -103,7 +103,7 @@ class Linter {
     }
     if (n.kind == "while" || n.kind == "for") {
       block(c.back());
-      return false;
+      return endless(nodes, id);
     }
     if (n.kind == "if") {
       bool first = block(c[1]);

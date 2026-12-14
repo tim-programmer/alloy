@@ -29,6 +29,19 @@ std::string displayType(const std::vector<Shape> &shapes, Id t) {
     out += " " + std::string(shapes[t].trait);
   return out;
 }
+bool endless(const std::vector<Node> &nodes, Id loop) {
+  auto &n = nodes[loop];
+  auto &condition = nodes[n.children[0]];
+  auto breaks = [&](auto &self, Id id) -> bool {
+    auto kind = nodes[id].kind;
+    return kind == "break" ||
+           (kind != "while" && kind != "for" &&
+            std::ranges::any_of(nodes[id].children,
+                                [&](Id child) { return self(self, child); }));
+  };
+  return n.kind == "while" && condition.kind == "literal" &&
+         condition.value == "true" && !breaks(breaks, n.children[1]);
+}
 namespace {
 // Structural types share a stable index. Zero propagates prior errors.
 using Type = size_t;
@@ -1510,6 +1523,8 @@ class Checker {
       Type boolean = intern("bool");
       match(c[0], boolean, expr(c[0], boolean).type);
       bool thenReturns = block(c[1]);
+      if (n.kind == "while")
+        return endless(nodes, id);
       return c.size() == 3 && block(c[2]) && thenReturns;
     }
     if (n.kind == "for") {

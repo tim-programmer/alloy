@@ -25,7 +25,6 @@ run :: (status: &mut u32) -> Result(bool, BoardError) {
             #unsafe volatile_store(&mut *status, 0x10000 | (service.counters.answered & 0xFFFF));
         }
     }
-    return .Ok(true);
 }
 
 // The status has the same meaning as in telemetry.alloy. A reply counts once

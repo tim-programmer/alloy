@@ -15,7 +15,6 @@ run :: (status: &mut u32) -> Result(bool, BoardError) {
         echo_step(&mut echo, &mut uart, &mut led);
         if (uart_take_fault(&mut uart)) { #unsafe volatile_store(&mut *status, 3); }
     }
-    return .Ok(true);
 }
 
 // Status 1 means open, 2 echoing, 3 echoing after a receive error.

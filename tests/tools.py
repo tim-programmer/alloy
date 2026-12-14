@@ -167,7 +167,10 @@ class Lint(Base):
             "            return 2;\n            call();\n            call();\n        },\n    }\n    return 3;\n}"),
             [(6, "unreachable-code"), (10, "unreachable-code")])
         self.assertEqual(self.rules("f :: (a: bool) -> u32 {\n    if (a) { return 1; }\n"
-                                    "    while (true) { return 2; }\n    return 3;\n}"), [])
+                                    "    while (a) { return 2; }\n    return 3;\n}"), [])
+        self.assertEqual(self.rules("f :: (a: bool) -> u32 {\n    while (true) { if (a) { break; } }\n    return 3;\n}"), [])
+        self.assertEqual(self.rules("f :: () -> u32 {\n    while (true) { return 2; }\n    return 3;\n}"),
+                         [(3, "unreachable-code")])
 
     def test_generics(self):
         generic = ("#generic(T: type)\nsum :: (v: &T) -> u32 {\n    mut total: u32 = 0;\n    step: u32 = 1;\n"

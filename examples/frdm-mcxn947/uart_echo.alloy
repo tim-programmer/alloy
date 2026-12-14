@@ -28,7 +28,6 @@ echo :: (first: UartBuffer, status: &mut u32) -> Result(bool, UartRxError) {
         total += uart_rx_count(&buffer);
         #unsafe volatile_store(&mut *status, 0x100000 | seen | (total & 0xFFFF));
     }
-    return .Ok(true);
 }
 
 firmware :: (status: &mut u32) {

@@ -140,6 +140,8 @@ class Ownership {
         s = join(s, other);
       } else if (n.kind == "while") {
         repeat(s, c[1], c[0]);
+        if (endless(nodes, child))
+          s.returns = true;
       } else if (n.kind == "for") {
         use(s, c[1]);
         repeat(s, c[2], 0, c[0]);

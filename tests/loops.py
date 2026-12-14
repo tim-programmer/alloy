@@ -205,6 +205,46 @@ run :: (stop: u32) -> Option(u32) {
     def test_returns(self):
         self.rejects("f :: () -> u32 { while (true) { break; } }", "not all paths return a value")
         self.run_tool("check", "-", text="f :: () -> u32 { while (true) { break; } return 1; }")
+        # Only the literal true without a break of its own never ends.
+        f = "f :: (c: bool) -> u32 { %s }"
+        for body in ("while (c) { return 1; }", "YES :: true; while (YES) { return 1; }",
+                     "while (true) { if (c) { break; } }", "while (true) { #unsafe { break; } }",
+                     "while (true) { match (c) { true => { break; }, false => {}, } }",
+                     "for (i in 0..3) { return 1; }"):
+            self.rejects(f % body, "not all paths return a value")
+        for body in ("while (true) {}", "while (true) { if (c) { return 1; } }",
+                     "while (true) { while (c) { break; } for (i in 0..3) { break; } }",
+                     "if (c) { return 1; } else { while (true) { continue; } }"):
+            self.run_tool("check", "-", text=f % body)
+        # What such a loop moves is not missed behind it.
+        self.run_tool("check", "-", text="Owner :: struct { x: u32; } take :: (o: Owner) {} "
+                      "f :: (c: bool) { a := Owner.{1}; if (c) { take(a); while (true) {} } take(a); }")
+
+    def test_endless_at_runtime(self):
+        self.passes("""
+#shared drops: u32 = 0;
+Token :: struct { n: u32; }
+release :: (t: &mut Token) { atomic_add(drops, t.n); }
+#impl Drop for Token { drop = release; }
+find :: (limit: u32) -> u32 {
+    mut i: u32 = 0;
+    while (true) {
+        token := Token.{1};
+        i += 1;
+        for (j in 0..10) { if (j == 2) { break; } }
+        if (i == limit) { return i * 10; }
+    }
+}
+search :: (limit: u32) -> u32 {
+    mut i: u32 = 0;
+    while (true) { i += 1; if (i == limit) { return i; } }
+}
+FOUND: u32 : #run search(7);
+#test endless :: () {
+    #assert(find(3) == 30);
+    #assert(atomic_load(drops) == 3 && FOUND == 7 && search(7) == 7);
+}
+""")
 
     def test_compile_time(self):
         self.passes("""

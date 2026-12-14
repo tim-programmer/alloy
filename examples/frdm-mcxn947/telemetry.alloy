@@ -24,7 +24,6 @@ run :: (status: &mut u32) -> Result(bool, BoardError) {
             #unsafe volatile_store(&mut *status, 0x10000 | (service.counters.answered & 0xFFFF));
         }
     }
-    return .Ok(true);
 }
 
 // Status 0x10000 means ready, with the number of replies in the low half.

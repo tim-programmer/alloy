@@ -44,7 +44,7 @@ build/alloyc lint --warnings-as-errors --allow=redundant-mut examples
 |---|---|
 | `unused-local` | A local variable or constant that nothing mentions |
 | `redundant-mut` | `mut` on a local or parameter that is never assigned, mutably borrowed or mutably sliced |
-| `unreachable-code` | The first statement after one that always returns |
+| `unreachable-code` | The first statement after one that always returns or never ends |
 
 All rules warn by default. `--allow=RULE`, `--warn=RULE` and `--error=RULE`
 set the severity of one rule, and the last option for a rule wins.

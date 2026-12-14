@@ -59,7 +59,8 @@ scope. Only direct calls to named functions are supported.
 A missing result annotation means `void`. Calls must match the declared arity
 and parameter types. Conditions must be `bool`. A non-void function must
 return a matching value on every path. Both branches of an `if` can establish
-this. The checker conservatively assumes a loop may execute zero times.
+this. The checker conservatively assumes a loop may execute zero times, except
+for `while (true)`.
 
 ## Provisional type rules
 
@@ -283,9 +284,9 @@ Move and borrow checks follow both statements. A value moved before
 `continue` is unavailable in the next iteration, and one moved before `break`
 is unavailable after the loop. `for`, `in`, `break` and `continue` are not
 reserved, so existing variables may keep these names. A function that returns
-a value needs a `return` after every loop, even `while (true)`, because the
-checker does not evaluate conditions or bounds. See
-[loops.alloy](../examples/loops.alloy).
+a value needs a `return` after every loop that can end. Only `while (true)`
+without a `break` of its own cannot. The checker does not evaluate other
+conditions or bounds. See [loops.alloy](../examples/loops.alloy).
 
 ## Aggregate values
 
