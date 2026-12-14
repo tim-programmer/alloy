@@ -27,7 +27,8 @@ nvim --cmd "let g:alloyc='$PWD/build/alloyc'" --cmd 'luafile editors/neovim.lua'
 Alternatively source [the setup file](../editors/neovim.lua) from your
 configuration. Set `vim.g.alloy_target` before loading it to cross-check
 embedded sources. Use K for hover, gd for definition and Ctrl-X Ctrl-O in
-insert mode for completion. Use `:lua vim.lsp.buf.document_symbol()` for
+insert mode for completion, and grr and grn to find references and rename.
+Use `:lua vim.lsp.buf.document_symbol()` for
 a list of declarations and `:lua vim.lsp.buf.format()` to format the file.
 
 [The syntax file](../editors/nvim/syntax/alloy.vim) adds highlighting.
@@ -64,15 +65,29 @@ without an instance are not type checked, so there a member is only
 known if the types leading to it are written down. Values inside `#run`
 and `#meta` have no members to list.
 
+The server also answers requests for references, signature help and
+semantic highlighting. References to fields and module declarations come
+from all Alloy files below the open folder, except in hidden and `build`
+directories.
+
+Rename works on the same files. It analyzes the result before it
+answers, and refuses if that has a new error, if a name would change its
+meaning, or if it cannot tell what a name stands for, for example in
+code with a syntax error. It also refuses for C functions, `main`,
+generated declarations and those outside the open folder. Names in
+assembly, linker scripts and debugger scripts are not changed, so check
+those after renaming a function that they use.
+
 Files without errors also show [lints](tools.md#lints) as warnings, each
 with its rule name as the code. The server checks the edited file on
 open and change, using unsaved buffers for existing Alloy imports.
 Changes to a dependency are reflected on the next request or edit to its
 importer. Diagnostics from dependencies show the originating location in
-the message. Incomplete code uses a fallback list of declaration names.
-Generated declarations and C imports may lack a navigable source
-location. Files must use local Unix file URIs.
+the message. In a file with syntax errors names are still resolved,
+without type checks. The definition of a generated declaration is the
+code that generated it. C imports have no location to go to. Files must
+use local Unix file URIs.
 
-The server keeps an analysis until the document, an import or a generator
-input changes, and skips edits that are already outdated when it gets to
-them.
+The server keeps an analysis until the document, an import or a
+generator input changes, and skips edits that are already outdated when
+it gets to them.

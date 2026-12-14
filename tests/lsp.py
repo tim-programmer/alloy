@@ -23,7 +23,7 @@ def receive():
     return json.loads(server.stdout.read(length))
 
 
-def send(method, params, request=False):
+def send(method, params, request=False, fails=False):
     msg = dict(method=method, params=params)
     if request:
         msg["id"] = "r1"
@@ -34,16 +34,18 @@ def send(method, params, request=False):
     result = receive()
     if request:
         assert result["id"] == "r1", result
+        if fails:
+            return result["error"]["message"]
         return result["result"]
     assert result["method"] == "textDocument/publishDiagnostics"
     return result["params"]["diagnostics"]
 
 
 try:
-    caps = send("initialize", {}, True)["capabilities"]
-    assert caps["textDocumentSync"] == 1
-    send("initialized", {})
     with tempfile.TemporaryDirectory(prefix="alloy lsp ") as tmp:
+        caps = send("initialize", {"workspaceFolders": [{"uri": Path(tmp).as_uri(), "name": "t"}]}, True)["capabilities"]
+        assert caps["textDocumentSync"] == 1
+        send("initialized", {})
         lib = Path(tmp) / "lib.alloy"
         lib.write_text("broken")
         assert not send("textDocument/didOpen", {"textDocument": {
@@ -110,8 +112,8 @@ Event :: union { Key(u8), Quit }
         assert not send("textDocument/didChange", dict(textDocument={"uri": lib.as_uri()}, contentChanges=[dict(text=types)]))
         assert labels('#import "lib.alloy";\nf :: (s: &Sealed) -> u8 { return s.|; }') == []
 
-        def target(text):
-            found = at("definition", text)["range"]["start"]
+        def target(text, clean=True):
+            found = at("definition", text, clean)["range"]["start"]
             return found["line"], found["character"]
         use = body("a := p.x; b := Color.Green; h := o.read(); match (e) { .Key(k) => { }, .Quit => { } }")
         assert target(use.replace("p.x", "p.x|")) == (0, 18)
@@ -177,6 +179,83 @@ Inner :: struct { deep: u32; }
         server.stdin.flush()
         assert receive()["params"]["diagnostics"] == []
         assert "Point" in {i["name"] for i in query("documentSymbol")}
+
+        # Names stay known while some statement has a syntax error.
+        broken = "Point :: struct { x: i32; }\nf :: (p: &Point) -> i32 { a := ; return p.x|; }"
+        assert target(broken, False) == (0, 18)
+        assert "f" in {i["name"] for i in query("documentSymbol")}
+
+        def places(found):
+            return sorted((r["range"]["start"]["line"], r["range"]["start"]["character"]) for r in found)
+        assert places(at("references", generic.replace("first;", "fir|st;", 1))) == [(0, 35), (1, 57)]
+        # The inner `a` is another variable.
+        assert places(at("references", "f :: (a: i32) -> i32 { b := a|; if (true) { a := 2; _ := a; } return b + a; }")) == [
+            (0, 6), (0, 28), (0, 72)]
+        shared = Path(tmp) / "shared.alloy"
+        user = Path(tmp) / "nested" / "user.alloy"
+        user.parent.mkdir()
+        shared.write_text("Size :: struct { width: u32; }\narea :: (s: &Size) -> u32 { return s.width; }\n")
+        user.write_text('#import "../shared.alloy";\nwidth :: 3;\ng :: () -> u32 { s := Size.{2}; return area(&s) + s.width; }\n')
+        uses = '#import "shared.alloy";\nh :: (s: Size) -> u32 { return s.wid|th + area(&s); }'
+        found = {}
+        for r in at("references", uses):
+            found.setdefault(r["uri"], []).append(r)
+        assert {k: places(v) for k, v in found.items()} == {
+            doc["uri"]: [(1, 33)], shared.as_uri(): [(0, 17), (1, 37)], user.as_uri(): [(2, 52)]}
+
+        def rename(text, name):
+            before, after = text.split("|")
+            change(before + after)
+            return dict(textDocument=doc, newName=name, position=dict(
+                line=before.count("\n"), character=len(before) - before.rfind("\n") - 1))
+        edits = send("textDocument/rename", rename(uses, "across"), True)["changes"]
+        assert {k: places(v) for k, v in edits.items()} == {k: places(v) for k, v in found.items()}
+        assert all(e["newText"] == "across" for v in edits.values() for e in v)
+        def refused(text, name):
+            return send("textDocument/rename", rename(text, name), True, True)
+        assert "not an identifier" in refused(uses, "while")
+        # Another file already has a declaration with this name.
+        assert "error in user.alloy" in refused(uses.replace("wid|th", "width").replace("area(", "ar|ea("), "width")
+        assert "b" in refused("f :: (a|: i32) -> i32 { b := 1; return a + b; }", "b")
+        assert "something else" in refused("f :: (a: i32) -> i32 { if (true) { b| := 1; _ := a + b; } return a; }", "a")
+        assert "C function" in refused('#foreign "C" { putc| :: (c: i32); }', "x")
+        assert "entry point" in refused("main| :: () { }", "x")
+        # A generator may look names up by their text.
+        assert "cannot tell" in refused('Old| :: struct { x: u8; }\n#run { _ := type_info(decl("Old")); }', "New")
+        assert "cannot tell" in refused("Old| :: struct { x: u8; }\nf :: () { a := ; b := Old.{1} 2; }", "New")
+        assert "generated" in refused('#run { #insert "made :: 1;"; }\nf :: () -> i32 { return ma|de; }', "x")
+        assert target('#run { #insert "made :: 1;"; }\nf :: () -> i32 { return ma|de; }') == (0, 7)
+
+        def signature(text):
+            help = at("signatureHelp", text, None)
+            return help and (help["signatures"][0]["label"], [help["signatures"][0]["label"][a:b] for a, b in (
+                p["label"] for p in help["signatures"][0]["parameters"])], help["activeParameter"])
+        add = "add :: (a: [2]u8,\n   b: &u8) -> u8 { return a[0]; }\n"
+        expected = "add :: (a: [2]u8, b: &u8) -> u8", ["a: [2]u8", "b: &u8"]
+        assert signature(add + "f :: () { x := add(|") == (*expected, 0)
+        assert signature(add + "f :: () { x := add([1, 2], |); }") == (*expected, 1)
+        assert signature(add + "f :: () { x := add([1, |2]); }") == (*expected, 0)
+        assert signature(add + "f :: () { if (|) { } }") is None
+        assert signature(add + "f :: () { add([1, 2], &x); |}") is None
+        assert signature(body("a := o.read(|)"))[:2] == ("read :: (p: &Self) -> u32", ["p: &Self"])
+        assert signature(body("a := Event.Key(|)"))[:2] == ("Key(u8)", ["u8"])
+
+        legend = caps["semanticTokensProvider"]["legend"]
+        def tokens(text):
+            change(text)
+            data = send("textDocument/semanticTokens/full", {"textDocument": doc}, True)["data"]
+            line = column = 0
+            for i in range(0, len(data), 5):
+                down, right, size, kind, bits = data[i:i + 5]
+                line, column = line + down, right if down else column + right
+                yield (text.split("\n")[line][column:column + size], legend["tokenTypes"][kind],
+                       [m for b, m in enumerate(legend["tokenModifiers"]) if bits >> b & 1])
+        assert list(tokens("P :: struct { x: i32; }\nf :: (p: P, mut n: u8) {\n  mut y := p.x; f(p, n); }")) == [
+            ("P", "struct", ["declaration"]), ("x", "property", ["declaration"]),
+            ("f", "function", ["declaration"]), ("p", "parameter", ["declaration", "readonly"]), ("P", "struct", []),
+            ("n", "parameter", ["declaration"]), ("y", "variable", ["declaration"]), ("p", "parameter", ["readonly"]),
+            ("x", "property", []), ("f", "function", []), ("p", "parameter", ["readonly"]), ("n", "parameter", [])]
+        assert query("completion", 0, 0) and at("completion", "// see a.|\nf :: () { }") == []
         assert not send("textDocument/didClose", {"textDocument": doc})
     send("shutdown", {}, True)
     send("exit", {})

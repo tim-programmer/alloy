@@ -1,9 +1,11 @@
+#include "Files.h"
 #include "Names.h"
 #include <algorithm>
 #include <filesystem>
 #include <iostream>
 #include <llvm/ADT/StringExtras.h>
 #include <llvm/Support/JSON.h>
+#include <llvm/Support/SaveAndRestore.h>
 #include <poll.h>
 #include <set>
 #include <unistd.h>
@@ -130,6 +132,25 @@ Stamp stampOf(const std::filesystem::path &path) {
 // Stands for the name that is being completed after a dot.
 constexpr Text placeholder = "alloy_completion_";
 
+// Identifies a declaration across analyses.
+struct Place {
+  std::string file;
+  size_t offset;
+  bool operator==(const Place &) const = default;
+};
+// Whether the text mentions an identifier at all.
+bool mentions(Text text, Text word) {
+  for (size_t at = 0; (at = text.find(word, at)) != Text::npos; ++at)
+    if ((!at || !wordByte(text[at - 1])) &&
+        (at + word.size() == text.size() || !wordByte(text[at + word.size()])))
+      return true;
+  return false;
+}
+constexpr const char *semanticTypes[] = {
+    "function",  "method",    "struct",   "enum",     "enumMember",
+    "interface", "parameter", "variable", "property", "typeParameter"};
+constexpr const char *semanticModifiers[] = {"declaration", "readonly"};
+
 struct Session {
   SourceMgr source;
   Diagnostics diag{source};
@@ -140,7 +161,7 @@ struct Session {
   std::string path;
   // Names in the source and the nodes that declare them. Copies of generic
   // code share the positions of their template.
-  std::map<const char *, Id, std::less<>> targets;
+  std::map<const char *, Id, std::less<>> targets, declarations;
   std::map<Text, Id> globals;
   static void diagnostic(const SMDiagnostic &d, void *opaque) {
     auto &s = *static_cast<Session *>(opaque);
@@ -195,24 +216,34 @@ struct Session {
     Text text = buffer->getBuffer();
     source.AddNewSourceBuffer(std::move(buffer), {});
     tokens = lex(text, diag);
-    if (diag.errors)
+    if (diag.errors) {
+      recover({});
       return;
+    }
     tree = parse(tokens, diag);
-    if (diag.errors)
+    if (diag.errors) {
+      recover(std::move(tree));
       return;
+    }
+    auto written = tree;
     // A failed import or generator does not say which files it looked at.
     reusable = false;
     tree = loadImports(std::move(tree), path, target, diag);
-    if (diag.errors)
+    if (diag.errors) {
+      tree = {};
+      link(written);
       return;
+    }
+    written = tree;
     if (isBuildScript(path)) {
       BuildPlan plan{};
       runGenerators(tree, diag, target, &plan);
       reusable = !diag.errors;
       track(tree);
+      tree = {};
+      link(written);
       return;
     }
-    auto written = tree;
     tree = expand(std::move(tree), diag, target);
     if (!diag.errors) {
       reusable = true;
@@ -232,6 +263,24 @@ struct Session {
           item["tags"] = Array{1};
         diagnostics.push_back(std::move(item));
       }
+    link(written);
+  }
+  // Keeps names known while the file has syntax errors. Their statements are
+  // missing from the tree, and the imports only matter if they are intact.
+  void recover(Tree parsed) {
+    SaveAndRestore errors(diag.errors, 0u);
+    SaveAndRestore quiet(diag.silent, true);
+    if (parsed.nodes.empty())
+      parsed = parse(tokens, diag);
+    diag.errors = 0;
+    auto written = parsed;
+    auto merged = loadImports(std::move(parsed), path, Target::Host, diag);
+    reusable = !diag.errors;
+    if (reusable) {
+      track(merged);
+      written = std::move(merged);
+    }
+    tree = {};
     link(written);
   }
   // Analyzes unfinished code for completion. Statements with syntax errors are
@@ -285,6 +334,116 @@ struct Session {
     return it == globals.end() ? 0 : it->second;
   }
   // Specialized declarations have made-up names. Find the one in the source.
+  static bool declares(const Node &n) {
+    return kind(n.kind) || n.kind == "field" || n.kind == "variant" ||
+           n.kind == "requirement" || n.kind == "type-param" ||
+           n.kind == "size-param" || n.kind == "meta-param" ||
+           n.kind == "pattern" || n.kind == "alias" ||
+           n.kind == "associated-decl" || n.kind == "field-loop" ||
+           (n.kind == "for" && !n.value.empty());
+  }
+  // What a name in this file refers to or declares itself.
+  Id resolve(Text word) const {
+    for (auto names : {&targets, &declarations})
+      if (auto it = names->find(word.data()); it != names->end())
+        return it->second;
+    return 0;
+  }
+  std::optional<Place> place(Id id) {
+    auto name = declared(id);
+    if (!inFile(name))
+      return {};
+    auto file = source.getMemoryBuffer(buffer(name));
+    return Place{file->getBufferIdentifier().str(),
+                 size_t(name.data() - file->getBufferStart())};
+  }
+  // Visible in other files, unlike a parameter or a local variable.
+  bool exported(Id id) {
+    auto &n = tree.nodes[id];
+    if (n.kind == "field" || n.kind == "variant" || n.kind == "requirement" ||
+        n.kind == "slot" || n.kind == "associated-decl")
+      return true;
+    auto decl = global(n.value);
+    return decl && declared(decl).data() == declared(id).data();
+  }
+  size_t offset(Text word) const {
+    return word.data() - tokens.front().text.data() + first;
+  }
+  // Offset of the first token, which can follow a comment.
+  size_t first = 0;
+  // All names in this file that stand for a declaration, including itself.
+  std::vector<Text> uses(const Place &decl) {
+    std::vector<Text> out;
+    std::map<Id, bool> known;
+    Text name;
+    for (auto &t : tokens) {
+      auto id = t.kind == Kind::Name ? resolve(t.text) : 0;
+      if (!id || (!name.empty() && t.text != name))
+        continue;
+      auto [it, fresh] = known.try_emplace(id);
+      if (fresh)
+        it->second = place(id) == decl;
+      if (it->second)
+        out.push_back(name = t.text);
+    }
+    return out;
+  }
+  // A name that could stand for the declaration but was not resolved, or one
+  // that a generator may look up by its text.
+  std::optional<Text> doubtful(Text name) {
+    for (auto &t : tokens)
+      if (t.kind == Kind::Name && t.text == name && !resolve(t.text))
+        return t.text;
+    for (auto &n : tree.nodes)
+      if ((n.kind == "generator" || n.kind == "meta") && buffer(n.span) == 1)
+        for (auto &t : tokens)
+          if (t.kind == Kind::String && t.text.data() >= n.span.data() &&
+              t.text.data() < n.span.data() + n.span.size() &&
+              mentions(t.text, name))
+            return t.text;
+    return {};
+  }
+  Array semanticTokens() {
+    Array data;
+    auto text = source.getMemoryBuffer(1)->getBuffer();
+    auto at = text.data();
+    for (auto &t : tokens) {
+      auto id = t.kind == Kind::Name ? resolve(t.text) : 0;
+      if (!id)
+        continue;
+      auto &n = tree.nodes[id];
+      auto k = n.kind;
+      int type = k == "function" || k == "prototype" || k == "meta"      ? 0
+                 : k == "requirement" || k == "slot"                     ? 1
+                 : k == "struct"                                         ? 2
+                 : k == "enum" || k == "union"                           ? 3
+                 : k == "variant"                                        ? 4
+                 : k == "trait" || k == "interface"                      ? 5
+                 : k == "param" || k == "mut-param" || k == "meta-param" ? 6
+                 : k == "field"                                          ? 8
+                 : k == "type-param" || k == "associated-decl"           ? 9
+                 : k == "alias"                                          ? -1
+                                                                         : 7;
+      if (type < 0)
+        continue;
+      bool fixed = k == "constant" || k == "binding" || k == "param" ||
+                   k == "size-param" || k == "item" || k == "pattern" ||
+                   k == "for";
+      unsigned modifiers =
+          (declared(id).data() == t.text.data()) | unsigned(fixed) << 1;
+      auto gap = StringRef(at, t.text.data() - at);
+      auto lines = unsigned(gap.count('\n'));
+      if (lines)
+        gap = gap.drop_front(gap.rfind('\n') + 1);
+      // Positions are relative to the start of the previous name.
+      for (int64_t part :
+           {int64_t(lines), int64_t(units(gap)), int64_t(units(t.text)),
+            int64_t(type), int64_t(modifiers)})
+        data.push_back(part);
+      at = t.text.data();
+    }
+    return data;
+  }
   Text declared(Id id) {
     auto &n = tree.nodes[id];
     if (inFile(n.value))
@@ -296,8 +455,11 @@ struct Session {
   }
   bool inFile(Text word) {
     auto id = buffer(word);
-    return id &&
-           source.getMemoryBuffer(id)->getBufferIdentifier().starts_with("/");
+    if (!id)
+      return false;
+    auto file = source.getMemoryBuffer(id)->getBufferIdentifier();
+    return file.starts_with("/") && !file.contains(" <generated ") &&
+           !file.ends_with(" (C imports)");
   }
   // Expansion drops traits and generic code. The declarations as they were
   // written are added after the checked ones, which come first in any search.
@@ -305,6 +467,12 @@ struct Session {
     if (diag.errors && analysis.types.empty())
       tree = {};
     auto &nodes = tree.nodes;
+    auto text = source.getMemoryBuffer(1)->getBuffer();
+    first = tokens.front().text.data() - text.data();
+    auto own = [&](Text word) {
+      return std::less_equal<>{}(text.begin(), word.data()) &&
+             std::less<>{}(word.data(), text.end());
+    };
     auto add = [&](auto &self, Id parent) -> void {
       for (auto id : nodes[parent].children) {
         auto &n = nodes[id];
@@ -319,7 +487,7 @@ struct Session {
       add(add, tree.root);
     auto refer = [&](Text word, Id decl) {
       // A type parameter stands for another name in each specialization.
-      if (decl && !word.empty() && inFile(word) && word == declared(decl))
+      if (decl && !word.empty() && own(word) && word == declared(decl))
         targets.emplace(word.data(), decl);
     };
     for (Id id = 0; id < analysis.declarations.size(); ++id) {
@@ -328,7 +496,7 @@ struct Session {
       auto decl = analysis.declarations[id];
       if (n.kind == "name" || n.kind == "await-until")
         refer(n.value, decl);
-      else if (n.kind == "trait-target")
+      else if (n.kind == "trait-target" && !n.span.contains('.'))
         refer(trailingWord(n.span), decl);
       else if (n.kind == "member" && c.size() == 1) {
         if (!decl)
@@ -368,6 +536,10 @@ struct Session {
     targets.merge(names.targets);
     globals.merge(names.globals);
     owners = std::move(names.owners);
+    for (Id id = 0; id < nodes.size(); ++id)
+      if (!nodes[id].value.empty() && own(nodes[id].value) &&
+          declares(nodes[id]))
+        declarations.emplace(nodes[id].value.data(), id);
   }
   std::map<Id, Id> owners;
 
@@ -483,7 +655,8 @@ struct Session {
     auto &n = tree.nodes[id];
     if (n.kind == "function" || n.kind == "prototype" || n.kind == "slot" ||
         n.kind == "variant" || n.kind == "requirement" || n.kind == "meta")
-      return fixUTF8(StringRef(n.span.substr(0, n.span.find('{'))).trim());
+      return fixUTF8(
+          StringRef(n.span.substr(0, n.span.find_first_of("{;"))).trim());
     std::string result(n.value);
     if (auto type = typeOf(id))
       result += ": " + displayType(analysis.shapes, type);
@@ -578,16 +751,8 @@ struct Session {
     if (word.empty())
       return nullptr;
     std::optional<Id> found;
-    if (auto it = targets.find(word.data()); it != targets.end())
-      found = it->second;
-    for (Id id = 0; id < tree.nodes.size() && !found; ++id) {
-      auto &n = tree.nodes[id];
-      if (n.value.data() == word.data() && n.value == word &&
-          (kind(n.kind) || n.kind == "field" || n.kind == "variant" ||
-           n.kind == "requirement" || n.kind == "type-param" ||
-           n.kind == "size-param" || n.kind == "pattern"))
-        found = id;
-    }
+    if (auto id = resolve(word))
+      found = id;
     // Code that was not analyzed, such as an unused generic function, can only
     // be matched by name. That says nothing about a name after a dot.
     for (Id id = 0; id < tree.nodes.size() && !found && !member; ++id) {
@@ -602,26 +767,50 @@ struct Session {
       return Object{{"contents",
                      Object{{"kind", "plaintext"}, {"value", detail(*found)}}},
                     {"range", wordRange(word, 1)}};
-    auto id = buffer(decl);
-    if (!id)
-      return nullptr;
+    // Generated code has no file. Go to what generated it.
+    if (!inFile(decl)) {
+      auto next = diag.generated.upper_bound(decl.data());
+      if (next == diag.generated.begin())
+        return nullptr;
+      auto &code = std::prev(next)->second;
+      auto at = size_t(decl.data() - code.text.data());
+      auto part = std::ranges::upper_bound(code.parts, at, {},
+                                           &Diagnostics::Generated::Part::at);
+      if (at >= code.text.size() || part == code.parts.begin() ||
+          std::prev(part)->sites.empty())
+        return nullptr;
+      decl = std::prev(part)->sites.back();
+      decl = decl.substr(0, decl.find('\n'));
+      if (!inFile(decl))
+        return nullptr;
+    }
+    return location(decl);
+  }
+  Object location(Text word) {
+    auto id = buffer(word);
     auto file = source.getMemoryBuffer(id)->getBufferIdentifier();
-    if (!file.starts_with("/"))
-      return nullptr;
-    return Object{{"uri", fileURI(Text(file))}, {"range", wordRange(decl, id)}};
+    return Object{{"uri", fileURI(Text(file))}, {"range", wordRange(word, id)}};
+  }
+  // The name under the cursor, or right before it.
+  Text nameAt(const Object *position) {
+    auto text = source.getMemoryBuffer(1)->getBuffer();
+    auto at = offsetOf(text, position);
+    if (at)
+      for (auto &t : tokens)
+        if (t.kind == Kind::Name && t.text.data() <= text.data() + *at &&
+            text.data() + *at <= t.text.data() + t.text.size())
+          return t.text;
+    return {};
   }
 };
 
 // Completes the name after a dot. Returns nothing if there is no dot.
 std::optional<Array> completeMember(const Documents &docs,
                                     const std::string &path, Target target,
-                                    const Object *position) {
+                                    size_t offset) {
   Text text = docs.at(path);
-  auto offset = offsetOf(text, position);
-  if (!offset)
-    return {};
-  auto begin = *offset - trailingWord(text.substr(0, *offset)).size();
-  auto end = *offset + leadingWord(text.substr(*offset)).size();
+  auto begin = offset - trailingWord(text.substr(0, offset)).size();
+  auto end = offset + leadingWord(text.substr(offset)).size();
   SourceMgr source;
   auto buffer = MemoryBuffer::getMemBufferCopy(text.substr(0, begin), path);
   Text input = buffer->getBuffer();
@@ -630,6 +819,15 @@ std::optional<Array> completeMember(const Documents &docs,
   quiet.silent = true;
   auto tokens = lex(input, quiet, true);
   tokens.pop_back();
+  // Nothing to complete inside a comment or string.
+  auto done = tokens.empty() ? 0
+                             : tokens.back().text.data() +
+                                   tokens.back().text.size() - input.data();
+  auto rest = StringRef(input).drop_front(done);
+  if (rest.ltrim().starts_with("/*") || rest.ltrim().starts_with("\"") ||
+      (!tokens.empty() && tokens.back().text.starts_with("//") &&
+       !rest.contains('\n')))
+    return Array{};
   if (tokens.empty() || tokens.back().text != ".")
     return {};
   auto before = std::string(text.substr(0, begin)) + std::string(placeholder);
@@ -672,10 +870,10 @@ std::optional<Array> completeMember(const Documents &docs,
             (first > 1 && tokens[first - 2].text == ".")))
       --first;
     auto at = [&](size_t n) { return tokens[n].text.data() - input.data(); };
-    auto rest = after.find('\n');
+    auto line = after.find('\n');
     attempts.push_back(before.substr(0, at(first)) + before.substr(at(chain)) +
                        ";" +
-                       (rest == std::string::npos ? "" : after.substr(rest)));
+                       (line == std::string::npos ? "" : after.substr(line)));
   }
   std::vector<std::unique_ptr<Session>> sessions;
   for (auto &attempt : attempts)
@@ -689,6 +887,78 @@ std::optional<Array> completeMember(const Documents &docs,
       return list;
   }
   return Array{};
+}
+
+// Describes the call around the cursor. `callee` finds a signature by name and,
+// for a method, by its position.
+Value signatureHelp(
+    Text text, size_t offset,
+    function_ref<std::string(Text name, size_t at, bool member)> callee) {
+  SourceMgr source;
+  auto buffer = MemoryBuffer::getMemBufferCopy(text.substr(0, offset), "");
+  Text input = buffer->getBuffer();
+  source.AddNewSourceBuffer(std::move(buffer), {});
+  Diagnostics quiet{source};
+  quiet.silent = true;
+  auto tokens = lex(input, quiet);
+  tokens.pop_back();
+  int depth = 0;
+  unsigned active = 0;
+  for (size_t i = tokens.size(); i--;) {
+    auto t = tokens[i].text;
+    if (t == ")" || t == "]" || t == "}")
+      ++depth;
+    else if (t == "(" || t == "[" || t == "{") {
+      if (depth) {
+        --depth;
+        continue;
+      }
+      if (t == "{" && (!i || tokens[i - 1].text != "."))
+        return nullptr;
+      // The cursor is inside an argument. Look at the call around it.
+      if (t != "(" || !i || tokens[i - 1].kind != Kind::Name) {
+        if (i && tokens[i - 1].kind == Kind::Keyword)
+          return nullptr;
+        active = 0;
+        continue;
+      }
+      auto name = tokens[i - 1].text;
+      auto label = callee(name, name.data() - input.data(),
+                          i > 1 && tokens[i - 2].text == ".");
+      auto open = label.find('(');
+      if (open == std::string::npos)
+        return nullptr;
+      Array parameters;
+      int nested = 0;
+      size_t start = open + 1;
+      for (auto at = start; at < label.size(); ++at) {
+        char c = label[at];
+        if (!nested && (c == ',' || c == ')')) {
+          while (start < at && label[start] == ' ')
+            ++start;
+          auto before = StringRef(label);
+          if (start < at)
+            parameters.push_back(Object{
+                {"label", Array{int64_t(units(before.take_front(start))),
+                                int64_t(units(before.take_front(at)))}}});
+          start = at + 1;
+          if (c == ')')
+            break;
+        }
+        nested += c == '(' || c == '[';
+        nested -= c == ')' || c == ']';
+      }
+      return Object{
+          {"signatures", Array{Object{{"label", label},
+                                      {"parameters", std::move(parameters)}}}},
+          {"activeSignature", 0},
+          {"activeParameter", active}};
+    } else if (!depth && t == ",")
+      ++active;
+    else if (!depth && t == ";")
+      return nullptr;
+  }
+  return nullptr;
 }
 
 // Reads messages and can look ahead to one that has already arrived.
@@ -777,6 +1047,160 @@ struct Server {
     auto doc = params ? params->getObject("textDocument") : nullptr;
     return doc && doc->getString("uri") == uri;
   }
+  std::vector<std::string> roots;
+  // Open documents and all files below the open folders that mention a name.
+  Documents mentioning(std::initializer_list<Text> names) const {
+    Documents found;
+    auto consider = [&](const std::string &path, Text text) {
+      if (std::ranges::any_of(names, [&](Text n) { return mentions(text, n); }))
+        found.emplace(path, text);
+    };
+    for (auto &[path, text] : docs)
+      consider(path, text);
+    std::vector<std::string> files;
+    if (!roots.empty())
+      collectFiles(roots, files);
+    for (auto &name : files) {
+      std::error_code ec;
+      auto path = std::filesystem::canonical(name, ec).string();
+      if (ec || docs.contains(path))
+        continue;
+      if (auto file = MemoryBuffer::getFile(path))
+        consider(path, Text((*file)->getBuffer()));
+    }
+    return found;
+  }
+  Value references(const std::string &path, const Object &params) {
+    auto &here = session(path);
+    auto id = here.resolve(here.nameAt(params.getObject("position")));
+    auto decl = id ? here.place(id) : std::nullopt;
+    if (!decl)
+      return nullptr;
+    auto context = params.getObject("context");
+    bool all =
+        !context || context->getBoolean("includeDeclaration").value_or(true);
+    Array list;
+    auto add = [&](Session &s) {
+      for (auto word : s.uses(*decl))
+        if (all || Place{s.path, s.offset(word)} != *decl)
+          list.push_back(s.location(word));
+    };
+    if (!here.exported(id)) {
+      add(here);
+      return list;
+    }
+    auto files = mentioning({here.declared(id)});
+    auto view = docs;
+    view.insert(files.begin(), files.end());
+    for (auto &[file, text] : files)
+      if (docs.contains(file))
+        add(session(file));
+      else {
+        Session other(view, file, target);
+        add(other);
+      }
+    return list;
+  }
+  static std::string describe(Session &s, Text word) {
+    auto line =
+        s.source.getLineAndColumn(SMLoc::getFromPointer(word.data()), 1).first;
+    return std::filesystem::path(s.path).filename().string() + ":" +
+           std::to_string(line);
+  }
+  // Returns why the name under the cursor cannot be changed, if so.
+  std::string fixedName(Session &s, Text word) {
+    auto id = s.resolve(word);
+    if (!id)
+      return "nothing to rename here";
+    auto decl = s.place(id);
+    if (!decl)
+      return "'" + std::string(word) + "' is declared in generated code";
+    auto kind = s.tree.nodes[id].kind;
+    if (kind == "prototype")
+      return "the name of a C function is fixed";
+    if (kind == "function" && word == "main")
+      return "the name of the entry point is fixed";
+    if (!s.exported(id))
+      return {};
+    for (auto &root : roots)
+      if (StringRef(decl->file).starts_with(root + "/"))
+        return {};
+    return "'" + std::string(word) + "' is declared outside the open folder";
+  }
+  // Fills in the edits, or returns why it cannot be done. Applies them to a
+  // copy first to see that every name keeps its meaning.
+  std::string rename(const std::string &path, const Object &params,
+                     Object &changes) {
+    auto &here = session(path);
+    auto word = here.nameAt(params.getObject("position"));
+    if (auto reason = fixedName(here, word); !reason.empty())
+      return reason;
+    auto name = params.getString("newName").value_or("").str();
+    if (!isIdentifier(name) || name == "_")
+      return "'" + name + "' is not an identifier";
+    std::string old(word);
+    if (name == old)
+      return {};
+    auto id = here.resolve(word);
+    auto decl = *here.place(id);
+    auto files = here.exported(id) ? mentioning({old, name})
+                                   : Documents{{path, docs.at(path)}};
+    auto view = docs;
+    view.insert(files.begin(), files.end());
+    auto edited = view;
+    struct File {
+      std::vector<size_t> uses;
+      unsigned errors;
+    };
+    std::map<std::string, File> before;
+    for (auto &[file, text] : files) {
+      Session s(view, file, target);
+      if (auto at = s.doubtful(old); at && here.exported(id))
+        return "cannot tell what '" + old + "' means at " + describe(s, *at);
+      auto &state = before[file];
+      state.errors = s.diag.errors;
+      Array edits;
+      auto words = s.uses(decl);
+      for (auto use : words) {
+        state.uses.push_back(s.offset(use));
+        edits.push_back(
+            Object{{"range", s.wordRange(use, 1)}, {"newText", name}});
+      }
+      for (auto at : llvm::reverse(state.uses))
+        edited[file].replace(at, old.size(), name);
+      if (!edits.empty())
+        changes[fileURI(file)] = std::move(edits);
+    }
+    auto moved = [&](const std::string &file, size_t at) {
+      auto state = before.find(file);
+      if (state == before.end())
+        return at;
+      auto earlier = std::ranges::lower_bound(state->second.uses, at) -
+                     state->second.uses.begin();
+      return at + earlier * (name.size() - old.size());
+    };
+    decl.offset = moved(decl.file, decl.offset);
+    for (auto &[file, state] : before) {
+      Session s(edited, file, target);
+      if (s.diag.errors > state.errors) {
+        for (auto &d : s.diagnostics)
+          if (d.getAsObject()->getInteger("severity") == 1)
+            return "renaming to '" + name + "' causes an error in " +
+                   std::filesystem::path(file).filename().string() + ", " +
+                   d.getAsObject()->getString("message")->str();
+        return "renaming to '" + name + "' causes an error";
+      }
+      std::vector<size_t> expected, found;
+      for (auto at : state.uses)
+        expected.push_back(moved(file, at));
+      for (auto use : s.uses(decl))
+        found.push_back(s.offset(use));
+      if (found != expected)
+        return "'" + name + "' already means something else in " +
+               std::filesystem::path(file).filename().string();
+    }
+    return {};
+  }
   void process(const Object &request) {
     auto method = request.getString("method").value_or("");
     auto id = request.get("id");
@@ -785,7 +1209,7 @@ struct Server {
         send(Object{
             {"jsonrpc", "2.0"}, {"id", *id}, {"result", std::move(result)}});
     };
-    auto error = [&](int code, const char *message) {
+    auto error = [&](int code, StringRef message) {
       if (id)
         send(Object{{"jsonrpc", "2.0"},
                     {"id", *id},
@@ -793,16 +1217,45 @@ struct Server {
     };
     if (stopped)
       return error(-32600, "server shut down");
-    if (method == "initialize")
-      return reply(
-          Object{{"capabilities",
-                  Object{{"textDocumentSync", 1},
-                         {"hoverProvider", true},
-                         {"definitionProvider", true},
-                         {"documentSymbolProvider", true},
-                         {"documentFormattingProvider", true},
-                         {"completionProvider",
-                          Object{{"triggerCharacters", Array{"."}}}}}}});
+    if (method == "initialize") {
+      auto options = request.getObject("params");
+      auto add = [&](std::optional<StringRef> uri) {
+        if (auto path = uri ? pathFromURI(*uri) : ""; !path.empty())
+          roots.push_back(path.size() > 1 && path.back() == '/'
+                              ? path.substr(0, path.size() - 1)
+                              : path);
+      };
+      if (auto folders =
+              options ? options->getArray("workspaceFolders") : nullptr)
+        for (auto &folder : *folders)
+          if (auto f = folder.getAsObject())
+            add(f->getString("uri"));
+      if (roots.empty() && options)
+        add(options->getString("rootUri"));
+      Array types, modifiers;
+      for (auto name : semanticTypes)
+        types.push_back(name);
+      for (auto name : semanticModifiers)
+        modifiers.push_back(name);
+      return reply(Object{
+          {"capabilities",
+           Object{{"textDocumentSync", 1},
+                  {"hoverProvider", true},
+                  {"definitionProvider", true},
+                  {"documentSymbolProvider", true},
+                  {"documentFormattingProvider", true},
+                  {"referencesProvider", true},
+                  {"renameProvider", Object{{"prepareProvider", true}}},
+                  {"signatureHelpProvider",
+                   Object{{"triggerCharacters", Array{"(", ","}}}},
+                  {"semanticTokensProvider",
+                   Object{{"legend",
+                           Object{{"tokenTypes", std::move(types)},
+                                  {"tokenModifiers", std::move(modifiers)}}},
+                          {"full", true}}},
+                  {"completionProvider",
+                   Object{{"triggerCharacters", Array{"."}}}}}}});
+    }
     if (method == "shutdown") {
       stopped = true;
       return reply(nullptr);
@@ -866,10 +1319,58 @@ struct Server {
         method == "textDocument/completion" ||
         method == "textDocument/documentSymbol") {
       if (method == "textDocument/completion")
-        if (auto list = completeMember(docs, path, target,
-                                       params->getObject("position")))
-          return reply(std::move(*list));
+        if (auto at = offsetOf(docs.at(path), params->getObject("position")))
+          if (auto list = completeMember(docs, path, target, *at))
+            return reply(std::move(*list));
       return reply(session(path).query(method, *params));
+    }
+    if (method == "textDocument/semanticTokens/full")
+      return reply(Object{{"data", session(path).semanticTokens()}});
+    if (method == "textDocument/references")
+      return reply(references(path, *params));
+    if (method == "textDocument/prepareRename") {
+      auto &s = session(path);
+      auto word = s.nameAt(params->getObject("position"));
+      auto reason = fixedName(s, word);
+      if (!reason.empty())
+        return error(-32803, reason);
+      return reply(s.wordRange(word, 1));
+    }
+    if (method == "textDocument/rename") {
+      Object changes;
+      auto reason = rename(path, *params, changes);
+      if (!reason.empty())
+        return error(-32803, reason);
+      return reply(Object{{"changes", std::move(changes)}});
+    }
+    if (method == "textDocument/signatureHelp") {
+      auto at = offsetOf(docs.at(path), params->getObject("position"));
+      if (!at)
+        return reply(nullptr);
+      return reply(signatureHelp(
+          docs.at(path), *at, [&](Text name, size_t at, bool member) {
+            std::string label;
+            if (member) {
+              if (auto list = completeMember(docs, path, target, at))
+                for (auto &item : *list)
+                  if (item.getAsObject()->getString("label") == StringRef(name))
+                    label = item.getAsObject()->getString("detail")->str();
+            } else {
+              auto &s = session(path);
+              if (auto id = s.global(name))
+                if (auto k = s.tree.nodes[id].kind;
+                    k == "function" || k == "prototype" || k == "meta")
+                  label = s.detail(id);
+            }
+            // Put a signature that spans several lines on one.
+            std::string line;
+            for (char c : label)
+              if (!isSpace(c))
+                line += c;
+              else if (!line.empty() && line.back() != ' ')
+                line += ' ';
+            return line;
+          }));
     }
     error(-32601, "unsupported method");
   }
