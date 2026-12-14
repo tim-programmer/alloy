@@ -49,6 +49,26 @@ class Generics(unittest.TestCase):
             with self.subTest(src=src):
                 self.invoke(sample + src, error=error)
 
+    def test_constant_arguments(self):
+        source = (Path(__file__).resolve().parent / "arguments.alloy").read_text()
+        self.assertIn("1 passed, 0 failed", self.invoke(source, "test"))
+        shared = """
+            #generic(T: type) One :: struct { a: T; }
+            #generic(T: type, C: usize) Many :: struct { items: [C]T; }
+        """
+        constant = "generic argument requires a constant integer expression"
+        for src, error in [
+            # A parameter must not fall back to the constant it hides.
+            ("N :: 2; f :: (N: usize) -> usize { return size_of(One([N]u8)); }", constant),
+            ("A :: 1 - 2; f :: () -> usize { return size_of(One([A]u8)); }", constant),
+            ("A: f32 : 1.5; f :: () -> usize { return size_of(Many(u8, A)); }", constant),
+            ("f :: () -> usize { n := 2; return size_of(Many(u8, n)); }", "matching type or integer"),
+            ("#generic(C: usize) g :: () -> usize { return size_of(One([C - 4]u8)); } #insert g(1) as h;",
+             "array length requires"),
+        ]:
+            with self.subTest(src=src):
+                self.invoke(shared + src, error=error)
+
     def test_unused(self):
         # Code without an instance is checked as far as no argument can fix it.
         shared = """

@@ -1,0 +1,29 @@
+// Constants in the arguments of generics.
+N :: 2;
+SIZE :: N * 4;
+LATER :: 6;
+#generic(T: type) One :: struct { a: T; b: u8; }
+#generic(T: type, C: usize) Many :: struct { items: [C]T; b: u8; }
+#generic(T: type, C: usize) fill :: (x: &[C]T) -> usize { return size_of(One([C * 2]T)) + size_of(One([C * N]T)); }
+#generic(T: type, C: usize) first :: (m: &Many(T, C)) -> usize { return C; }
+local :: () -> usize { N :: 4; x := One([N]u8).{[0; N], 1}; return size_of(One([N]u8)) + x.a.len; }
+other :: () -> usize { N :: 8; return size_of(One([N]u8)); }
+take :: (x: &One([SIZE]u8)) -> usize { return x.a.len; }
+opt :: (o: Option([N]u8)) -> usize { match (o) { .Some(a) => { return a.len; }, .None => { return 0; }, } }
+#insert Many(u8, SIZE) as Eight;
+#insert One([N]u8) as Two;
+#test constants :: () {
+    #assert(local() == 9 && other() == 9);
+    x := One([8]u8).{[0; 8], 1};
+    y := One([N * 4]u8).{[0; 8], 1};
+    #assert(take(&x) == 8 && take(&y) == 8);
+    a := [0; 3];
+    b: [3]u8 = [0; 3];
+    #assert(fill(&b) == 14);
+    m := Many(u8, 8).{[0; 8], 1};
+    k: Eight = m;
+    CAP :: 3;
+    n := Many(u8, CAP).{[0; CAP], 1};
+    #assert(first(&k) == 8 && first(&n) == 3 && size_of(Two) == 3);
+    #assert(opt(.Some([1, 2])) == 2);
+}

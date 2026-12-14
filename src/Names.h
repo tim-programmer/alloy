@@ -17,6 +17,8 @@ struct Names {
 // ones, are looked up in `known`.
 Names resolveNames(const std::vector<Node> &nodes, Id root,
                    const std::map<Text, Id> &known);
+// The declarations that plain names and named types refer to.
+std::map<Id, Id> declarationsOf(const std::vector<Node> &nodes, Id root);
 // Checks generic declarations and default trait methods that nothing uses.
 // Finds only what is wrong for any type argument, such as unknown names.
 std::vector<Tree::Problem> checkTemplates(const std::vector<Node> &nodes,

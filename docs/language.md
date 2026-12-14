@@ -505,7 +505,7 @@ Buffer :: struct { data: [N]T; }
 
 `#generic` accepts named type and unsigned integer parameters on a
 function or struct. Use `#insert` at module scope with type arguments or
-integer literals and a fresh declaration name. The compiler clones the
+integers and a fresh declaration name. The compiler clones the
 syntax tree, substitutes arguments, and redirects recursive calls to the
 generated name. Each specialization follows the same safety checks as
 ordinary source. Generic code without an instance is checked for mistakes that
@@ -545,7 +545,10 @@ with arguments is rejected as ambiguous.
 Calls infer `T` and `N` from such an argument, including compound types such as
 `Pair([4]u8, 2)`. These parameters decide before all others, so the literal
 `9` above becomes a `u8`. Parameters that occur only in the result still need
-an `#insert` of the function. The arguments are types and integer literals.
+an `#insert` of the function. The arguments are types, integer literals and
+constants such as `CAPACITY` in `Pair(u8, CAPACITY)`. Constants, also local
+ones, stand for their value, so `Pair(u8, 4)` is the same type if `CAPACITY`
+is 4.
 Generators run before generic structs exist, so a module that calls
 `type_info` cannot use them as field types, with or without a name.
 

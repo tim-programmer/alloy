@@ -206,6 +206,12 @@ struct Analysis {
   // Borrows of a trait object, as in &mut *object.
   std::set<Id> reborrows;
 };
+// The value of a constant expression that can size an array. Computes with 64
+// bits and gives up on negative values. Asks `name` for the value of a name.
+std::optional<uint64_t>
+constantLength(const std::vector<Node> &nodes, Id id,
+               llvm::function_ref<std::optional<uint64_t>(Id, unsigned)> name,
+               unsigned depth = 0);
 // Whether a `while` only ends by leaving the function: its condition is the
 // literal true, and no break belongs to it.
 bool endless(const std::vector<Node> &nodes, Id loop);

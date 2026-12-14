@@ -42,6 +42,72 @@ bool applies(const std::vector<Node> &nodes, Id id) {
          std::ranges::any_of(nodes[id].children,
                              [&](Id child) { return applies(nodes, child); });
 }
+// Replaces constants in generic arguments with their values. Instances belong
+// to the module, where a local constant is unknown or hidden by another one.
+class Constants {
+  Tree &tree;
+  Diagnostics &diag;
+  std::map<Id, Id> declarations;
+  std::map<Id, std::optional<uint64_t>> values;
+
+  std::optional<uint64_t> value(Id name, unsigned depth) {
+    auto &nodes = tree.nodes;
+    auto found = declarations.find(name);
+    if (found == declarations.end() || nodes[found->second].kind != "constant")
+      return {};
+    // A constant that depends on itself has no value.
+    auto [it, fresh] = values.try_emplace(found->second);
+    if (fresh)
+      it->second = constantLength(
+          nodes, nodes[found->second].children.back(),
+          [&](Id id, unsigned level) { return value(id, level); }, depth);
+    return it->second;
+  }
+  // Parameters of generics stay until there is an instance.
+  void replace(Id id, bool count) {
+    auto &n = tree.nodes[id];
+    auto found = declarations.find(id);
+    if (found != declarations.end()) {
+      auto kind = tree.nodes[found->second].kind;
+      if (auto size = value(id, 0)) {
+        auto buffer = llvm::MemoryBuffer::getMemBufferCopy(
+            std::to_string(*size), "<constant>");
+        n.kind = "literal";
+        n.value = Text(buffer->getBuffer());
+        diag.source.AddNewSourceBuffer(std::move(buffer), {});
+      } else if (kind == "constant" || (count && kind != "size-param")) {
+        diag.error(n.span, "generic argument requires a constant integer "
+                           "expression without calls or negative values");
+        throw Failed{};
+      }
+      return;
+    }
+    for (size_t i = 0; i < n.children.size(); ++i)
+      replace(n.children[i], n.kind == "array" ? i == 0 : count);
+  }
+
+public:
+  Constants(Tree &tree, Diagnostics &diag) : tree(tree), diag(diag) {
+    std::vector<Id> places;
+    std::vector<Id> pending{tree.root};
+    while (!pending.empty()) {
+      auto id = pending.back();
+      pending.pop_back();
+      auto &n = tree.nodes[id];
+      if (n.kind == "applied" || n.kind == "insert")
+        places.push_back(id);
+      pending.insert(pending.end(), n.children.begin(), n.children.end());
+    }
+    if (places.empty())
+      return;
+    declarations = declarationsOf(tree.nodes, tree.root);
+    for (auto id : places) {
+      llvm::ArrayRef<Id> args(tree.nodes[id].children);
+      for (auto arg : tree.nodes[id].kind == "insert" ? args.drop_back() : args)
+        replace(arg, false);
+    }
+  }
+};
 // A specialized struct, with its arguments in the expanded tree.
 struct Instance {
   Text generic;
@@ -101,6 +167,21 @@ class Expander {
       child = copyBuilt(child, depth + 1);
     return push(std::move(n));
   }
+  // Equal lengths have to give one spelling and so one instance.
+  void fold(Id id) {
+    auto &n = out.nodes[id];
+    if (n.kind == "array") {
+      auto &count = out.nodes[n.children.front()];
+      if (count.kind == "binary")
+        if (auto size =
+                constantLength(out.nodes, n.children.front(), [](Id, unsigned) {
+                  return std::optional<uint64_t>();
+                }))
+          count = {"literal", literal(std::to_string(*size)), count.span, {}};
+    }
+    for (auto child : n.children)
+      fold(child);
+  }
   std::vector<Id> arguments(llvm::ArrayRef<Id> actual, unsigned depth) {
     std::vector<Id> args;
     for (auto id : actual) {
@@ -112,6 +193,7 @@ class Expander {
       args.push_back(size != substitutions.end()
                          ? copyBuilt(size->second, depth)
                          : clone(id, depth + 1));
+      fold(args.back());
     }
     return args;
   }
@@ -822,6 +904,7 @@ Tree expand(Tree tree, Diagnostics &diag, Target target) {
     if (diag.errors)
       return {};
     // Rebuild the reachable tree so generator locals never enter later passes.
+    Constants constants(tree, diag);
     Inference inference(tree, diag);
     for (unsigned round = 0;; ++round) {
       Expander expander(tree, diag);

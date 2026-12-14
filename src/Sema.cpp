@@ -29,6 +29,59 @@ std::string displayType(const std::vector<Shape> &shapes, Id t) {
     out += " " + std::string(shapes[t].trait);
   return out;
 }
+static std::optional<uint64_t> magnitude(Text s) {
+  bool hex = s.starts_with("0x");
+  if (hex)
+    s.remove_prefix(2);
+  uint64_t number;
+  auto [end, ec] =
+      std::from_chars(s.data(), s.data() + s.size(), number, hex ? 16 : 10);
+  if (ec != std::errc{} || end != s.data() + s.size())
+    return {};
+  return number;
+}
+std::optional<uint64_t>
+constantLength(const std::vector<Node> &nodes, Id id,
+               llvm::function_ref<std::optional<uint64_t>(Id, unsigned)> name,
+               unsigned depth) {
+  auto &n = nodes[id];
+  if (depth >= 256)
+    return {};
+  if (n.kind == "literal")
+    return magnitude(n.value);
+  if (n.kind == "name")
+    return name(id, depth + 1);
+  if (n.kind != "binary")
+    return {};
+  auto a = constantLength(nodes, n.children[0], name, depth + 1);
+  auto b = constantLength(nodes, n.children[1], name, depth + 1);
+  if (!a || !b)
+    return {};
+  uint64_t out = 0;
+  auto op = n.value;
+  bool bad = false;
+  if (op == "+")
+    bad = __builtin_add_overflow(*a, *b, &out);
+  else if (op == "-")
+    bad = __builtin_sub_overflow(*a, *b, &out);
+  else if (op == "*")
+    bad = __builtin_mul_overflow(*a, *b, &out);
+  else if ((op == "/" || op == "%") && *b)
+    out = op == "/" ? *a / *b : *a % *b;
+  else if (op == "<<" && *b < 64 && (*a << *b) >> *b == *a)
+    out = *a << *b;
+  else if (op == ">>" && *b < 64)
+    out = *a >> *b;
+  else if (op == "&")
+    out = *a & *b;
+  else if (op == "|")
+    out = *a | *b;
+  else if (op == "^")
+    out = *a ^ *b;
+  else
+    bad = true;
+  return bad ? std::nullopt : std::optional(out);
+}
 bool endless(const std::vector<Node> &nodes, Id loop) {
   auto &n = nodes[loop];
   auto &condition = nodes[n.children[0]];
@@ -71,17 +124,6 @@ bool pointer(Text n) { return n == "*" || n == "*mut"; }
 bool reference(Text n) { return n == "&" || n == "&mut"; }
 bool builtin(Text n) {
   return numeric(n) || n == "int" || n == "uint" || n == "bool" || n == "void";
-}
-std::optional<uint64_t> magnitude(Text s) {
-  bool hex = s.starts_with("0x");
-  if (hex)
-    s.remove_prefix(2);
-  uint64_t number;
-  auto [end, ec] =
-      std::from_chars(s.data(), s.data() + s.size(), number, hex ? 16 : 10);
-  if (ec != std::errc{} || end != s.data() + s.size())
-    return {};
-  return number;
 }
 
 class Checker {
@@ -185,62 +227,29 @@ class Checker {
         return found->second;
     return {};
   }
-  // The value of a constant expression that can size an array. Computes with 64
-  // bits and gives up on negative values. Constants themselves are evaluated
-  // with their own types later. With `global`, only module constants count.
-  std::optional<uint64_t> length(Id id, bool global = false) {
-    if (depth >= 256)
-      return {};
-    llvm::SaveAndRestore guard(depth, depth + 1);
-    auto &n = nodes[id];
-    if (n.kind == "literal")
-      return magnitude(n.value);
-    if (n.kind == "name") {
-      if (auto decl = global ? std::nullopt : lookup(n.value)) {
-        auto it = lengths.find(*decl);
-        return it == lengths.end() ? std::nullopt : std::optional(it->second);
-      }
-      auto constant = moduleConstants.find(n.value);
-      if (constant == moduleConstants.end())
-        return {};
-      // A constant that depends on itself has no value.
-      auto [it, fresh] = moduleLengths.try_emplace(n.value);
-      if (fresh) {
-        auto value = length(constant->second, true);
-        moduleLengths[n.value] = value;
-        return value;
-      }
-      return it->second;
-    }
-    if (n.kind != "binary")
-      return {};
-    auto a = length(n.children[0], global), b = length(n.children[1], global);
-    if (!a || !b)
-      return {};
-    uint64_t out;
-    auto op = n.value;
-    if (op == "+")
-      return __builtin_add_overflow(*a, *b, &out) ? std::nullopt
-                                                  : std::optional(out);
-    if (op == "-")
-      return __builtin_sub_overflow(*a, *b, &out) ? std::nullopt
-                                                  : std::optional(out);
-    if (op == "*")
-      return __builtin_mul_overflow(*a, *b, &out) ? std::nullopt
-                                                  : std::optional(out);
-    if ((op == "/" || op == "%") && *b)
-      return op == "/" ? *a / *b : *a % *b;
-    if (op == "<<" && *b < 64 && (*a << *b) >> *b == *a)
-      return *a << *b;
-    if (op == ">>" && *b < 64)
-      return *a >> *b;
-    if (op == "&")
-      return *a & *b;
-    if (op == "|")
-      return *a | *b;
-    if (op == "^")
-      return *a ^ *b;
-    return {};
+  // Constants themselves are evaluated with their own types later. With
+  // `global`, only module constants count.
+  std::optional<uint64_t> length(Id id, bool global = false,
+                                 unsigned level = 0) {
+    return constantLength(
+        nodes, id,
+        [&](Id name, unsigned level) -> std::optional<uint64_t> {
+          auto text = nodes[name].value;
+          if (auto decl = global ? std::nullopt : lookup(text)) {
+            auto it = lengths.find(*decl);
+            return it == lengths.end() ? std::nullopt
+                                       : std::optional(it->second);
+          }
+          auto constant = moduleConstants.find(text);
+          if (constant == moduleConstants.end())
+            return {};
+          // A constant that depends on itself has no value.
+          auto [it, fresh] = moduleLengths.try_emplace(text);
+          if (fresh)
+            it->second = length(constant->second, true, level);
+          return it->second;
+        },
+        level);
   }
   std::map<Text, Id> interfaces;
   bool objectSafe(Id id) {

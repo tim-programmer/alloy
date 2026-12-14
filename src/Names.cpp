@@ -450,18 +450,35 @@ Names resolveNames(const std::vector<Node> &nodes, Id root,
   Resolver(nodes, known, names).run(root);
   return names;
 }
+// Node zero means nothing found, so move the first one out of the way.
+static std::vector<Node> shift(const std::vector<Node> &nodes) {
+  std::vector<Node> shifted(1);
+  shifted.insert(shifted.end(), nodes.begin(), nodes.end());
+  for (auto &n : shifted)
+    for (auto &child : n.children)
+      ++child;
+  return shifted;
+}
+std::map<Id, Id> declarationsOf(const std::vector<Node> &nodes, Id root) {
+  std::map<Id, Id> found;
+  auto shifted = shift(nodes);
+  Names names = resolveNames(shifted, root + 1, {});
+  for (Id id = 0; id < nodes.size(); ++id) {
+    auto &n = nodes[id];
+    if (n.children.empty() && (n.kind == "name" || n.kind == "type"))
+      if (auto it = names.targets.find(n.value.data());
+          it != names.targets.end())
+        found.emplace(id, it->second - 1);
+  }
+  return found;
+}
 std::vector<Tree::Problem> checkTemplates(const std::vector<Node> &nodes,
                                           Id root, std::vector<Id> unused) {
   Names names;
   std::vector<Tree::Problem> found;
   if (unused.empty())
     return found;
-  // Node zero means nothing found, so move the first one out of the way.
-  std::vector<Node> shifted(1);
-  shifted.insert(shifted.end(), nodes.begin(), nodes.end());
-  for (auto &n : shifted)
-    for (auto &child : n.children)
-      ++child;
+  auto shifted = shift(nodes);
   for (auto &id : unused)
     ++id;
   Resolver(shifted, {}, names).check(root + 1, unused, found);
