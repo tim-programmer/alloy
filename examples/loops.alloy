@@ -18,6 +18,28 @@ leading_run :: (data: []u8) -> usize {
     return n;
 }
 
+// Whitens a buffer in place and returns the sum of the new bytes.
+// The same key restores the original contents.
+whiten :: (data: []mut u8, key: u8) -> u32 {
+    mut state := key;
+    mut sum: u32 = 0;
+    for (b in &mut data) {
+        *b ^= state;
+        sum += widen(u32, *b);
+        state = state <<< 1 ^ 0x1D;
+    }
+    return sum;
+}
+
+Channel :: struct { id: u32; level: u32; }
+// The result borrows from the caller's array.
+loudest :: (channels: &mut [3]Channel) -> &mut Channel {
+    mut best: u32 = 0;
+    for (c in &channels) { if (c.level > best) { best = c.level; } }
+    for (c in &mut channels) { if (c.level == best) { return c; } }
+    return &mut channels[0];
+}
+
 // Bits set in every nibble. Loops also run during compilation.
 nibble_table :: () -> [16]u32 {
     mut table: [16]u32 = [0; 16];
@@ -34,5 +56,21 @@ BITS :: #run nibble_table();
 #test measures_the_run :: () {
     data: [4]u8 = [7, 7, 7, 1];
     #assert(leading_run(data[..]) == 3 && leading_run(data[3..]) == 1 && leading_run(data[..0]) == 0);
+}
+#test whitening_is_reversible :: () {
+    mut data: [5]u8 = [1, 2, 3, 4, 5];
+    sum := whiten(data[mut ..], 0xA5);
+    mut now: u32 = 0;
+    for (b in &data) { now += widen(u32, *b); }
+    #assert(sum == now && data[0] == 0xA4 && sum != 15);
+    _ := whiten(data[mut ..], 0xA5);
+    for (i in 0..data.len) { #assert(data[i] != 0 && data[i] <= 5); }
+    #assert(whiten(data[mut ..0], 1) == 0);
+}
+#test mutes_the_loudest :: () {
+    mut channels := [Channel.{1, 4}, Channel.{2, 9}, Channel.{3, 7}];
+    loud := loudest(&mut channels);
+    loud.level = 0;
+    #assert(loudest(&mut channels).id == 3);
 }
 #test table_matches :: () { #assert(BITS[0] == 0 && BITS[7] == 3 && BITS[15] == 4); }

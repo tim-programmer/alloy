@@ -114,6 +114,8 @@ class Checker {
   bool waiting = false;
   // The one call that may name an async function at this moment.
   std::optional<Id> started;
+  // The slice that a loop takes of its source, only for messages.
+  std::optional<Id> iterated;
   unsigned depth = 0;
 
   Type intern(Text name, Type element = 0, uint64_t length = 0,
@@ -928,12 +930,19 @@ class Checker {
       if (!array && !slice)
         return error(id, "expected array or slice");
       if (shape.soa)
-        return error(id, "cannot slice non-contiguous #soa rows");
+        return error(id,
+                     iterated == id
+                         ? "cannot borrow #soa rows, which have no address, "
+                           "use an index range"
+                         : "cannot slice non-contiguous #soa rows");
       if (!base.place && array)
-        return error(id, "cannot slice a temporary array");
+        return error(id, iterated == id ? "cannot borrow a temporary"
+                                        : "cannot slice a temporary array");
       if (n.value == "[]mut" &&
           (array ? !base.writable : shape.name != "[]mut" || base.shared))
-        return error(id, "mutable slice requires writable storage");
+        return error(id, iterated == id
+                             ? "exclusive iteration requires writable storage"
+                             : "mutable slice requires writable storage");
       for (size_t i = 1; i <= 2; ++i) {
         auto bound = n.children[i];
         if (nodes[bound].kind == "omitted")
@@ -1256,6 +1265,13 @@ class Checker {
       pattern(n.children[i], values[fields[i]].type);
   }
   Type range(Id id) {
+    if (nodes[id].kind == "slice") {
+      iterated = id;
+      auto slice = shapes[expr(id).type];
+      return slice.element
+                 ? intern(slice.name == "[]" ? "&" : "&mut", slice.element)
+                 : 0;
+    }
     Id a = nodes[id].children[0], b = nodes[id].children[1];
     // As in a comparison, a literal bound takes the type of the other one.
     if (adaptable(a) && !adaptable(b))

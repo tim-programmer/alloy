@@ -181,7 +181,7 @@ statement   = declaration | "defer" expr ";" | "return" [expr] ";" | ("#unsafe" 
             | "#assert" "(" expr ")" ";"
             | "if" "(" expr ")" block ["else" block]
             | "while" "(" expr ")" block | ("break" | "continue") ";"
-            | "for" "(" name "in" expr ".." expr ")" block
+            | "for" "(" name "in" (expr ".." expr | "&" ["mut"] unary) ")" block
             | expr [("=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=" | "<<<=" | ">>>=") expr] ";" ;
 expr        = unary {binary unary} ;
 unary       = await | ("#run" | "~" | "-" | "!" | "*" | "&" ["mut"] | "#unsafe") unary
@@ -241,6 +241,25 @@ step never overflows, so `end` can be the largest value of its type. That
 value itself cannot be reached. Both kinds of loop work in `#run` functions
 and count toward their step limit. Loops in
 [generator blocks](generators.md) are written without parentheses.
+
+`for (x in &items)` visits the elements of a fixed array or slice in order,
+and `for (x in &mut items)` gives exclusive access to each of them. The loop
+variable is a `&T` or `&mut T` to the element in place, so nothing is copied.
+
+```alloy
+for (b in &mut data) { *b ^= key; }
+for (item in &items[1..]) { total += item.weight; }
+```
+
+The source can be an array, a slice, a reference to an array, or a part of one
+of these. It is evaluated once. All its elements stay borrowed until the loop
+ends, also after `break`. Other code in the loop can read `items` during a
+shared loop, and cannot use it during an exclusive one. Use an index range
+where the body needs the array or the position. The element follows the usual
+rules for references. It cannot be moved out of, but a function can return it
+if the source is one of its reference or slice inputs. The rows of a `#soa`
+array have no address and need an index range. Borrow a temporary array by
+giving it a name first. Loops over elements are not available in `#run`.
 
 `break;` leaves the innermost loop and `continue;` starts its next iteration.
 Both run the pending `defer` calls and destructors of every block they leave,

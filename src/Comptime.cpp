@@ -349,6 +349,8 @@ class Evaluator {
         if (result)
           return result;
       } else if (n.kind == "for") {
+        if (nodes[c[1]].kind != "range")
+          fail(child, "#run supports loops over ranges only");
         auto &range = nodes[c[1]].children;
         auto i = expr(frame, range[0]), end = expr(frame, range[1]);
         bool sign = a.types[c[0]].starts_with('i');

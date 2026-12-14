@@ -155,6 +155,8 @@
 "break;"
 "continue;"
 "for (i in 0..n) {}"
+"for (x in &a) {}"
+"for (x in &mut a) {}"
 "widen"
 "xml"
 "xml_attribute"

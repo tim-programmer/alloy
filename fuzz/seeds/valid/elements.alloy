@@ -1,0 +1,21 @@
+#shared log: u32 = 0;
+Owner :: struct { id: u32; }
+owner_drop :: (o: &mut Owner) { atomic_store(log, atomic_load(log) * 10 + o.id); }
+#impl Drop for Owner { drop = owner_drop; }
+replace :: (owners: []mut Owner) -> u32 {
+    for (o in &mut owners) {
+        if (o.id == 1) { continue; }
+        *o = Owner.{7};
+        pair := [1, 2];
+        for (p in &pair) { for (q in &pair) { if (*p == *q) { break; } } }
+        if (o.id == 7) { return 1; }
+    }
+    return 0;
+}
+#test replaces_in_place :: () {
+    if (true) {
+        mut owners := [Owner.{1}, Owner.{2}, Owner.{3}];
+        #assert(replace(owners[mut ..]) == 1 && replace(owners[mut ..0]) == 0);
+    }
+    #assert(atomic_load(log) == 2371);
+}

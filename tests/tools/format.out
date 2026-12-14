@@ -31,7 +31,7 @@ calc :: (a: i32, b: &mut i32) -> i32 {
     if (x == 1) { *b = x; } else {
         b.x = 2;
     }
-    for (i in 0..n - 1) { x += i; }
+    for (i in 0..n - 1) { x += i; } for (b in &mut data[..2]) { *b = 0; }
     while (a < b) { x += 1; if (x == 3) { continue; }
 
         y >>= 2; }

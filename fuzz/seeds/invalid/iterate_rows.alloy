@@ -1,0 +1,3 @@
+// error: cannot borrow #soa rows, which have no address, use an index range
+Row :: struct { x: u8; y: u32; }
+f :: (rows: &#soa [4]Row) { for (row in &rows) { } }

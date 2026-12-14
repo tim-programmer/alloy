@@ -425,8 +425,17 @@ class BorrowChecker {
         if (c.size() == 3)
           block(loans, c[2]);
       } else if (n.kind == "for") {
-        visit(loans, c[1]);
-        block(loans, c[2]);
+        auto inner = loans;
+        // All elements stay borrowed until the loop ends, so the parents of
+        // a borrow taken from the loop variable are always known.
+        if (auto loan = visit(loans, c[1])) {
+          auto element = a.shapes[a.shapes[a.typeIds[c[0]]].element].name;
+          if (element.starts_with("&") || element == "[]" || element == "[]mut")
+            error(c[1], "nested reference borrowing is unsupported");
+          inner[c[0]] = *loan;
+          pinned.insert(c[0]);
+        }
+        block(inner, c[2]);
       } else if (n.kind == "unsafe" || n.kind == "scope" ||
                  n.kind == "critical")
         block(loans, c[0]);

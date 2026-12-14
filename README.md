@@ -71,7 +71,8 @@ calls. Run tests only from sources you trust.
 ## Check borrows and handle errors
 
 The [borrow example](examples/borrows.alloy) updates disjoint fields and
-slices. [Loops](examples/loops.alloy) shows loop control. [Events](examples/events.alloy) shows exhaustive pattern matching.
+slices. [Loops](examples/loops.alloy) covers integer ranges
+and changes a byte buffer in place. [Events](examples/events.alloy) shows exhaustive pattern matching.
 [Sensor readings](examples/results.alloy) uses `Result`, `Option` and `?`
 with scope cleanup on success and failure.
 

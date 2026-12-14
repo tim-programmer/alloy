@@ -832,10 +832,26 @@ class Parser {
       auto item = node(p, "item", name());
       expect("in");
       auto source = pos;
-      std::vector<Id> bounds{expression()};
-      expect("..");
-      bounds.push_back(expression());
-      auto range = node(source, "range", {}, std::move(bounds));
+      auto range = expression();
+      auto &borrow = tree.nodes[range];
+      if (eat(".."))
+        range = node(source, "range", {}, {range, expression()});
+      else if (borrow.kind == "unary" &&
+               (borrow.value == "&" || borrow.value == "&mut")) {
+        // The loop borrows all elements at once, like a whole slice.
+        borrow.kind = "slice";
+        borrow.value = borrow.value == "&" ? "[]" : "[]mut";
+        // In &mut items[1..3] the borrow applies to that part as well.
+        auto &items = tree.nodes[borrow.children.front()];
+        if (items.kind == "slice" && borrow.value == "[]mut")
+          items.value = "[]mut";
+        for (int bound = 0; bound < 2; ++bound) {
+          auto omitted = node(source, "omitted");
+          tree.nodes[range].children.push_back(omitted);
+        }
+      } else
+        diag.error(borrow.span, "a loop needs a range such as 0..n or borrowed "
+                                "elements such as &items or &mut items");
       expect(")");
       return node(start, "for", {}, {item, range, repeated(Loop::Runtime)});
     }

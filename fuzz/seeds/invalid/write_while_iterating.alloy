@@ -1,0 +1,2 @@
+// error: access conflicts with an active borrow
+f :: () { mut a: [2]u8 = [1, 2]; for (x in &a) { a[0] = 2; if (*x == 1) { break; } } }

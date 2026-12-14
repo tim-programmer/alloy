@@ -352,6 +352,10 @@ bound :: (n: u32, value: u32) -> u32 { atomic_store(order, atomic_load(order) * 
         # The bounds are not evaluated again, so their borrow ends before the body.
         self.run_tool("check", "-", text=get % "for (_ in 0..get(p)) { x = 2; }")
         self.rejects(get % "for (_ in 0..get(p)) { x = 2; _ := get(p); }", "active borrow")
+        # Reached again only through continue, and not at all after break.
+        again = get % "for (i in 0..3) { if (i == 1) { _ := get(p); } x = 2; continue; }"
+        self.rejects(again, "active borrow")
+        self.run_tool("check", "-", text=again.replace("continue", "break"))
         for text, reason in [
             ("for (i in 0..3) { i = 2; }", "cannot modify an immutable location"),
             ("for (i in 0..3) { i := 2; }", "duplicate declaration of 'i'"),
@@ -397,6 +401,195 @@ FOUND: u64 : #run find();
 #test same :: () { #assert(TABLE[5] == 9 && TABLE[6] == 0 && edges() == EDGES && find() == FOUND); }
 """)
         self.rejects("f :: () -> u32 { for (_ in 0..200000) { } return 1; } X :: #run f();", "evaluation limit")
+
+
+BUFFER = """
+Packet :: struct { id: u32; data: [100]u32; }
+mask :: (data: []mut u8, key: u8) -> u32 {
+    mut sum: u32 = 0;
+    for (b in &mut data) { *b ^= key; sum += widen(u32, *b); }
+    return sum;
+}
+total :: (packets: &[4]Packet) -> u32 {
+    mut sum: u32 = 0;
+    for (p in &packets) { sum += p.id + p.data[3]; }
+    return sum;
+}
+find :: (packets: []mut Packet, id: u32) -> &mut Packet {
+    for (p in &mut packets) { if (p.id == id) { return p; } }
+    return &mut packets[0];
+}
+"""
+
+
+class Elements(Base):
+    def test_sources(self):
+        self.body("""
+    mut data: [4]u8 = [1, 2, 3, 4];
+    for (b in &mut data) { *b *= 2; }
+    for (b in &mut data[1..2]) { *b += 1; }
+    for (b in &mut data[mut 2..3]) { *b += 1; }
+    #assert(data[0] == 2 && data[1] == 5 && data[2] == 7 && data[3] == 8);
+    #assert(sum(data[..]) == 22 && sum(data[4..]) == 0 && sum("ab") == 195);
+    #assert(mask(data[mut 2..], 0xFF) == 248 + 247);
+    for (_ in &mut data[2..2]) { #assert(false); }
+    mut text: u8 = 0;
+    for (b in &"az") { text = *b; }
+    for (b in &TABLE) { text += *b; }
+    #assert(text == 122 + 9);
+    mut grid: [2][3]u8 = [[1, 2, 3], [4, 5, 6]];
+    for (row in &mut grid) { for (cell in &mut row) { if (*cell == 5) { break; } *cell = 0; } }
+    #assert(grid[0][2] == 0 && grid[1][0] == 0 && grid[1][1] == 5 && grid[1][2] == 6);
+    mut box := Box.{[1, 2], 5};
+    for (v in &mut box.values) { if (box.limit == 5) { continue; } *v = 9; }
+    for (v in &mut box.values) { *v += 1; }
+    #assert(box.values[0] == 2 && box.values[1] == 3);
+""", """
+TABLE: [2]u8 = [4, 5];
+Box :: struct { values: [2]u8; limit: u8; }
+sum :: (data: []u8) -> u32 { mut n: u32 = 0; for (b in &data) { n += widen(u32, *b); } return n; }
+""" + BUFFER)
+
+    def test_large_elements(self):
+        self.body("""
+    mut packets := [Packet.{1, [1; 100]}, Packet.{2, [2; 100]}, Packet.{3, [3; 100]}, Packet.{4, [4; 100]}];
+    #assert(total(&packets) == 20);
+    found := find(packets[mut ..], 3);
+    found.id = 30;
+    for (p in &mut packets) { if (p.id == 30) { p.data[3] = 0; } }
+    #assert(total(&packets) == 44);
+""", BUFFER)
+
+    def test_source_once(self):
+        self.body("""
+    mut data: [8]u8 = [1; 8];
+    mut n: u32 = 0;
+    for (b in &mut data[start()..6]) { *b = 2; n += 1; }
+    #assert(n == 5 && atomic_load(calls) == 1 && data[0] == 1 && data[5] == 2 && data[6] == 1);
+""", """
+#shared calls: u32 = 0;
+start :: () -> usize { _ := atomic_add(calls, 1); return 1; }
+""")
+
+    def test_owners(self):
+        self.body("""
+    if (true) {
+        mut owners := [Owner.{1}, Owner.{2}, Owner.{3}];
+        for (o in &mut owners) {
+            defer note(0);
+            if (o.id == 2) { *o = Owner.{7}; continue; }
+            if (o.id == 1) { o.id = 4; }
+        }
+    }
+    #assert(taken() == 200374);
+""", OWNER)
+
+    def test_protected_and_tasks(self):
+        self.passes("""
+#executor(1);
+#shared sum: u32 = 0;
+State :: struct { queue: [3]u32; }
+#protected state: State = State.{[0; 3]};
+fill :: () { critical { mut n: u32 = 0; for (slot in &mut state.queue) { n += 1; *slot = n; } } }
+#async worker :: () {
+    mut own: [3]u32 = [1, 2, 4];
+    for (v in &mut own) { await yield(); *v *= 2; if (*v == 8) { break; } await yield(); }
+    for (v in &own) { _ := atomic_add(sum, *v); }
+}
+#test resumes :: () {
+    fill();
+    _ := task_spawn(worker());
+    while (task_poll()) {}
+    #assert(atomic_load(sum) == 14);
+    critical { for (slot in &state.queue) { _ := atomic_add(sum, *slot); } }
+    #assert(atomic_load(sum) == 20);
+}
+""")
+        self.rejects("""
+#protected state: [2]u32 = [0; 2];
+poke :: () { critical { state[0] = 1; } }
+f :: () { critical { for (_ in &state) { poke(); } } }
+""", "call can reach protected state that is still borrowed")
+
+    def test_generic(self):
+        self.passes("""
+#generic(T: type, N: usize)
+fill :: (items: &mut [N]T, value: T) { for (item in &mut items) { *item = value; } }
+#test t :: () { mut a: [3]u8 = [0; 3]; v: u8 = 7; fill(&mut a, v); for (x in &a) { #assert(*x == 7); } }
+""")
+        self.rejects("#generic(item: type) f :: (v: []item) { for (item in &v) { } } #insert f(u8) as g;",
+                     "local shadows generic parameter")
+
+    def test_checks(self):
+        active = "access conflicts with an active borrow"
+        for body, reason in [
+            ("for (x in &a) { a[0] = 1; }", active),
+            ("for (x in &a) { a[0] = 1; _ := *x; }", active),
+            ("for (x in &mut a) { _ := a[0]; *x = 1; }", active),
+            ("for (x in &mut a) { for (y in &a) { *x = *y; } }", active),
+            ("for (x in &mut a) { use(a[mut ..]); }", active),
+            ("p := &a[0]; for (x in &mut a) { *x = *p; }", active),
+            ("p := &a[0]; for (x in &mut a) { *x = 1; } _ := *p;", active),
+            ("for (x in &a) { *x = 1; }", "cannot modify an immutable location"),
+            ("for (x in &mut a) { x = &mut a[0]; }", "cannot modify an immutable location"),
+            ("for (x in &mut a) { set(x); set(x); }", "use of moved value"),
+            ("for (x in a) { }", "a loop needs a range such as 0..n or borrowed elements"),
+            ("for (x in a[..]) { }", "a loop needs a range such as 0..n or borrowed elements"),
+            ("n := 3; for (x in &n) { }", "expected array or slice"),
+            ("for (x in &[1, 2]) { }", "cannot borrow a temporary"),
+            ("for (x in &made()) { }", "cannot borrow a temporary"),
+            ("for (x in &mut a[..][..]) { }", "mutable slice requires writable storage"),
+            ("b := [1, 2]; for (x in &mut b) { }", "exclusive iteration requires writable storage"),
+            ("for (x in &a) { x := 1; }", "duplicate declaration of 'x'"),
+            ("for (x in &x) { }", "unknown name 'x'"),
+        ]:
+            self.rejects("use :: (_: []mut u8) { } set :: (x: &mut u8) { *x = 1; } made :: () -> [2]u8 { return [1, 2]; }"
+                         "f :: () { mut a: [3]u8 = [1, 2, 3]; " + body + " }", reason)
+        pair = "Pair :: struct { x: u32; y: u32; } "
+        self.rejects(pair + "f :: () { rows := #soa [Pair.{1, 2}]; for (r in &rows) { } }",
+                     "cannot borrow #soa rows, which have no address, use an index range")
+        self.passes(pair + "#test t :: () { rows := #soa [Pair.{1, 2}, Pair.{3, 4}]; mut n: u32 = 0;"
+                    "for (i in 0..rows.len) { n += rows[i].y; } #assert(n == 6); }")
+        self.rejects(pair + "take :: (_p: Pair) { } f :: () { a := [Pair.{1, 2}]; for (p in &a) { take(*p); } }",
+                     "cannot move out of a field, index or dereference")
+        self.rejects(OWNER + "f :: () { mut a := [Owner.{1}]; for (o in &mut a) { take(*o); } }",
+                     "cannot move out of a field, index or dereference")
+        self.rejects(OWNER + "eat :: (_a: [1]Owner) { } f :: () { a := [Owner.{1}]; for (o in &a) { eat(a); break; } }", active)
+        # Nothing outlives the array.
+        self.rejects("f :: () -> &u8 { a: [2]u8 = [1, 2]; for (x in &a) { return x; } return &a[0]; }",
+                     "reference return needs one reference input")
+        self.rejects("f :: (p: &u8) -> &u8 { a: [2]u8 = [1, 2]; for (x in &a) { return x; } return p; }",
+                     "reference escapes function")
+        self.rejects("f :: (v: []& u8) { for (x in &v) { } }", "nested reference")
+        self.rejects("f :: () -> u32 { a: [1]u32 = [1]; for (_ in &a) { } return 1; } X :: #run f();",
+                     "#run supports loops over ranges only")
+
+    def test_accepts(self):
+        for body in ["for (x in &a) { _ := a[0] + *x; for (y in &a) { _ := *y; } }",
+                     "for (_ in &a) { } a[0] = 1;",
+                     "for (x in &mut a) { if (*x == 1) { break; } } a[0] = 1;",
+                     "for (x in &mut a[..1]) { a[2] = 1; *x = 1; }",
+                     "for (x in &mut a) { set(&mut *x); set(x); }",
+                     "p := &a[0]; _ := *p; for (x in &mut a) { *x = 1; }"]:
+            self.run_tool("check", "-", text="set :: (x: &mut u8) { *x = 1; } f :: () { mut a: [3]u8 = [1, 2, 3]; " + body + " }")
+
+    def test_ir(self):
+        """Elements are reached through their address, whatever their size."""
+        for target in ([], [m33]):
+            ir = self.run_tool("ir", *target, "-", text=BUFFER).stdout
+            self.assertNotRegex(ir, r"(load|store) (%Packet|\[)")
+            self.assertNotRegex(ir, r"alloca (%Packet|\[)")
+            self.assertNotRegex(ir, r"@(memcpy|memset|memmove|malloc|llvm\.mem)")
+            loop = ir[ir.index("@mask("):].split("\n}")[0]
+            # The element pointer is the only address computed, with no bounds check.
+            self.assertEqual(loop.count("getelementptr"), 1)
+            self.assertNotIn("icmp ugt", loop)
+
+    def test_embedded(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for level in ("-O0", "-Os"):
+                self.run_tool("object", m33, level, "-", Path(tmp) / "loop.o", text=BUFFER)
+                self.assertGreater((Path(tmp) / "loop.o").stat().st_size, 0)
 
 
 if __name__ == "__main__":

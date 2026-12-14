@@ -164,8 +164,9 @@ struct Session {
       return 10;
     if (k == "constant")
       return 14;
-    if (k == "binding" || k == "mut" || k == "item" || k == "param" || k == "mut-param" ||
-        k == "shared" || k == "protected" || k == "register" || k == "event")
+    if (k == "binding" || k == "mut" || k == "item" || k == "param" ||
+        k == "mut-param" || k == "shared" || k == "protected" ||
+        k == "register" || k == "event")
       return 13;
     return 0;
   }

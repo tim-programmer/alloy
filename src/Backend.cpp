@@ -2330,17 +2330,32 @@ class Backend {
         scope = di->createLexicalBlock(scope, p.file, p.line, p.column);
         locate(id);
       }
-      auto &range = nodes[c[1]].children;
-      auto first = expr(range[0]), last = expr(range[1]);
-      auto index = variable(c[0]);
-      b.CreateStore(first, index);
-      place(c[0], index);
+      auto &range = nodes[c[1]];
+      Value *data = nullptr, *first, *last;
+      AllocaInst *index;
+      if (range.kind == "range") {
+        first = expr(range.children[0]);
+        last = expr(range.children[1]);
+        index = variable(c[0]);
+        b.CreateStore(first, index);
+        place(c[0], index);
+      } else {
+        auto source = view(range.children[0]);
+        data = source.data;
+        last = b.CreateZExtOrTrunc(source.size, b.getIntNTy(a.pointerBits()));
+        first = ConstantInt::get(last->getType(), 0);
+        index = scratch(last->getType());
+        b.CreateStore(first, index);
+      }
       bool sign = a.types[c[0]].starts_with('i');
       auto body = label("body"), step = label("step"), end = label("end");
       b.CreateCondBr(sign ? b.CreateICmpSLT(first, last)
                           : b.CreateICmpULT(first, last),
                      body, end);
       b.SetInsertPoint(body);
+      if (data)
+        bind(c[0], b.CreateGEP(lowerType(id, a.shapes[a.typeIds[c[0]]].element),
+                               data, b.CreateLoad(last->getType(), index)));
       repeated(c[2], step, end);
       b.SetInsertPoint(step);
       // The index is below the end here, so this cannot overflow.
