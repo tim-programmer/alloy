@@ -9,6 +9,26 @@
 #include <string>
 
 namespace alloy {
+std::string displayType(const std::vector<Shape> &shapes, Id t) {
+  std::string out;
+  while (shapes[t].element) {
+    auto s = shapes[t];
+    if (s.soa)
+      out += "#soa ";
+    if (s.name == "[]<fixed>")
+      out += "[" + std::to_string(s.length) + "]";
+    else {
+      out += s.name;
+      if (s.name.ends_with("mut"))
+        out += " ";
+    }
+    t = s.element;
+  }
+  out += shapes[t].name;
+  if (dynamicRef(shapes[t].name))
+    out += " " + std::string(shapes[t].trait);
+  return out;
+}
 namespace {
 // Structural types share a stable index. Zero propagates prior errors.
 using Type = size_t;
@@ -126,26 +146,7 @@ class Checker {
       shapes.push_back(shape);
     return it->second;
   }
-  std::string display(Type t) const {
-    std::string out;
-    while (shapes[t].element) {
-      auto s = shapes[t];
-      if (s.soa)
-        out += "#soa ";
-      if (s.name == "[]<fixed>")
-        out += "[" + std::to_string(s.length) + "]";
-      else {
-        out += s.name;
-        if (s.name.ends_with("mut"))
-          out += " ";
-      }
-      t = s.element;
-    }
-    out += shapes[t].name;
-    if (dynamicRef(shapes[t].name))
-      out += " " + std::string(shapes[t].trait);
-    return out;
-  }
+  std::string display(Type t) const { return displayType(shapes, t); }
   Value error(Id id, const std::string &msg) {
     auto &n = nodes[id];
     diag.error(n.kind == "name" ? n.value : n.span, msg);
@@ -1030,11 +1031,17 @@ class Checker {
       analysis.computed[id] = variants.at(t).at(tag);
       return {hint, false, false, true};
     }
-    if (!analysis.sums.contains(t))
-      return error(id, "variant requires a union or enum context");
+    // Keep the expected type of a wrong variant, so that editors can list the
+    // right ones.
+    if (!analysis.sums.contains(t)) {
+      error(id, "variant requires a union or enum context");
+      return {variants.contains(t) ? hint : 0};
+    }
     auto &cases = analysis.sums.at(t);
-    if (!cases.contains(tag))
-      return error(id, "unknown union variant");
+    if (!cases.contains(tag)) {
+      error(id, "unknown union variant");
+      return {hint};
+    }
     auto variant = cases.at(tag);
     if (bool(arg) != bool(variant.payload))
       return error(id, "wrong union payload count");

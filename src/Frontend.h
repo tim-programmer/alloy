@@ -116,6 +116,8 @@ struct Shape {
   Text trait = {};
   auto operator<=>(const Shape &) const = default;
 };
+// Spells a structural type the way the source does.
+std::string displayType(const std::vector<Shape> &shapes, Id type);
 enum class Target { Host, CortexM33, CortexM4, RV32IM };
 int languageServer(Target target);
 struct Variant {

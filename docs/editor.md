@@ -23,13 +23,20 @@ a list of declarations and `:lua vim.lsp.buf.format()` to format the file.
 
 ## Scope
 
-Clients can request hover and definitions for resolved names, completion
-of declarations and common keywords, document symbols, and formatting of
-whole documents. Files without errors also show [lints](tools.md#lints) as
-warnings, each with its rule name as the code. The server
-checks the edited file on open and change, using unsaved buffers for
-existing Alloy imports. Changes to a dependency are reflected on the
-next request or edit to its importer. Diagnostics from dependencies show
-the originating location in the message. Incomplete code uses a fallback
-list of declaration names. Generated declarations and C imports may lack
-a navigable source location. Files must use local Unix file URIs.
+Clients can request hover and definitions for resolved names, struct
+fields, variants and trait methods, completion, document symbols, and
+formatting of whole documents. After a dot, completion lists the members
+of what comes before it, also while the statement is unfinished.
+Elsewhere it lists declarations and common keywords. Generic functions
+without an instance are not type checked, so there a member is only
+known if the types leading to it are written down. Values inside `#run`
+and `#meta` have no members to list.
+
+Files without errors also show [lints](tools.md#lints) as warnings, each
+with its rule name as the code. The server checks the edited file on
+open and change, using unsaved buffers for existing Alloy imports.
+Changes to a dependency are reflected on the next request or edit to its
+importer. Diagnostics from dependencies show the originating location in
+the message. Incomplete code uses a fallback list of declaration names.
+Generated declarations and C imports may lack a navigable source
+location. Files must use local Unix file URIs.
