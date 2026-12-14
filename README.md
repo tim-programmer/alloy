@@ -69,7 +69,9 @@ helpers it calls. Failures include the test name and, for assertions and
 checked arithmetic, a source diagnostic. Later tests still run. A failed
 suite exits with status 1. A file without tests reports zero tests and
 succeeds. Tests execute native code on your host, including any foreign
-calls. Run tests only from sources you trust.
+calls. Run tests only from sources you trust. With a FRDM-MCXN947 connected,
+`alloyc test --board=frdm-mcxn947` runs them
+[on the board](docs/projects.md#tests-on-a-board) instead.
 
 ## Check borrows and handle errors
 

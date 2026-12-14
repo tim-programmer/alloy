@@ -13,6 +13,14 @@ returns, replaced values and cancelled tasks. Every seed in `invalid` names its
 expected error in the first line, and `syntax` holds code that only has to parse. For all of them the tests
 also format twice and repeat diagnostics or compare cached and clean objects.
 
+`tests/board.py` checks [tests on a board](projects.md#tests-on-a-board) with a
+stand-in for the debug server that keeps memory and registers but runs no
+code. With a FRDM-MCXN947 connected, this also runs real tests on it:
+
+```sh
+python3 tests/board.py build/alloyc --hardware
+```
+
 ## Fuzzing
 
 The fuzz targets need Clang and have a build directory of their own. They are

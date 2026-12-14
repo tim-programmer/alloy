@@ -149,6 +149,8 @@ struct Folded {
 struct CompileCache;
 struct Analysis {
   CompileCache *cache = nullptr;
+  // Serial number of the debug probe for tests on a board, if one was chosen.
+  Text probe;
   Text optimization;
   bool debug = false;
   std::vector<TypeLayout> layouts;
@@ -301,6 +303,15 @@ bool lower(const Tree &tree, const Analysis &analysis, Diagnostics &diag,
 // Compiles a module with Clang, or runs it as a test with lli.
 int execute(llvm::Module &module, const Analysis &analysis, bool testing,
             Text output);
+// The object of one test for a board. A failing check reports the number of
+// its message. A test that only works on the host gives a reason instead.
+struct BoardTest {
+  int status = 0;
+  std::vector<std::string> messages = {};
+  std::string skipped = {};
+};
+int testOnBoard(const Analysis &analysis, const std::vector<Text> &names,
+                llvm::function_ref<BoardTest(size_t, Text)> compile);
 int generate(const Tree &tree, const Analysis &analysis, Diagnostics &diag,
              Text mode, Text output);
 } // namespace alloy

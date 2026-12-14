@@ -11,10 +11,14 @@ using namespace alloy;
 extern "C" size_t LLVMFuzzerMutate(uint8_t *data, size_t size, size_t max);
 
 namespace alloy {
-// Replaces src/Run.cpp and src/Imports.cpp. Reaching one of these is a bug in
-// its own right.
+// Replaces src/Run.cpp, src/Board.cpp and src/Imports.cpp. Reaching one of
+// these is a bug in its own right.
 int execute(llvm::Module &, const Analysis &, bool, Text) { std::abort(); }
 int runTool(const std::vector<std::string> &, bool *) { std::abort(); }
+int testOnBoard(const Analysis &, const std::vector<Text> &,
+                llvm::function_ref<BoardTest(size_t, Text)>) {
+  std::abort();
+}
 std::vector<std::string> compilerOptions(std::string, Text, bool, Target) {
   std::abort();
 }

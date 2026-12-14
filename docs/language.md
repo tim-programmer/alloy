@@ -107,7 +107,8 @@ test runner emits test bodies, and it does not run the program entry point.
 Inside a test, `#assert(expr);` evaluates a boolean
 expression once at runtime. A false result fails that test immediately.
 Reaching the end of the body or executing `return;` succeeds. Ordinary
-mutability and `#unsafe` rules apply throughout the test.
+mutability and `#unsafe` rules apply throughout the test. Tests run on the host
+or [on a board](projects.md#tests-on-a-board).
 
 ## Host execution
 

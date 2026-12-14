@@ -10,7 +10,7 @@ endif()
 find_package(LLVM REQUIRED CONFIG)
 find_package(LibXml2 REQUIRED)
 message(STATUS "LLVM ${LLVM_PACKAGE_VERSION}")
-add_executable(alloyc src/main.cpp src/Diagnostics.cpp src/Packages.cpp src/Lsp.cpp src/Names.cpp src/Size.cpp src/Format.cpp src/Files.cpp src/Lint.cpp src/Doc.cpp src/Cache.cpp src/Stack.cpp src/Project.cpp src/Imports.cpp src/Expand.cpp src/Generator.cpp src/Lexer.cpp src/Parser.cpp src/Sema.cpp src/Ownership.cpp src/Borrow.cpp src/Calls.cpp src/Comptime.cpp src/Backend.cpp src/Run.cpp)
+add_executable(alloyc src/main.cpp src/Diagnostics.cpp src/Packages.cpp src/Lsp.cpp src/Names.cpp src/Size.cpp src/Format.cpp src/Files.cpp src/Lint.cpp src/Doc.cpp src/Cache.cpp src/Stack.cpp src/Project.cpp src/Imports.cpp src/Expand.cpp src/Generator.cpp src/Lexer.cpp src/Parser.cpp src/Sema.cpp src/Ownership.cpp src/Borrow.cpp src/Calls.cpp src/Comptime.cpp src/Backend.cpp src/Run.cpp src/Board.cpp)
 find_library(ALLOY_CLANG NAMES clang HINTS ${LLVM_LIBRARY_DIRS} REQUIRED)
 target_link_libraries(alloyc PRIVATE ${ALLOY_CLANG} LibXml2::LibXml2)
 target_compile_features(alloyc PRIVATE cxx_std_23)
@@ -31,7 +31,7 @@ if(ALLOY_FUZZ)
   endif()
   set(ALLOY_FUZZ_FLAGS -fsanitize=fuzzer-no-link,address,undefined
     -fno-sanitize-recover=undefined -fno-omit-frame-pointer -g -O1)
-  # Run.cpp, Project.cpp and Imports.cpp are left out on purpose. Without them
+  # Run.cpp, Board.cpp, Project.cpp and Imports.cpp are left out on purpose. Without them
   # the targets can neither start programs nor import files.
   add_library(alloy_fuzz STATIC src/Diagnostics.cpp src/Lexer.cpp src/Parser.cpp
     src/Files.cpp src/Format.cpp src/Lint.cpp src/Expand.cpp src/Generator.cpp
@@ -86,6 +86,8 @@ if(BUILD_TESTING)
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/size.py $<TARGET_FILE:alloyc>)
   add_test(NAME flash COMMAND Python3::Interpreter
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/flash.py $<TARGET_FILE:alloyc>)
+  add_test(NAME board COMMAND Python3::Interpreter
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/board.py $<TARGET_FILE:alloyc>)
   add_test(NAME debug COMMAND Python3::Interpreter
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/debug.py $<TARGET_FILE:alloyc>)
   add_test(NAME project COMMAND Python3::Interpreter

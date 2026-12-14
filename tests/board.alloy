@@ -1,0 +1,55 @@
+// Run with `python3 tests/board.py build/alloyc --hardware`. The first letter
+// of a name tells the expected outcome: f fails and s is skipped.
+#register(rw, 0xE000E010) TICK_CONTROL: u32;
+#register(rw, 0xE000E014) TICK_LOAD: u32;
+#register(rw, 0xE000E018) TICK_VALUE: u32;
+#register(ro, 0xE000ED00) CPUID: u32;
+#register(rw, 0xE000E100) ENABLE: u32;
+#register(rw, 0xE000E200) PEND: u32;
+#register(ro, 0x10FFFFF0) NOTHING: u32;
+#foreign "C" {
+    enable_interrupts :: ();
+    wait_interrupt :: ();
+}
+#shared ticks: u32 = 40;
+#interrupt(15) SysTick_Handler :: () { atomic_add(ticks, 1); }
+deep :: (n: u32) -> u32 {
+    mut a: [64]u32 = [0; 64];
+    a[n & 63] = n;
+    if (n == 0) { return a[0]; }
+    return deep(n - 1) + a[n & 63];
+}
+
+#test target_sizes :: () { #assert(size_of(usize) == 4 && size_of(&u32) == 4); }
+#test real_registers :: () {
+    id := #unsafe reg_load(CPUID);
+    #assert((id & 0xFFF0) == 0xD210);
+}
+#test timer_interrupt :: () {
+    #assert(atomic_load(ticks) == 40);
+    #unsafe {
+        reg_store(TICK_LOAD, 9999);
+        reg_store(TICK_VALUE, 0);
+        reg_store(TICK_CONTROL, 7);
+        enable_interrupts();
+        while (atomic_load(ticks) < 45) { wait_interrupt(); }
+    }
+}
+#test memory_is_fresh :: () { #assert(atomic_load(ticks) == 40); }
+#test uses_stack :: () { #assert(deep(100) == 5050); }
+#test f_assertion :: () { x: u32 = 3; #assert(x == 4); }
+#test f_overflow :: () { mut x: u8 = 250; for (i in 0..10) { x += 1; } }
+#test f_trap :: () { #trap("on purpose"); }
+#test f_recursion :: () { #assert(deep(100000) == 1); }
+#test f_fault :: () { x := #unsafe reg_load(NOTHING); #assert(x == 1); }
+#test f_stray_interrupt :: () {
+    #unsafe {
+        reg_store(ENABLE, 8);
+        reg_store(PEND, 8);
+        enable_interrupts();
+    }
+    while (true) {}
+}
+#test f_hang :: () { while (true) {} }
+#test s_simulated :: () { simulate_interrupt(SysTick_Handler, 1); }
+#test recovers :: () { #assert(deep(10) == 55); }

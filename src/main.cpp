@@ -281,7 +281,8 @@ int main(int argc, char **argv) {
       ++first;
       continue;
     }
-    if (mode == "project" && option.starts_with("--board=")) {
+    if ((mode == "project" || mode == "test") &&
+        option.starts_with("--board=")) {
       if (!options.board.empty() || option != "--board=frdm-mcxn947") {
         llvm::errs() << "expected a single --board=frdm-mcxn947\n";
         return 2;
@@ -295,7 +296,8 @@ int main(int argc, char **argv) {
       ++first;
       continue;
     }
-    if (mode == "project" && option.starts_with("--probe=")) {
+    if ((mode == "project" || mode == "test") &&
+        option.starts_with("--probe=")) {
       auto serial = option.substr(8);
       if (!options.probe.empty() || serial.empty() ||
           serial.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ"
@@ -321,11 +323,16 @@ int main(int argc, char **argv) {
     }
     target = Target::CortexM33;
   }
-  if ((options.flash && options.board.empty()) ||
-      (!options.flash && !options.probe.empty())) {
-    llvm::errs() << "--flash requires --board and --probe requires --flash\n";
+  if (mode == "test" ? options.board.empty() && !options.probe.empty()
+                     : (options.flash && options.board.empty()) ||
+                           (!options.flash && !options.probe.empty())) {
+    llvm::errs() << (mode == "test"
+                         ? "--probe requires --board\n"
+                         : "--flash requires --board and --probe requires "
+                           "--flash\n");
     return 2;
   }
+  bool onBoard = mode == "test" && !options.board.empty();
   if (mode == "size" && first + 1 == argc && !debug &&
       options.optimization.empty() && target == Target::Host)
     return reportSize(argv[first], argv[first], options.budget) ? 0 : 1;
@@ -357,11 +364,11 @@ int main(int argc, char **argv) {
                              : !cross && argc >= first + 2;
   else if (argc == first + 1)
     valid = mode == "ir" ||
-            (!debug && (mode == "expand" || mode == "check" ||
+            (!debug && (mode == "expand" || mode == "check" || onBoard ||
                         (!cross && (mode == "test" || mode == "tokens" ||
                                     mode == "parse" || mode == "ast"))));
-  if (!valid ||
-      (!options.optimization.empty() && !writes && mode != "project")) {
+  if (!valid || (!options.optimization.empty() && !writes &&
+                 mode != "project" && !onBoard)) {
     llvm::errs()
         << "usage: alloyc project [-g] [-OLEVEL] [--size] [--stack] "
            "[--no-cache] [--explain-cache] "
@@ -380,6 +387,8 @@ int main(int argc, char **argv) {
            "       alloyc stack [--max-stack=N] [--max-tasks=N] [assumptions] "
            "[--json=PATH] <firmware.elf>\n"
            "       alloyc {test|parse|ast|tokens} <file.alloy|->\n"
+           "       alloyc test --board=frdm-mcxn947 [--probe=SERIAL] "
+           "[-OLEVEL] <file.alloy|->\n"
            "       alloyc ir [-g] [--target=TRIPLE] <file.alloy|->\n"
            "       alloyc {check|expand} [--target=TRIPLE] <file.alloy|->\n"
            "       alloyc object [-g] [-OLEVEL] [--depfile=PATH] [cache] "
@@ -531,6 +540,7 @@ int main(int argc, char **argv) {
       auto analysis = check(tree, diag, target);
       analysis.debug = debug;
       analysis.optimization = options.optimization;
+      analysis.probe = options.probe;
       if (diag.errors)
         return 1;
       if (!checkLinkInputs())

@@ -134,6 +134,61 @@ succeed. The driver uses `/opt/linkserver/LinkServer` by default. Set
 [board guide](../examples/frdm-mcxn947/README.md#internal-flash-boot)
 before replacing firmware.
 
+## Tests on a board
+
+```sh
+build/alloyc test --board=frdm-mcxn947 examples/math.alloy
+build/alloyc test --board=frdm-mcxn947 --probe=SERIAL -Oz examples/math.alloy
+```
+
+This runs the `#test` functions of a file on a connected FRDM-MCXN947 and
+prints the same report as on the host. It needs Clang, LLD and LinkServer, found
+as for programming above, and no GDB. `--probe` chooses one of several boards.
+The default level is `-O2`, as for firmware. `build_test` in a project always
+uses the host.
+
+Each test is linked and loaded into RAM as an image of its own, so it starts
+with fresh memory even if the test before failed. Flash is never written. Up to
+384 KiB of RAM hold its code, data and stack. After the last test a reset
+starts the program in flash again.
+
+Registers are real, and every `#interrupt` handler of the file is in the vector
+table. Interrupts are masked when a test starts. Enable them with the foreign
+function `enable_interrupts`. `wait_interrupt`, `memory_barrier` and
+`dma_address` are there as well, as in the
+[board examples](../examples/frdm-mcxn947/README.md). A test that needs another
+C function fails to link.
+
+```alloy
+#foreign "C" {
+    enable_interrupts :: ();
+    wait_interrupt :: ();
+}
+// With the SysTick registers declared as in examples/frdm-mcxn947/board.alloy.
+#shared ticks: u32 = 0;
+#interrupt(15) SysTick_Handler :: () { atomic_add(ticks, 1); }
+
+#test timer_runs :: () {
+    #unsafe {
+        reg_store(TICK_LOAD, 9999);
+        reg_store(TICK_VALUE, 0);
+        reg_store(TICK_CONTROL, 7);
+        enable_interrupts();
+        while (atomic_load(ticks) < 5) { wait_interrupt(); }
+    }
+}
+```
+
+Besides failed checks, the report tells a hard fault with its address, a stack
+overflow, an interrupt without a handler, and a test without a result after ten
+seconds. The board only sends a number, so messages take no space in RAM.
+
+| Difference from the host | Effect |
+|---|---|
+| `simulate_interrupt`, `simulate_mask` and `simulate_pending` | The test is skipped |
+| Registers that a test expects to work like memory | The test fails or faults. Keep such tests for the host |
+| Peripherals, clocks and pins | Keep their settings until the last test is done. Only SysTick and interrupts are stopped between tests, so a test has to stop its own DMA transfers, which could write into the memory of the next one |
+
 ## Optimization and firmware budgets
 
 ```sh

@@ -41,6 +41,11 @@ class Backend {
   BasicBlock *returnBlock = nullptr;
   bool testing = false;
   bool entry = false;
+  // Tests on the host simulate registers and interrupts.
+  bool simulating() const { return testing && a.target == Target::Host; }
+  struct HostOnly {};
+  // What went wrong at each check of a test on a board.
+  std::vector<std::string> messages;
   // An async function becomes one function that runs until its next
   // suspension. It receives its frame and whether to abandon the call, and
   // returns true once the frame is no longer in use.
@@ -269,7 +274,7 @@ class Backend {
   BasicBlock *label(StringRef name) {
     return BasicBlock::Create(context, name, fn);
   }
-  // Only test modules contain this host-side failure path. Render the
+  // Only test modules contain this failure path. Render the
   // diagnostic here while the compiler still owns the original source.
   void testFailure(Id id, StringRef reason) {
     auto span = nodes[id].span;
@@ -279,6 +284,14 @@ class Backend {
     raw_string_ostream message(text);
     diag.source.PrintMessage(message, start, SourceMgr::DK_Error, reason,
                              {SMRange(start, end)}, {}, false);
+    if (!simulating()) {
+      auto report = module.getOrInsertFunction("alloy_test_failed",
+                                               b.getVoidTy(), b.getInt32Ty());
+      b.CreateCall(report, {b.getInt32(messages.size())});
+      b.CreateUnreachable();
+      messages.push_back(std::move(text));
+      return;
+    }
     auto write = module.getOrInsertFunction(
         "write", b.getInt64Ty(), b.getInt32Ty(), b.getPtrTy(), b.getInt64Ty());
     b.CreateCall(write, {b.getInt32(2), b.CreateGlobalString(text),
@@ -1186,7 +1199,7 @@ class Backend {
     return maskModel;
   }
   void preempt() {
-    if (!testing)
+    if (!simulating())
       return;
     if (!preemption)
       preemption =
@@ -1251,6 +1264,8 @@ class Backend {
                                 ? b.CreateLoad(b.getInt32Ty(), hostMask())
                                 : readMask(false),
                             b.getInt32(0));
+    if (!simulating())
+      throw HostOnly{};
     if (n.value == "simulate_mask") {
       auto masked = b.CreateZExt(expr(c[0]), b.getInt32Ty());
       auto store = b.CreateStore(masked, hostMask());
@@ -1849,7 +1864,7 @@ class Backend {
     auto address = a.registers.at(decl).address;
     auto t = type(decl);
     Value *ptr;
-    if (testing) {
+    if (simulating()) {
       auto &mock = mocks[address];
       if (!mock)
         mock = new GlobalVariable(module, b.getInt32Ty(), false,
@@ -2585,7 +2600,7 @@ class Backend {
       fn->addFnAttr(Attribute::OptimizeForSize);
     if (a.optimization == "-Oz")
       fn->addFnAttr(Attribute::MinSize);
-    entry = a.target == Target::Host && fn->getName() == "main";
+    entry = (testing || a.target == Target::Host) && fn->getName() == "main";
     locals.clear();
     dropFlags.clear();
     unsigned hidden = fn->hasStructRetAttr() ? 1 : 0;
@@ -2700,9 +2715,14 @@ public:
           std::string *code = nullptr) {
     testing = mode == "test";
     try {
-      if (testing)
+      if (testing) {
         declare(test);
-      else {
+        // A test on a board can enable any interrupt.
+        if (!simulating())
+          for (Id id : nodes[tree.root].children)
+            if (nodes[id].kind == "interrupt")
+              vectorEntry(nodes[id].children.front());
+      } else {
         for (Id id : nodes[tree.root].children) {
           auto &n = nodes[id];
           if ((n.kind == "binding" || n.kind == "mut" ||
@@ -2762,7 +2782,18 @@ public:
       module.print(outs(), nullptr);
       return 0;
     }
-    return execute(module, a, testing, output);
+    return execute(module, a, simulating(), output);
+  }
+  // Compiles one test for a board.
+  BoardTest boardTest(const Tree &tree, Id test, Text output) {
+    BoardTest result;
+    try {
+      result.status = run(tree, "test", output, test);
+    } catch (HostOnly &) {
+      result.skipped = "simulated interrupts need a test on the host";
+    }
+    result.messages = std::move(messages);
+    return result;
   }
 };
 } // namespace
@@ -2803,6 +2834,15 @@ int generate(const Tree &tree, const Analysis &analysis, Diagnostics &diag,
              Text mode, Text output) {
   if (mode != "test")
     return Backend(tree, analysis, diag).run(tree, mode, output);
+  if (analysis.target != Target::Host) {
+    std::vector<Text> names;
+    for (auto test : analysis.tests)
+      names.push_back(tree.nodes[test].value);
+    return testOnBoard(analysis, names, [&](size_t i, Text object) {
+      return Backend(tree, analysis, diag)
+          .boardTest(tree, analysis.tests[i], object);
+    });
+  }
   size_t failed = 0;
   for (auto test : analysis.tests) {
     int result = Backend(tree, analysis, diag).run(tree, mode, output, test);
