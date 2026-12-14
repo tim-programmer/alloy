@@ -849,6 +849,7 @@ storage and require no allocation.
 | [ring](../std/ring.alloy) | A [first-in, first-out queue](collections.md#ring) with a fixed capacity |
 | [crc](../std/crc.alloy) | `crc32` over a byte slice, and `crc32_start`, `crc32_add` and `crc32_finish` for data in pieces |
 | [io](../std/io.alloy) | `ByteSource` and `ByteSink` traits for [nonblocking byte streams](streams.md) |
+| [frame](../std/frame.alloy) | A [codec for messages](streams.md#frames) of up to 64 bytes with a length and CRC |
 | [hal](../std/hal.alloy) | `OutputPin` and `SerialPort` traits for [portable drivers](hal.md), and `serial_write` |
 | [svd](../std/svd.alloy) | `svd_registers` [generates registers](svd.md) from a CMSIS-SVD file at compile time |
 | [timer](../std/timer.alloy) | `sleep` for [tasks](async.md), and `timer_advance` for a periodic interrupt |

@@ -1,0 +1,224 @@
+//! Framed messages in a byte stream, with fixed storage.
+//!
+//! A frame is `A5 5A`, a length byte of 0 to 64, that many payload bytes and
+//! the CRC-32 of length and payload, most significant byte first.
+#import "bits.alloy";
+#import "crc.alloy";
+#import "io.alloy";
+
+/// The largest payload in bytes.
+FRAME_MAX_PAYLOAD: u8 : 64;
+/// The bytes of a frame around its payload.
+FRAME_OVERHEAD: u8 : 7;
+_FRAME_SYNC_FIRST: u8 : 0xA5;
+_FRAME_SYNC_SECOND: u8 : 0x5A;
+
+_FramePart :: enum u8 { SyncFirst, SyncSecond, Length, Payload, Checksum }
+
+FrameEvent :: enum u8 {
+    /// More bytes are needed.
+    Partial,
+    /// `frame_payload` returns the content of a valid frame.
+    Ready,
+    /// The length was above the maximum. The frame is skipped.
+    TooLong,
+    /// The checksum was wrong. The frame is skipped.
+    BadChecksum,
+    /// The source has no byte at the moment. Progress is kept.
+    WouldBlock,
+    /// The source failed, and a partial frame was discarded.
+    Failed,
+}
+
+/// Finds frames in a stream, one byte at a time.
+#opaque FrameDecoder :: struct {
+    payload: [64]u8;
+    part: _FramePart;
+    length: u8;
+    // Bytes of the current payload or checksum so far.
+    position: u8;
+    crc: u32;
+    received: u32;
+    ready: bool;
+}
+
+frame_decoder :: () -> FrameDecoder {
+    return FrameDecoder.{[0; 64], .SyncFirst, 0, 0, 0, 0, false};
+}
+
+/// Forgets a partial frame and looks for the next marker.
+frame_reset :: (d: &mut FrameDecoder) {
+    d.part = .SyncFirst;
+    d.ready = false;
+}
+
+/// True after the first marker byte until the frame ends. Bytes that stop
+/// arriving in this state call for a `frame_reset`.
+frame_started :: (d: &FrameDecoder) -> bool { return d.part != .SyncFirst; }
+
+/// The content of the frame last reported as `Ready`, until the next byte is
+/// added. Empty at any other time.
+frame_payload :: (d: &FrameDecoder) -> []u8 {
+    if (!d.ready) { return d.payload[..0]; }
+    return d.payload[..d.length];
+}
+
+/// Adds one byte. Returns `Partial`, `Ready`, `TooLong` or `BadChecksum`.
+frame_add :: (d: &mut FrameDecoder, byte: u8) -> FrameEvent {
+    d.ready = false;
+    match (d.part) {
+        .SyncFirst => {
+            if (byte == _FRAME_SYNC_FIRST) { d.part = .SyncSecond; }
+        },
+        .SyncSecond => {
+            // A repeated first byte can still begin the marker.
+            if (byte == _FRAME_SYNC_SECOND) { d.part = .Length; }
+            if (byte != _FRAME_SYNC_SECOND && byte != _FRAME_SYNC_FIRST) { d.part = .SyncFirst; }
+        },
+        .Length => {
+            if (byte > FRAME_MAX_PAYLOAD) {
+                // The byte can itself begin a marker.
+                d.part = .SyncFirst;
+                if (byte == _FRAME_SYNC_FIRST) { d.part = .SyncSecond; }
+                return .TooLong;
+            }
+            d.length = byte;
+            d.position = 0;
+            d.crc = crc32_add(crc32_start(), byte);
+            d.part = .Payload;
+            if (byte == 0) { d.part = .Checksum; }
+        },
+        .Payload => {
+            d.payload[d.position] = byte;
+            d.crc = crc32_add(d.crc, byte);
+            d.position += 1;
+            if (d.position == d.length) {
+                d.position = 0;
+                d.part = .Checksum;
+            }
+        },
+        .Checksum => {
+            d.received = (d.received << 8) | widen(u32, byte);
+            d.position += 1;
+            if (d.position == 4) {
+                d.part = .SyncFirst;
+                if (d.received != crc32_finish(d.crc)) { return .BadChecksum; }
+                d.ready = true;
+                return .Ready;
+            }
+        },
+    }
+    return .Partial;
+}
+
+/// Takes up to `limit` bytes from a source and stops early at the end of a
+/// frame. `Partial` means that the limit was reached.
+#generic(S: ByteSource)
+frame_receive :: (d: &mut FrameDecoder, source: &mut S, limit: u32) -> FrameEvent {
+    mut left := limit;
+    while (left > 0) {
+        left -= 1;
+        match (source_read(&mut *source)) {
+            .Byte(byte) => {
+                event := frame_add(&mut *d, byte);
+                if (event != .Partial) { return event; }
+            },
+            .WouldBlock => { return .WouldBlock; },
+            .Failed => {
+                frame_reset(&mut *d);
+                return .Failed;
+            },
+        }
+    }
+    return .Partial;
+}
+
+FrameSend :: enum u8 {
+    /// The limit was reached with bytes left to send.
+    Partial,
+    /// Nothing is left to send.
+    Done,
+    /// The sink takes no byte at the moment. Progress is kept.
+    WouldBlock,
+    /// The sink failed. Progress is kept, so cancel or try again.
+    Failed,
+}
+
+/// One frame on its way out. It keeps a copy of the payload.
+#opaque FrameEncoder :: struct {
+    payload: [64]u8;
+    length: u8;
+    // Bytes of the whole frame that were sent.
+    position: u8;
+    crc: u32;
+    active: bool;
+}
+
+frame_encoder :: () -> FrameEncoder { return FrameEncoder.{[0; 64], 0, 0, 0, false}; }
+
+/// Begins a frame. Returns false and changes nothing if the previous frame is
+/// not finished or the payload is too long.
+frame_begin :: (e: &mut FrameEncoder, payload: []u8) -> bool {
+    if (e.active || payload.len > e.payload.len) { return false; }
+    e.length = 0;
+    for (byte in &payload) {
+        e.payload[e.length] = *byte;
+        e.length += 1;
+    }
+    e.position = 0;
+    e.crc = crc32_start();
+    e.active = true;
+    return true;
+}
+
+/// True until the last byte of the frame was sent.
+frame_active :: (e: &FrameEncoder) -> bool { return e.active; }
+
+/// Gives up the rest of the frame. If part of it was sent, the receiver sees a
+/// truncated frame.
+frame_cancel :: (e: &mut FrameEncoder) { e.active = false; }
+
+/// The byte to send next, or `.None` without an active frame. Call
+/// `frame_advance` once it was sent.
+frame_next :: (e: &FrameEncoder) -> Option(u8) {
+    if (!e.active) { return .None; }
+    if (e.position == 0) { return .Some(_FRAME_SYNC_FIRST); }
+    if (e.position == 1) { return .Some(_FRAME_SYNC_SECOND); }
+    if (e.position == 2) { return .Some(e.length); }
+    index := e.position - 3;
+    if (index < e.length) { return .Some(e.payload[index]); }
+    shift := 24 - 8 * widen(u32, index - e.length);
+    return .Some(low_byte(crc32_finish(e.crc) >> shift));
+}
+
+/// Moves on to the following byte.
+frame_advance :: (e: &mut FrameEncoder) {
+    if (!e.active) { return; }
+    if (e.position == 2) { e.crc = crc32_add(e.crc, e.length); }
+    if (e.position > 2 && e.position - 3 < e.length) {
+        e.crc = crc32_add(e.crc, e.payload[e.position - 3]);
+    }
+    e.position += 1;
+    if (e.position == e.length + FRAME_OVERHEAD) { e.active = false; }
+}
+
+/// Sends up to `limit` bytes of the frame.
+#generic(S: ByteSink)
+frame_send :: (e: &mut FrameEncoder, sink: &mut S, limit: u32) -> FrameSend {
+    mut left := limit;
+    while (true) {
+        match (frame_next(&*e)) {
+            .None => { return .Done; },
+            .Some(byte) => {
+                if (left == 0) { return .Partial; }
+                left -= 1;
+                match (sink_write(&mut *sink, byte)) {
+                    .Done => { frame_advance(&mut *e); },
+                    .WouldBlock => { return .WouldBlock; },
+                    .Failed => { return .Failed; },
+                }
+            },
+        }
+    }
+    return .Done;
+}
