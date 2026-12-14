@@ -3,3 +3,5 @@
 /compile_commands.json
 /examples/resources/build/
 __pycache__/
+/examples/freertos/kernel/
+/examples/freertos/build/

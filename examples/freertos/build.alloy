@@ -1,0 +1,8 @@
+// Needs a copy of the FreeRTOS kernel, see README.md.
+#run {
+    board := "../frdm-mcxn947/";
+    port := "kernel/portable/GCC/ARM_CM33_NTZ/non_secure";
+    build_firmware("main.alloy", "freertos", board + "blink_start.S", board + "blink.ld",
+        "rtos.c", "runtime.c", "kernel/tasks.c", "kernel/queue.c", "kernel/list.c", port + "/port.c", port + "/portasm.c",
+        "include", "kernel/include", port);
+}

@@ -1,0 +1,17 @@
+// The task that the firmware and the test share.
+#c_import "rtos.h";
+
+// The kernel counts time in this interrupt. It switches tasks in SVC_Handler
+// and PendSV_Handler, which the startup code finds by their names.
+#interrupt(15) tick :: () { #unsafe SysTick_Handler(); }
+
+// Sends 1, 2, 3 and so on, ten times a second. Tasks never return.
+measure_task :: (_argument: *mut void) {
+    mut count: u32 = 0;
+    while (true) {
+        #unsafe rtos_delay(100);
+        count += 1;
+        // Drops the count if the other task is this far behind.
+        #unsafe { _ := counts_send(count, 0); }
+    }
+}

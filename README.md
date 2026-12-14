@@ -146,6 +146,12 @@ build/alloyc test examples/telemetry/model.alloy
 build/alloyc project --target=thumbv8m.main-none-eabi telemetry.build.alloy
 ```
 
+## Combine with C firmware
+
+Projects can [add C files](docs/projects.md#c-files-in-firmware), assembly and
+libraries to an image. [The FreeRTOS example](examples/freertos/README.md) runs
+two Alloy tasks on the FRDM-MCXN947, with tests on the board.
+
 ## Generate a lookup table
 
 [The squares example](examples/tables.alloy) fills a fixed array in a loop

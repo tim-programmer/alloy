@@ -1,0 +1,42 @@
+// Two tasks on FreeRTOS. One sends numbers, the other one shows each on the
+// red LED and the serial port of the FRDM-MCXN947.
+#import "measure.alloy";
+#import "../frdm-mcxn947/hal.alloy";
+
+write_count :: (uart: &mut BoardUart, count: u32) -> bool {
+    mut text: [12]u8 = [0; 12];
+    mut first: usize = 10;
+    text[10] = 13;
+    text[11] = 10;
+    mut rest := count;
+    while (true) {
+        first -= 1;
+        text[first] = narrow(u8, 48 + rest % 10);
+        rest /= 10;
+        if (rest == 0) { break; }
+    }
+    return serial_write(&mut *uart, text[first..12], 100000) == 12 - first;
+}
+
+// Only this task uses the hardware, so it owns the handles. The tick is too
+// fast until the clock is set up here.
+display :: () -> Result(bool, BoardError) {
+    clocks := clocks_open()?;
+    mut led := led_open(&clocks)?;
+    mut uart := uart_open(&clocks)?;
+    if (serial_write(&mut uart, "Alloy on FreeRTOS\r\n", 100000) != 19) { return .Ok(false); }
+    mut count: u32 = 0;
+    while (true) {
+        if (#unsafe counts_receive(&mut count, 1000)) {
+            led_toggle(&mut led);
+            if (!write_count(&mut uart, count)) { return .Ok(false); }
+        }
+    }
+}
+
+display_task :: (_argument: *mut void) {
+    _ := display();
+    #trap("the display stopped");
+}
+
+firmware :: (_status: &mut u32) { #unsafe rtos_start(); }

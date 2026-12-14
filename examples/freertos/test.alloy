@@ -1,0 +1,74 @@
+// Tests on the board, with the kernel and the real measure task.
+#import "measure.alloy";
+#import "../../std/time.alloy";
+
+#register(wo, 0x50000228) CLOCK_SET2: u32;
+#register(rw, 0x50044014) CLOCK_SELECT: u32;
+#register(ro, 0x50044010) CLOCK_STATUS: u32;
+#register(rw, 0x50000380) AHB_DIV: u32;
+// Counts cycles, independently of the kernel.
+#register(rw, 0xE000EDFC) DEBUG_CONTROL: u32;
+#register(rw, 0xE0001000) CYCLE_CONTROL: u32;
+#register(ro, 0xE0001004) CYCLES: u32;
+
+#foreign "C" { pass_test :: (); }
+
+TEST_COUNTS: u32 : 1;
+TEST_TIME: u32 : 2;
+#shared selected: u32 = 0;
+
+// 12 MHz, as the configuration of the kernel says.
+clock_12mhz :: () {
+    #unsafe {
+        reg_store(CLOCK_SET2, 0x04000000);
+        reg_store(CLOCK_SELECT, (reg_load(CLOCK_SELECT) & 0xF0FFFFFF) | 0x02000000);
+        while ((reg_load(CLOCK_STATUS) & 0x0F000000) != 0x02000000) {}
+        reg_store(AHB_DIV, 0);
+        while ((reg_load(AHB_DIV) & 0x800000FF) != 0) {}
+    }
+}
+
+receive :: () -> u32 {
+    mut count: u32 = 0;
+    if (!(#unsafe counts_receive(&mut count, 1000))) { #trap("no count within a second"); }
+    return count;
+}
+
+// Takes the place of the task in main.alloy. The body of a test does not go on
+// once the kernel runs, so this one decides.
+display_task :: (_argument: *mut void) {
+    test := atomic_load(selected);
+    if (test == TEST_COUNTS) {
+        first: u32 = 1;
+        for (count in first..6) { if (receive() != count) { #trap("wrong count"); } }
+    }
+    if (test == TEST_TIME) {
+        _ := receive();
+        start := #unsafe reg_load(CYCLES);
+        for (_ in 0..5) { _ := receive(); }
+        cycles := (#unsafe reg_load(CYCLES)) - start;
+        // Half a second at 12 MHz, with a tick of tolerance.
+        if (cycles < 5988000 || cycles > 6012000) { #trap("wrong time"); }
+    }
+    #unsafe pass_test();
+}
+
+run_kernel :: (test: u32) {
+    clock_12mhz();
+    #unsafe {
+        reg_store(DEBUG_CONTROL, reg_load(DEBUG_CONTROL) | 0x01000000);
+        reg_store(CYCLE_CONTROL, reg_load(CYCLE_CONTROL) | 1);
+    }
+    atomic_store(selected, test);
+    #unsafe rtos_start();
+}
+
+#test counts_arrive_in_order :: () {
+    run_kernel(TEST_COUNTS);
+    #trap("the kernel did not start");
+}
+
+#test delays_take_their_time :: () {
+    run_kernel(TEST_TIME);
+    #trap("the kernel did not start");
+}
