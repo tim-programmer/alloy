@@ -72,7 +72,7 @@ for `while (true)`.
 - Floats default to `f64`. An `f` suffix selects `f32`. An unsuffixed float can
   also take an expected `f32` type. Typed numeric values require matching
   types. There is no automatic widening or narrowing. Use
-  [`widen` and `narrow`](#convert-integers).
+  [`widen` and `narrow`](#convert-numbers).
 - Strings have type `[]u8`. The literal `null` needs a raw pointer context.
   A pointer to `void` is permitted but cannot be dereferenced.
 - The checker accepts literals, constants and supported unary and binary
@@ -901,21 +901,26 @@ storage and require no allocation.
 Field operations, big-endian reads and reload calculations return
 `Option(u32)` to report invalid requests.
 
-### Convert integers
+### Convert numbers
 
 ```alloy
 word := widen(u32, byte);
 low := narrow(u8, word & 0xFF);
-total: i32 = widen(i32, sample) * gain;    // sample: i16
+total: i32 = widen(i32, sample) * gain;    // sample: i16 or u16
+volts: f32 = widen(f32, sample) * 0.1;
+count := narrow(u32, total);               // traps if negative
 ```
 
 Both keep the value. `widen` cannot fail. `narrow` traps if the value does not
-fit, and in `#run` it fails compilation. They work with signed and with unsigned
-integers, but cannot change one into the other. The
-destination of `widen` must be at least as wide as the source on the selected
-target, and that of `narrow` at most as wide. The optimizer removes the check if
-it can see that the value fits, as above. `low_byte(word)` is short for the
-second line.
+fit, and in `#run` it fails compilation.
+
+`widen` takes a destination that holds every value of the source on the
+selected target: a wider integer, an unsigned integer in a wider signed one, an
+integer of up to 16 bits in `f32` or up to 32 bits in `f64`, and `f32` in `f64`.
+`narrow` works between integers, signed or not, and its destination is at most
+as wide as the source. To go from `i8` to `u32`, widen to `i32` first. There are
+no conversions that round. The optimizer removes the check if it can see that
+the value fits, as above. `low_byte(word)` is short for the second line.
 
 ## Reflection
 

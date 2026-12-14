@@ -290,14 +290,26 @@ class Evaluator {
     if (n.kind == "widen") {
       auto value = expr(frame, c[1]);
       auto bits = width(id, a.types[id]);
-      return scalar(a.types[id].starts_with('i') ? value.sextOrTrunc(bits)
-                                                 : value.zextOrTrunc(bits));
+      bool sign = a.types[c[1]].starts_with('i');
+      if (floating(id)) {
+        bool exact;
+        Float out =
+            floating(c[1]) ? Float(format(c[1]), value) : Float(format(id));
+        if (floating(c[1]))
+          out.convert(format(id), Float::rmNearestTiesToEven, &exact);
+        else
+          out.convertFromAPInt(value, sign, Float::rmNearestTiesToEven);
+        return scalar(out.bitcastToAPInt());
+      }
+      return scalar(sign ? value.sextOrTrunc(bits) : value.zextOrTrunc(bits));
     }
     if (n.kind == "narrow") {
       auto value = expr(frame, c[1]);
-      auto bits = width(id, a.types[id]);
-      bool sign = a.types[id].starts_with('i');
-      if ((sign ? value.getSignificantBits() : value.getActiveBits()) > bits)
+      auto from = a.types[c[1]], to = a.types[id];
+      auto bits = width(id, to);
+      if (from.starts_with('i') && to.starts_with('i')
+              ? value.getSignificantBits() > bits
+              : value.ugt(narrowLimit(from, value.getBitWidth(), to, bits)))
         fail(id, "value does not fit in narrower type");
       return scalar(value.zextOrTrunc(bits));
     }

@@ -1132,14 +1132,23 @@ class Checker {
         return {};
       auto to = shapes[dst].name, from = shapes[src.type].name;
       std::string op(n.kind);
+      bool sign = from.front() == 'i';
+      if (!narrow && floating(to) && numeric(from)) {
+        unsigned exact = to == "f32" ? 24 : 53;
+        if (floating(from) ? bits(from) > bits(to) : bits(from) - sign > exact)
+          return error(id, "widen requires a type that represents every " +
+                               std::string(from) + " exactly");
+        return {dst, false, false, src.constant};
+      }
       if (!integer(to) || !integer(from))
         return error(id, op + " requires integers");
-      if (to.front() != from.front())
-        return error(id, op + " cannot change between signed and unsigned "
-                              "integers");
-      if (narrow ? bits(to) > bits(from) : bits(to) < bits(from))
-        return error(id, narrow ? "narrow requires a type without widening"
-                                : "widen requires a type without narrowing");
+      if (narrow && bits(to) > bits(from))
+        return error(id, "narrow requires a type without widening");
+      if (!narrow && sign && to.front() == 'u')
+        return error(id, "widen cannot keep negative values in an unsigned "
+                         "integer, use narrow");
+      if (!narrow && bits(to) < bits(from) + (to.front() != from.front()))
+        return error(id, "widen requires a type without narrowing");
       return {dst, false, false, src.constant};
     }
     if (n.kind == "propagate") {

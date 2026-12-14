@@ -39,10 +39,18 @@ sources = {
     "else while": ("f :: (a: bool) { if (a) {} else while (a) {} }", "expected '{'"),
     "long chain": ("f :: (a: bool) { if (a) {}" + " else if (a) {}" * 400 + " }", "nesting limit exceeded"),
     "narrow to wider": ("f :: (x: u32) -> u64 { return narrow(u64, x); }", "without widening"),
-    "narrow to unsigned": ("f :: (x: i32) -> u8 { return narrow(u8, x); }", "between signed and unsigned"),
+    "narrow to wider unsigned": ("f :: (x: i8) -> u32 { return narrow(u32, x); }", "without widening"),
+    "narrow to float": ("f :: (x: f64) -> f32 { return narrow(f32, x); }", "requires integers"),
     "narrow signed to wider": ("f :: (x: i32) -> i64 { return narrow(i64, x); }", "without widening"),
     "widen signed to narrower": ("f :: (x: i32) -> i16 { return widen(i16, x); }", "without narrowing"),
-    "widen to signed": ("f :: (x: u8) -> i32 { return widen(i32, x); }", "between signed and unsigned"),
+    "widen to unsigned": ("f :: (x: i8) -> u32 { return widen(u32, x); }", "cannot keep negative values"),
+    "widen to signed of equal size": ("f :: (x: u32) -> i32 { return widen(i32, x); }", "without narrowing"),
+    "widen to float": ("f :: (x: i32) -> f32 { return widen(f32, x); }", "represents every i32 exactly"),
+    "widen to double": ("f :: (x: u64) -> f64 { return widen(f64, x); }", "represents every u64 exactly"),
+    "widen float down": ("f :: (x: f64) -> f32 { return widen(f32, x); }", "represents every f64 exactly"),
+    "widen bool to float": ("f :: (x: bool) -> f32 { return widen(f32, x); }", "requires integers"),
+    "negative at compile time": ("X :: #run narrow(u32, f()); f :: () -> i32 { return -1; }",
+                                 "value does not fit in narrower type"),
     "length in a circle": ("A :: B; B :: A; f :: (x: [A]u8) {}", length),
     "growing circle": ("A :: B + B; B :: A + A; f :: (x: [A]u8) {}", length),
     "negative length": ("A :: 3; f :: (x: [A - 4]u8) {}", length),
@@ -95,6 +103,27 @@ class Syntax(unittest.TestCase):
             source = f"#test t :: () {{ x: i32 = {value}; #assert(widen(i32, narrow(i8, x)) == x); }}"
             output = self.run_tool("test", "-", text=source, code=code)
             self.assertEqual("value does not fit in narrower type" in output, code == 1)
+        # At run time and at compile time, for every pair of types at the edges.
+        limits = {f"{s}{b}": (-(1 << b - 1) if s == "i" else 0, (1 << b - (s == "i")) - 1)
+                  for s in "iu" for b in (8, 16, 32, 64)}
+        good, bad = [], []
+        for source, (low, high) in limits.items():
+            for to, (least, most) in limits.items():
+                if int(to[1:]) > int(source[1:]):
+                    continue
+                for x in {low, -1, 0, 1, least - 1, least, most, most + 1, high}:
+                    if low <= x <= high:
+                        (good if least <= x <= most else bad).append((source, to, x))
+        functions = "".join(f"{a}_{b} :: (x: {a}) -> {b} {{ return narrow({b}, x); }}\n"
+                            for a in limits for b in limits if int(b[1:]) <= int(a[1:]))
+        checks = "".join(f"#assert({a}_{b}({x}) == {x}); K{i}: {b} : #run {a}_{b}({x}); #assert(K{i} == {x});\n"
+                         for i, (a, b, x) in enumerate(good))
+        self.assertIn("1 passed", self.run_tool("test", "-", text=f"{functions}#test t :: () {{ {checks} }}"))
+        traps = "".join(f"#test t{i} :: () {{ {a}_{b}({x}); }}\n" for i, (a, b, x) in enumerate(bad))
+        output = self.run_tool("test", "-", text=functions + traps, code=1)
+        self.assertIn(f"0 passed, {len(bad)} failed", output)
+        for a, b, x in bad:
+            self.assertIn("does not fit", self.run_tool("check", "-", code=1, text=f"{functions}X :: #run {a}_{b}({x});"))
         # usize has the width of the target.
         source = "f :: (x: u64) -> usize { return narrow(usize, x); }"
         self.assertNotIn("icmp", self.run_tool("ir", "-", text=source))
@@ -108,9 +137,21 @@ class Syntax(unittest.TestCase):
             LOW: i8 : #run narrow(i8, widen(i32, narrow(i16, AT_BUILD)));
             same :: (x: i32) -> i32 { return widen(i32, narrow(i32, x)); }
             size :: (x: i32) -> isize { return widen(isize, x); }
+            mixed :: (x: u8) -> i16 { return widen(i16, x); }
+            small :: (x: i16) -> f32 { return widen(f32, x); }
+            large :: (x: u32) -> f64 { return widen(f64, x); }
+            double :: (x: f32) -> f64 { return widen(f64, x); }
+            MIXED: i16 : #run mixed(255);
+            SMALL: f32 : #run small(-32768);
+            LARGE: f64 : #run large(0xFFFFFFFF);
+            DOUBLE: f64 : #run double(0.1f);
             #test t :: () {
                 #assert(wide(-5) == -5 && wide(127) == 127 && AT_BUILD == -5 && LOW == -5);
                 #assert(same(-7) == -7 && size(-7) == -7);
+                #assert(mixed(255) == 255 && MIXED == 255);
+                #assert(small(-32768) == -32768.0 && SMALL == -32768.0);
+                #assert(large(0xFFFFFFFF) == 4294967295.0 && LARGE == 4294967295.0);
+                #assert(double(0.1f) == DOUBLE && DOUBLE != 0.1 && double(0.5f) == 0.5);
             }
         """
         self.assertIn("1 passed", self.run_tool("test", "-", text=source))

@@ -2093,22 +2093,31 @@ class Backend {
       forget(id);
       return b.CreateLoad(type(id), locals.at(decl));
     }
-    bool sign = a.types[id].starts_with('i');
-    if (n.kind == "widen")
-      return sign ? b.CreateSExtOrTrunc(expr(c[1]), type(id))
-                  : b.CreateZExtOrTrunc(expr(c[1]), type(id));
+    if (n.kind == "widen") {
+      auto x = expr(c[1]);
+      auto to = type(id);
+      bool sign = a.types[c[1]].starts_with('i');
+      if (x->getType()->isFloatingPointTy())
+        return b.CreateFPExt(x, to);
+      if (to->isFloatingPointTy())
+        return sign ? b.CreateSIToFP(x, to) : b.CreateUIToFP(x, to);
+      return sign ? b.CreateSExtOrTrunc(x, to) : b.CreateZExtOrTrunc(x, to);
+    }
     if (n.kind == "narrow") {
       auto x = expr(c[1]);
-      unsigned from = x->getType()->getIntegerBitWidth();
-      unsigned to = type(id)->getIntegerBitWidth();
+      auto from = a.types[c[1]], to = a.types[id];
+      unsigned width = x->getType()->getIntegerBitWidth();
+      unsigned bits = type(id)->getIntegerBitWidth();
       auto result = b.CreateTrunc(x, type(id));
       // A signed value fits if extending the result gives it back.
-      if (to < from)
-        guard(
-            id,
-            sign ? b.CreateICmpNE(b.CreateSExt(result, x->getType()), x)
-                 : b.CreateICmpUGT(x, b.getInt(APInt::getLowBitsSet(from, to))),
-            "value does not fit in narrower type");
+      if (from.starts_with('i') && to.starts_with('i')) {
+        if (bits < width)
+          guard(id, b.CreateICmpNE(b.CreateSExt(result, x->getType()), x),
+                "value does not fit in narrower type");
+      } else if (auto limit = narrowLimit(from, width, to, bits);
+                 !limit.isAllOnes())
+        guard(id, b.CreateICmpUGT(x, b.getInt(limit)),
+              "value does not fit in narrower type");
       return result;
     }
     if (n.kind == "atomic")

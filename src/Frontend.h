@@ -212,6 +212,14 @@ std::optional<uint64_t>
 constantLength(const std::vector<Node> &nodes, Id id,
                llvm::function_ref<std::optional<uint64_t>(Id, unsigned)> name,
                unsigned depth = 0);
+// The largest value that `narrow` accepts, for a comparison without sign. That
+// also rejects negative values, except between signed integers.
+inline llvm::APInt narrowLimit(Text from, unsigned width, Text to,
+                               unsigned bits) {
+  bits -= to.starts_with('i');
+  return llvm::APInt::getLowBitsSet(
+      width, std::min(bits, width - from.starts_with('i')));
+}
 // Whether a `while` only ends by leaving the function: its condition is the
 // literal true, and no break belongs to it.
 bool endless(const std::vector<Node> &nodes, Id loop);
