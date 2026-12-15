@@ -42,6 +42,11 @@ sources = {
     "narrow to wider unsigned": ("f :: (x: i8) -> u32 { return narrow(u32, x); }", "without widening"),
     "narrow to float": ("f :: (x: f64) -> f32 { return narrow(f32, x); }", "requires integers"),
     "trunc of two": ("f :: (x: f32) -> f32 { return trunc(x, x); }", "trunc takes one argument"),
+    "other C function": ('#foreign "C" { round :: (x: i32) -> i32; } f :: () -> i32 { return round(1); }',
+                         "call requires #unsafe"),
+    "round of a bool": ("f :: (x: bool) { _ := round(x); }", "round requires f32 or f64"),
+    "pointer named like a builtin": ("f :: (floor: *(f64) -> f64) -> f64 { return #unsafe floor(0.5); }",
+                                     "to call the function pointer write (floor)(...), as floor(x) rounds a float"),
     "trunc of an integer": ("f :: (x: i32) -> i32 { return trunc(x); }", "trunc requires f32 or f64"),
     "narrow signed to wider": ("f :: (x: i32) -> i64 { return narrow(i64, x); }", "without widening"),
     "widen signed to narrower": ("f :: (x: i32) -> i16 { return widen(i16, x); }", "without narrowing"),
@@ -147,10 +152,15 @@ static uint64_t next(void) { state ^= state << 13; state ^= state >> 7; state ^=
 """]
         checks = []
         for f, ctype, word, cut in (("f32", "float", "uint32_t", "truncf"), ("f64", "double", "uint64_t", "trunc")):
-            alloy.append(f"#export cut_{f} :: (x: {f}) -> {f} {{ return trunc(x); }}")
-            c.append(f"{ctype} cut_{f}({ctype});")
-            checks.append(f"{{ {ctype} a = cut_{f}(x{f}), b = {cut}(x{f}); if (memcmp(&a, &b, sizeof a) && x{f} == x{f}) "
-                          f'{{ printf("trunc {f} %a %a\\n", x{f}, a); return 1; }} }}')
+            suffix = "f" if f == "f32" else ""
+            for op in ("trunc", "floor", "ceil", "round"):
+                alloy.append(f"#export {op}_{f} :: (x: {f}) -> {f} {{ return {op}(x); }}")
+                alloy.append(f"#export {op}_int_{f} :: (x: {f}) -> i32 {{ return narrow(i32, {op}(x)); }}")
+                c.append(f"{ctype} {op}_{f}({ctype}); int32_t {op}_int_{f}({ctype});")
+                checks.append(f"{{ {ctype} a = {op}_{f}(x{f}), b = {op}{suffix}(x{f});"
+                              f" if ((memcmp(&a, &b, sizeof a) && x{f} == x{f}) || (a == a) != (x{f} == x{f})"
+                              f" || (b >= -2147483648.0 && b < 2147483648.0 && {op}_int_{f}(x{f}) != (int32_t)b))"
+                              f' {{ printf("{op} {f} %a %a\\n", x{f}, a); return 1; }} }}')
             for to, (cto, low, end) in names.items():
                 alloy.append(f"#export {to}_{f} :: (x: {f}) -> {to} {{ return narrow({to}, trunc(x)); }}")
                 alloy.append(f"#export whole_{to}_{f} :: (x: {f}) -> {to} {{ return narrow({to}, x); }}")
@@ -171,6 +181,15 @@ static uint64_t next(void) { state ^= state << 13; state ^= state >> 7; state ^=
         }
         memcpy(&xf32, &low, 4);
         memcpy(&xf64, &bits, 8);
+        /* Halves, whole numbers and the floats beside them. */
+        if (i % 8 == 0) {
+            xf64 = (double)(int)(next() % 4097 - 2048) / 2;
+            xf32 = (float)xf64;
+            if (i % 3) {
+                xf64 = nextafter(xf64, i % 3 == 1 ? -1e9 : 1e9);
+                xf32 = nextafterf(xf32, i % 3 == 1 ? -1e9f : 1e9f);
+            }
+        }
         """ + "\n        ".join(checks) + "\n    }\n    return 0;\n}\n")
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -221,6 +240,13 @@ static uint64_t next(void) { state ^= state << 13; state ^= state >> 7; state ^=
                 "#generic(T: type) trunc :: (x: T) -> T { return x; } #test t :: () { #assert(trunc(5) == 5); }",
                 'trunc :: (x: i32) -> i32 { return x * 3; } #run { #insert syntax("f :: () -> i32 { return trunc(2); }"); }\n'
                 "#test t :: () { #assert(f() == 6); }",
+                # The functions of math.h do the same as the builtins, others do not.
+                '#foreign "C" { round :: (x: f64) -> f64; } #test t :: () { x: f32 = 2.5f; #assert(round(x) == 3.0f); }',
+                '#foreign "C" { abs :: (x: i32) -> i32; } trunc :: (x: i32) -> i32 { return #unsafe abs(x); } '
+                "#test t :: () { #assert(trunc(-4) == 4); }",
+                "round :: (x: f64) -> i32 { return 9; } #test t :: () { #assert(round(1.5) == 9 && floor(1.5) == 1.0); }",
+                "h :: (x: f64) -> f64 { return 7.0; } f :: (ceil: *(f64) -> f64) -> f64 { return #unsafe (ceil)(0.5); } "
+                "#test t :: () { #assert(f(&h) == 7.0); }",
                 "S :: struct { trunc: i32; } #test t :: () { s := S.{4}; #assert(s.trunc == 4 && trunc(1.5) == 1.0); }"):
             with self.subTest(source=source):
                 self.assertIn("PASS t", self.run_tool("test", "-", text=source))

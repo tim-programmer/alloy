@@ -1475,12 +1475,20 @@ class Checker {
         return error(id, "widen requires a type without narrowing");
       return {dst, false, false, src.constant};
     }
-    if (n.kind == "trunc") {
+    if (n.kind == "rounding") {
+      std::string name(n.value);
+      // Only functions come before the builtin, so do not pick one silently.
+      if (auto decl = lookup(n.value);
+          decl && pointer(shapes[values[*decl].type].name) &&
+          analysis.signatures.contains(
+              shapes[shapes[values[*decl].type].element].name))
+        return error(id, "to call the function pointer write (" + name +
+                             ")(...), as " + name + "(x) rounds a float");
       if (n.children.size() != 1)
-        return error(id, "trunc takes one argument");
+        return error(id, name + " takes one argument");
       auto v = expr(n.children[0], hint);
       if (v.type && !floating(shapes[v.type].name))
-        return error(id, "trunc requires f32 or f64");
+        return error(id, name + " requires f32 or f64");
       return {v.type, false, false, v.constant};
     }
     if (n.kind == "propagate") {

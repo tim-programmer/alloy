@@ -276,7 +276,7 @@ class Parser {
       auto arg = expression();
       expect(")");
       left = node(start, conversion, {}, {target, arg});
-    } else if (!generating && layout.empty() && at() == "trunc" &&
+    } else if (!generating && layout.empty() && isRounding(at()) &&
                at(1) == "(") {
       auto name = at();
       pos += 2;
@@ -287,7 +287,7 @@ class Parser {
           break;
       }
       expect(")");
-      left = node(start, "trunc", name, std::move(args));
+      left = node(start, "rounding", name, std::move(args));
     } else if (layout.empty() && at(1) == "(" &&
                (at() == "size_of" || at() == "align_of" ||
                 at() == "offset_of" || at() == "field_count")) {

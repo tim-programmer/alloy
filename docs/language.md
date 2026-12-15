@@ -235,7 +235,7 @@ unary       = await | ("#run" | "~" | "-" | "-%" | "!" | "*" | "&" ["mut"] | "#u
 await       = "await" (name "(" [expr {"," expr}] ")" | "until" "(" name "," expr ")"
             | "yield" "(" ")") {postfix} ;
 primary     = name | integer | float | string | "true" | "false" | "null"
-            | "#exchange" "(" expr "," expr ")" | ("widen" | "narrow") "(" type "," expr ")" | "trunc" "(" expr ")" | "dyn" "(" name "," expr ")"
+            | "#exchange" "(" expr "," expr ")" | ("widen" | "narrow") "(" type "," expr ")" | ("trunc" | "floor" | "ceil" | "round") "(" expr ")" | "dyn" "(" name "," expr ")"
             | "." name ["(" expr ")"]
             | name ["(" argument {"," argument} ")"] "." "{" [expr {"," expr} [","]] "}"
             | [layout] "[" [expr {"," expr} [","]] "]"
@@ -1126,6 +1126,7 @@ total: i32 = widen(i32, sample) * gain;    // sample: i16 or u16
 volts: f32 = widen(f32, sample) * 0.1;
 count := narrow(u32, total);               // traps if negative
 code := narrow(i16, trunc(volts * 1000.0)); // like (int16_t) in C, but checked
+level := narrow(u8, round(volts * 10.0f));  // the nearest, 2.5 gives 3
 ```
 
 Both keep the value. `widen` cannot fail. `narrow` traps if the value does not
@@ -1139,17 +1140,32 @@ as wide as the source. To go from `i8` to `u32`, widen to `i32` first.
 
 `narrow` also takes `f32` and `f64` to any integer type. It traps if the value
 has a fraction, is out of range or is not a number, and a test or `#run` says
-which. Negative zero gives 0. `trunc(x)` drops the fraction of a float towards
-zero and gives a float of the same type. It never traps: infinity and NaN stay
-as they are. A function named `trunc` that the program or a C header declares
-comes before this one. There are no conversions to a float that round.
+which. Negative zero gives 0.
+
+Four builtins round an `f32` or `f64` to a whole number of the same type:
+
+| | Rounds | 2.5 | -2.5 |
+|---|---|---|---|
+| `trunc(x)` | towards zero | 2.0 | -2.0 |
+| `floor(x)` | down | 2.0 | -3.0 |
+| `ceil(x)` | up | 3.0 | -2.0 |
+| `round(x)` | to the nearest, halves away from zero | 3.0 | -3.0 |
+
+They give what the C functions of these names give. They never trap: infinity
+and NaN stay as they are. If the program declares a function with one of these
+names, in any module or C header, calls in the whole program go to it. The
+functions of `math.h` are an exception, as the builtins do the same. A function
+pointer does not come before the builtin, so call it as `(round)(x)`. There are no conversions to a float that round.
 
 On an FPU, narrowing an `f32` to 32 bits or less takes a few instructions.
 Without one, and for `f64` on all supported cores, the comparisons and
-conversions are library calls from the runtime. `narrow(T, trunc(x))` is cheaper
-than `narrow(T, x)`, since it has no fraction to look for.
+conversions are library calls from the runtime. Rounding needs no library: it is
+one instruction for `f32` on an FPU that has it, such as that of the Cortex-M33,
+and a few integer operations elsewhere. `narrow(T, trunc(x))` is cheaper than
+`narrow(T, x)`, since it has no fraction to look for.
 
-The optimizer removes the checks if it can see that the value fits, as above. `low_byte(word)` is short for the second line.
+The optimizer removes the checks if it can see that the value fits, as above.
+`low_byte(word)` is short for the second line.
 
 ### Parts of integers
 

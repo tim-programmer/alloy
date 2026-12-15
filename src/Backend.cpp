@@ -2108,17 +2108,21 @@ class Backend {
         call->addParamAttr(i, extension(a.types[args[i]]));
     return call;
   }
-  // Whether the FPU has an instruction that truncates an f32. LLVM would
-  // otherwise call a function of the C library.
-  bool truncates(Type *t) const {
+  // Whether the FPU has instructions that round an f32. LLVM would otherwise
+  // call a function of the C library.
+  bool hasRounding(Type *t) const {
     return t->isFloatTy() && hardFloat(a.target) &&
            (a.target == Target::CortexM33 ||
             StringRef(a.target.cpu).starts_with("cortex-m7"));
   }
-  Value *truncate(Value *x) {
+  Value *rounding(Text op, Value *x) {
     auto t = x->getType();
-    if (truncates(t))
-      return b.CreateUnaryIntrinsic(Intrinsic::trunc, x);
+    if (hasRounding(t))
+      return b.CreateUnaryIntrinsic(op == "floor"   ? Intrinsic::floor
+                                    : op == "ceil"  ? Intrinsic::ceil
+                                    : op == "round" ? Intrinsic::round
+                                                    : Intrinsic::trunc,
+                                    x);
     // Clears the bits after the point. How many there are depends on the
     // exponent. Infinity and NaN have none.
     auto &format = t->getFltSemantics();
@@ -2137,18 +2141,37 @@ class Backend {
     // The count is masked, as both sides of a select are evaluated.
     auto after = b.CreateLShr(number((uint64_t(1) << fraction) - 1),
                               b.CreateAnd(whole, number(width - 1)));
-    auto cut = b.CreateAnd(bits, b.CreateNot(after));
+    // Away from zero, add to the magnitude first. A carry into the exponent
+    // gives the next power of two.
+    Value *sum = bits, *less = sign;
+    auto one = b.CreateOr(sign, number(uint64_t(bias) << fraction));
+    if (op == "round") {
+      sum = b.CreateAdd(bits,
+                        b.CreateLShr(number(uint64_t(1) << (fraction - 1)),
+                                     b.CreateAnd(whole, number(width - 1))));
+      less =
+          b.CreateSelect(b.CreateICmpEQ(exponent, number(bias - 1)), one, sign);
+    } else if (op != "trunc") {
+      auto negative = b.CreateICmpNE(sign, number(0));
+      auto away = op == "floor" ? negative : b.CreateNot(negative);
+      sum = b.CreateSelect(away, b.CreateAdd(bits, after), bits);
+      auto zero = b.CreateICmpEQ(bits, sign);
+      less = b.CreateSelect(b.CreateAnd(away, b.CreateNot(zero)), one, sign);
+    }
+    auto cut = b.CreateAnd(sum, b.CreateNot(after));
+    // The magnitude is less than one.
     auto small = b.CreateICmpULT(exponent, number(bias));
     auto integral = b.CreateICmpUGE(exponent, number(bias + fraction));
     return b.CreateBitCast(
-        b.CreateSelect(small, sign, b.CreateSelect(integral, bits, cut)), t);
+        b.CreateSelect(small, less, b.CreateSelect(integral, bits, cut)), t);
   }
   // Both limits of the range are powers of two, or one less, so they are exact
   // in floating point. A comparison with NaN is false.
   Value *narrowFloat(Id id) {
     Id arg = nodes[id].children[1];
     // Conversion drops the fraction by itself.
-    bool cut = nodes[arg].kind == "trunc";
+    bool whole = nodes[arg].kind == "rounding",
+         cut = whole && nodes[arg].value == "trunc";
     auto x = expr(cut ? nodes[arg].children[0] : arg);
     auto t = x->getType();
     auto to = cast<IntegerType>(type(id));
@@ -2174,7 +2197,7 @@ class Backend {
     guard(id, b.CreateNot(fits),
           "value is out of range for " + std::string(a.types[id]));
     auto result = sign ? b.CreateFPToSI(x, to) : b.CreateFPToUI(x, to);
-    if (!cut) {
+    if (!whole) {
       auto back = sign ? b.CreateSIToFP(result, t) : b.CreateUIToFP(result, t);
       guard(id, b.CreateFCmpUNE(back, x),
             "value has a fraction, which trunc can drop");
@@ -2391,8 +2414,8 @@ class Backend {
         return sign ? b.CreateSIToFP(x, to) : b.CreateUIToFP(x, to);
       return sign ? b.CreateSExtOrTrunc(x, to) : b.CreateZExtOrTrunc(x, to);
     }
-    if (n.kind == "trunc")
-      return truncate(expr(c[0]));
+    if (n.kind == "rounding")
+      return rounding(n.value, expr(c[0]));
     if (n.kind == "narrow" && type(c[1])->isFloatingPointTy())
       return narrowFloat(id);
     if (n.kind == "narrow") {

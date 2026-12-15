@@ -392,7 +392,11 @@ Tree loadImports(Tree tree, Text path, Target target, Diagnostics &diag,
                  const std::vector<std::string> &cOptions = {});
 // Makes uses of a C typedef name the name of its struct.
 void resolveAliases(Tree &tree);
-// Makes trunc(x) a call again if the program declares a trunc of its own.
+// The builtins that round a float to a whole number: trunc, floor, ceil and
+// round.
+bool isRounding(Text name);
+// Makes trunc(x) a call again if the program declares a trunc of its own, and
+// likewise for the other roundings.
 void preferDeclared(Tree &tree);
 Analysis check(const Tree &tree, Diagnostics &diag, Target target);
 // Rules have stable names. Only code written in the file itself is examined,

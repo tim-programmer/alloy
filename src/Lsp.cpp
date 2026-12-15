@@ -811,7 +811,7 @@ struct Session {
             "i32",    "u32",      "usize",   "#test",    "#unsafe", "#import",
             "#trait", "#impl",    "Drop",    "#generic", "#insert", "#exchange",
             "#trap",  "#run",     "#assert", "widen",    "narrow",  "trunc",
-            "#export"})
+            "floor",  "ceil",     "round",   "#export"})
         add(key, 14, "Alloy");
       return list;
     }

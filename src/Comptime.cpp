@@ -368,9 +368,12 @@ class Evaluator {
       }
       return scalar(sign ? value.sextOrTrunc(bits) : value.zextOrTrunc(bits));
     }
-    if (n.kind == "trunc") {
+    if (n.kind == "rounding") {
       Float value(format(id), expr(frame, c[0]));
-      value.roundToIntegral(Float::rmTowardZero);
+      value.roundToIntegral(n.value == "floor"   ? Float::rmTowardNegative
+                            : n.value == "ceil"  ? Float::rmTowardPositive
+                            : n.value == "round" ? Float::rmNearestTiesToAway
+                                                 : Float::rmTowardZero);
       return scalar(value.bitcastToAPInt());
     }
     if (n.kind == "narrow" && floating(c[1])) {

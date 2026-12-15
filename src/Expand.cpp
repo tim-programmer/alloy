@@ -900,14 +900,31 @@ void resolveAliases(Tree &tree) {
       if (auto it = tree.aliases.find(n.value); it != tree.aliases.end())
         n.value = it->second;
 }
+bool isRounding(Text name) {
+  return name == "trunc" || name == "floor" || name == "ceil" ||
+         name == "round";
+}
 void preferDeclared(Tree &tree) {
-  static constexpr Text kinds[] = {"function", "prototype", "generic"};
-  if (std::ranges::none_of(tree.nodes, [](auto &n) {
-        return n.value == "trunc" && std::ranges::contains(kinds, n.kind);
-      }))
-    return;
+  // The functions of math.h, double to double, do what the builtins do. A
+  // header that declares them must not change code in other modules.
+  auto standard = [&](const Node &n) {
+    auto real = [&](Id id, Text kind) {
+      auto &part = tree.nodes[id];
+      return part.kind == kind &&
+             tree.nodes[part.children.front()].value == "f64";
+    };
+    return n.kind == "prototype" && n.children.size() == 2 &&
+           real(n.children[0], "param") && real(n.children[1], "result");
+  };
+  std::set<Text> own;
+  for (auto &n : tree.nodes)
+    if ((n.kind == "function" || n.kind == "prototype" ||
+         n.kind == "generic") &&
+        isRounding(n.value) && !standard(n))
+      own.insert(n.value);
   for (Id id = 0, end = tree.nodes.size(); id < end; ++id)
-    if (tree.nodes[id].kind == "trunc") {
+    if (tree.nodes[id].kind == "rounding" &&
+        own.contains(tree.nodes[id].value)) {
       auto callee = tree.nodes[id];
       callee.kind = "name";
       callee.span = callee.value;
