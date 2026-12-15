@@ -52,6 +52,12 @@ endif()
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
   target_compile_options(alloyc PRIVATE -Wall -Wextra -Wpedantic)
 endif()
+# Some versions of GCC, such as that of Ubuntu, lose track of the width of an
+# inlined llvm::APInt when optimizing and warn of freeing a small value. Alloy
+# frees nothing by hand.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+  target_compile_options(alloyc PRIVATE -Wno-free-nonheap-object)
+endif()
 # Classes derived from LLVM need the same setting.
 if(NOT LLVM_ENABLE_RTTI)
   target_compile_options(alloyc PRIVATE -fno-rtti)
