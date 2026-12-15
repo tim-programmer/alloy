@@ -21,7 +21,7 @@ Output names must be single filenames.
 | `build_test(source)` | Run tests on the host even during a cross build |
 | `build_check(source)` | Check for the selected target |
 | `build_exe(source, name, ...)` | Link a host program with optional C files or objects |
-| `build_object(source, name)` | Compile a freestanding embedded object |
+| `build_object(source, name)` | Compile an object for the target, or a position-independent host object |
 | `build_firmware(source, stem, startup, script)` | Assemble startup code and link with a linker script to produce stem.elf and stem.bin |
 | `build_flash(source, stem, startup, script)` | Build and validate the board image selected for optional programming |
 

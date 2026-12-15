@@ -416,8 +416,7 @@ int main(int argc, char **argv) {
   if (mode == "project")
     valid = argc == first || argc == first + 1;
   else if (writes)
-    valid = mode == "object" ? cross && argc == first + 2
-                             : !cross && argc >= first + 2;
+    valid = mode == "object" ? argc == first + 2 : !cross && argc >= first + 2;
   else if (onBoard)
     valid = argc > first && !debug;
   else if (argc == first + 1)
@@ -451,7 +450,7 @@ int main(int argc, char **argv) {
            "       alloyc ir [-g] [--target=TRIPLE] <file.alloy|->\n"
            "       alloyc {check|expand} [--target=TRIPLE] <file.alloy|->\n"
            "       alloyc object [-g] [-OLEVEL] [--depfile=PATH] [cache] "
-           "--target=TRIPLE <file.alloy|-> <output.o>\n"
+           "[--target=TRIPLE] <file.alloy|-> <output.o>\n"
            "       alloyc build [-g] [-OLEVEL] [--depfile=PATH] [cache] "
            "<file.alloy|-> <output> [driver.c|driver.o ...]\n"
            "       alloyc runtime --target=TRIPLE [--float-abi=ABI] "
@@ -609,6 +608,7 @@ int main(int argc, char **argv) {
       analysis.debug = debug;
       analysis.optimization = options.optimization;
       analysis.probe = options.probe;
+      analysis.object = mode == "object";
       if (diag.errors)
         return 1;
       if (!checkLinkInputs())

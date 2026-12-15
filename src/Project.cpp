@@ -67,9 +67,8 @@ class Project {
         fail("build_exe requires a host source and output name");
       declareOutput(args[1]);
     } else if (op == "build_object") {
-      if (host || args.size() != 2)
-        fail(
-            "build_object requires an embedded target, source and output name");
+      if (args.size() != 2)
+        fail("build_object requires a source and output name");
       declareOutput(args[1]);
     } else if (op == "build_firmware" || op == "build_flash") {
       if (op == "build_flash") {

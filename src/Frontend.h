@@ -177,6 +177,9 @@ struct Analysis {
   Text probe;
   Text optimization;
   bool debug = false;
+  // A relocatable object rather than a program. On the host it is
+  // position-independent, for shared libraries as well as programs.
+  bool object = false;
   std::vector<TypeLayout> layouts;
   std::map<Id, uint64_t> offsets, discriminants;
   std::map<Text, Id> namedTypes;

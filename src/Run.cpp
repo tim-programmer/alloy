@@ -68,9 +68,11 @@ int execute(Module &module, const Analysis &a, bool testing, Text output) {
   }
   if (!testing) {
     auto args = compilerOptions(*tool, a.optimization, a.debug, a.target);
+    if (a.target == Target::Host && a.object)
+      args.push_back("-fPIC");
     if (a.cache)
       return compileCached(a, args, path, output);
-    if (a.target != Target::Host)
+    if (a.target != Target::Host || a.object)
       args.push_back("-c");
     args.push_back(path.str().str());
     // A test on a board is linked with them later.

@@ -77,6 +77,40 @@ class Imports(unittest.TestCase):
             self.assertIn("reference return needs a reference input, or memory from a raw pointer",
                           self.invoke("check", main, status=1))
 
+    def test_host_object(self):
+        """Host objects are position-independent, so a shared library can hold them."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "lib.alloy").write_text(
+                "#shared calls: u32 = 0;\nLIMITS: [3]u32 = [10, 100, 1000];\n"
+                "clamp :: (value: u32, limit: u32) -> u32 { if (value > limit) { return limit; } return value; }\n"
+                "twice :: (value: u32, limit: u32) -> u32 { return clamp(value * 2, limit); }\n"
+                "STEPS: [2]*(u32, u32) -> u32 = [&clamp, &twice];\n"
+                "add_reading :: (value: u32, level: u32) -> u32 { atomic_add(calls, 1); return clamp(value, LIMITS[level]); }\n"
+                "call_count :: () -> u32 { return atomic_load(calls); }\n"
+                "step :: (index: u32) -> *(u32, u32) -> u32 { return STEPS[index]; }\n")
+            (root / "use.c").write_text(
+                "#include <stdint.h>\nuint32_t add_reading(uint32_t, uint32_t);\nuint32_t call_count(void);\n"
+                "typedef uint32_t (*step_t)(uint32_t, uint32_t);\nstep_t step(uint32_t);\n"
+                "int main(void) {\n  if (add_reading(5, 0) != 5 || add_reading(500, 1) != 100) return 1;\n"
+                "  if (call_count() != 2) return 2;\n  return step(1)(30, 50) == 50 && step(0)(30, 50) == 30 ? 0 : 3;\n}\n")
+            for options in ([], ["-O2"], ["-g"], [f"--cache-dir={root / 'cache'}"]):
+                with self.subTest(options=options):
+                    obj = root / "lib.o"
+                    self.invoke("object", *options, root / "lib.alloy", obj)
+                    self.assertEqual(obj.read_bytes()[16:18], b"\x01\x00")  # ET_REL
+                    library = root / "libreading.so"
+                    subprocess.run(["clang", "-shared", obj, "-o", library], check=True, timeout=30)
+                    program = root / "use"
+                    subprocess.run(["clang", root / "use.c", library, "-Wl,-rpath," + tmp, "-o", program],
+                                   check=True, timeout=30)
+                    self.assertEqual(subprocess.run([program], timeout=5).returncode, 0)
+            # Also a program of its own, whose main C calls.
+            (root / "main.alloy").write_text("main :: () -> i32 { return 3; }\n")
+            self.invoke("object", root / "main.alloy", root / "main.o")
+            subprocess.run(["clang", root / "main.o", "-o", root / "main"], check=True, timeout=30)
+            self.assertEqual(subprocess.run([root / "main"], timeout=5).returncode, 3)
+
     def test_imports(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

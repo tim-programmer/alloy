@@ -344,6 +344,20 @@ C can also call Alloy back through a
 [function pointer](docs/language.md#function-pointers), such as the compare
 function of `qsort` in [callbacks.alloy](examples/callbacks.alloy).
 
+To link Alloy into a program or library that another toolchain builds, compile
+it to an object. Without `--target`, `alloyc object` compiles for the host,
+and the object is position-independent, as with `-fPIC`. So a shared library
+can hold it as well as a program:
+
+```sh
+build/alloyc object examples/embedded.alloy build/embedded.o
+clang -shared build/embedded.o -o build/libembedded.so
+```
+
+C declares the Alloy functions under their own names, such as
+`size_t scale_sample(size_t sample);` here. A `main` in the object becomes the
+`main` of the program.
+
 ## Embedded peripherals and library
 
 See [registers](examples/registers.alloy), [interrupts](examples/interrupts.alloy)

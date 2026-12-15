@@ -56,6 +56,21 @@ class Project(unittest.TestCase):
         self.assertIn(" T __aeabi_uidiv\n", subprocess.check_output(["llvm-nm", elf], text=True))
         self.assertNotIn("<unknown>", code)
 
+    def test_host_object(self):
+        """build_object makes a position-independent object on the host, from the cache the second time."""
+        (self.root / "lib.alloy").write_text(
+            "TABLE: [2]u32 = [3, 4];\nlookup :: (i: u32) -> u32 { return TABLE[i]; }\n")
+        self.plan.write_text('#run { build_object("lib.alloy", "lib.o"); }')
+        args = [compiler, "project", "--explain-cache", self.plan]
+        result = subprocess.run(args, text=True, capture_output=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result)
+        self.assertIn("cache miss object lib.alloy", result.stdout)
+        library = self.root / "liblookup.so"
+        subprocess.run(["clang", "-shared", self.dest / "host/lib.o", "-o", library], check=True, timeout=30)
+        self.assertIn("T lookup", subprocess.check_output(["nm", "-D", library], text=True))
+        result = subprocess.run(args, text=True, capture_output=True, timeout=60)
+        self.assertIn("cache hit  object lib.alloy", result.stdout)
+
     def test_failure_preserves_outputs(self):
         (self.root / "bad.alloy").write_text("#test bad :: () { #assert(false); }")
         cmd = 'build_exe("math.alloy", "hello world");'
@@ -235,7 +250,6 @@ class Project(unittest.TestCase):
         for body, reason in [
             ('build_exe("math.alloy","../outside");', "artifact name"),
             ('build_test("missing.alloy");', "missing project input"),
-            ('build_object("math.alloy","math.o");', "embedded target"),
             ('build_exe("math.alloy","x");' * 2, "duplicate project output"),
             ('build_check("math.alloy"); #error("cancelled");', "cancelled"),
             ('run("anything");', "unknown project action"),
