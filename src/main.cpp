@@ -97,7 +97,9 @@ static bool selectCore(Target &target, Text cpu, Text abi, Text board = {}) {
                     "board\n";
     return false;
   }
-  if (llvm::StringRef(target.cpu).contains("+nofp")) {
+  llvm::SmallVector<llvm::StringRef> parts;
+  llvm::StringRef(target.cpu).split(parts, '+');
+  if (llvm::is_contained(parts, "nofp")) {
     llvm::errs() << "--float-abi=hard needs an FPU, which --cpu=" << target.cpu
                  << " leaves out\n";
     return false;

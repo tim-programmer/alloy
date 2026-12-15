@@ -86,7 +86,9 @@ build/alloyc test --board=frdm-mcxn947 --float-abi=hard \
     tests/float.alloy tests/float.c
 ```
 
-- The FPU of these cores works in single precision. `f64` still uses helpers.
+- The FPU of these cores works in single precision, and `f64` still uses
+  helpers, except on a [Cortex-M7](#cores-and-extensions) whose FPU does double
+  precision.
 - Startup code must turn the FPU on before the first floating-point
   instruction, or that instruction faults. Tests on a board do this
   themselves. Firmware sets bits 20 to 23 of CPACR:
@@ -117,13 +119,15 @@ every core of its target:
 |---|---|---|
 | `thumbv6m-none-eabi` | `cortex-m0plus` | `cortex-m0` |
 | `thumbv7m-none-eabi` | `cortex-m3` | |
-| `thumbv7em-none-eabi` | `cortex-m4` | |
+| `thumbv7em-none-eabi` | `cortex-m4` | `cortex-m7` |
 | `thumbv8m.main-none-eabi` | `cortex-m33+nodsp` | `cortex-m35p`, `star-mc1` |
 | `--board=frdm-mcxn947` | `cortex-m33`, its first core | |
 
-`--cpu` names the exact core as Clang does. `+name` adds an optional
-extension and `+noname` takes it away: `dsp` and `fp` for the Cortex-M33
-family, and `fp` for the Cortex-M4. A core named with `+nofp` cannot have
+`--cpu` names the exact core as Clang does. `+name` adds an optional extension
+and `+noname` takes it away: `dsp` and `fp` for the Cortex-M33 family, `fp` for
+the Cortex-M4, and `fp` and `fp.dp` for the Cortex-M7, whose FPU can do double
+precision. `cortex-m7` means one that does, and `cortex-m7+nofp.dp` one that
+works in single precision only. A core named with `+nofp` cannot have
 `--float-abi=hard`, while `--float-abi=soft` never uses the FPU anyway.
 
 ```sh

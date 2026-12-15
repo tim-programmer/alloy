@@ -2935,6 +2935,8 @@ const std::vector<Core> &cores() {
       {"cortex-m0plus", Target::CortexM0, {}},
       {"cortex-m3", Target::CortexM3, {}},
       {"cortex-m4", Target::CortexM4, {"fp"}},
+      // Its FPU does double precision unless +nofp.dp says otherwise.
+      {"cortex-m7", Target::CortexM4, {"fp", "fp.dp"}},
       {"cortex-m33", Target::CortexM33, {"dsp", "fp"}},
       {"cortex-m35p", Target::CortexM33, {"dsp", "fp"}},
       {"star-mc1", Target::CortexM33, {"dsp", "fp"}},
@@ -2989,6 +2991,8 @@ std::string selectCpu(Target &target, StringRef cpu) {
     if (!seen.insert(name).second)
       return "--cpu names " + name.str() + " twice";
   }
+  if (llvm::is_contained(parts, "nofp") && llvm::is_contained(parts, "fp.dp"))
+    return "--cpu cannot take away fp and keep fp.dp";
   target.cpu = cpu.str();
   return {};
 }

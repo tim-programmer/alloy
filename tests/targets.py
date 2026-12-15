@@ -93,12 +93,29 @@ class Targets(unittest.TestCase):
         for mode in ("check", "ir", "lint"):
             self.compile(mode, target, source, options=["--cpu=cortex-m35p+nodsp"])
         self.compile("check", "thumbv7em-none-eabi", source, options=["--cpu=cortex-m4+nofp"])
+        # The FPU of a Cortex-M7 can do double precision.
+        with tempfile.TemporaryDirectory() as directory:
+            obj = Path(directory) / "wide.o"
+            wide = "mul :: (x: f64, y: f64) -> f64 { return x * y; }\n"
+            for cpu, hardware in (("cortex-m7", True), ("cortex-m7+nofp.dp", False), ("cortex-m4", False)):
+                with self.subTest(cpu=cpu):
+                    self.compile("object", "thumbv7em-none-eabi", wide, obj,
+                                 options=["--cpu=" + cpu, "--float-abi=hard"])
+                    code = subprocess.check_output(["llvm-objdump", "-d", "--mcpu=cortex-m7", obj], text=True)
+                    self.assertEqual("vmul.f64\td0, d0, d1" in code, hardware)
+                    self.assertEqual("__aeabi_dmul" in subprocess.check_output(["llvm-nm", "-u", obj], text=True),
+                                     not hardware)
+            archive = Path(directory) / "runtime.a"
+            subprocess.run([compiler, "runtime", "--target=thumbv7em-none-eabi", "--cpu=cortex-m7",
+                            "--float-abi=hard", archive], check=True, timeout=120)
         self.compile("check", "thumbv6m-none-eabi", source, options=["--cpu=cortex-m0"])
         for target, options, error in [
                 ("thumbv8m.main-none-eabi", ["--cpu=cortex-m4"], "cortex-m4 is not a thumbv8m.main-none-eabi core"),
                 ("thumbv8m.main-none-eabi", ["--cpu=cortex-m99"], "unknown core cortex-m99"),
                 ("thumbv8m.main-none-eabi", ["--cpu=cortex-m33+mve"], "has no optional extension mve"),
                 ("thumbv8m.main-none-eabi", ["--cpu=cortex-m33+dsp+nodsp"], "names dsp twice"),
+                ("thumbv7em-none-eabi", ["--cpu=cortex-m7+nofp+fp.dp"], "cannot take away fp and keep fp.dp"),
+                ("thumbv7em-none-eabi", ["--cpu=cortex-m7+nofp", "--float-abi=hard"], "needs an FPU"),
                 ("thumbv8m.main-none-eabi", ["--cpu=cortex-m33+nofp", "--float-abi=hard"], "needs an FPU"),
                 ("thumbv6m-none-eabi", ["--cpu=cortex-m0+nofp"], "has no optional extension nofp"),
                 ("riscv32-unknown-elf", ["--cpu=cortex-m33"], "needs a Cortex-M target")]:
