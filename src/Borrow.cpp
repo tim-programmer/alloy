@@ -239,9 +239,10 @@ class BorrowChecker {
     if (hex)
       text.remove_prefix(2);
     uint64_t value;
-    auto [ptr, ec] =
-        std::from_chars(text.begin(), text.end(), value, hex ? 16 : 10);
-    return ec == std::errc{} && ptr == text.end() ? value : fallback;
+    auto [ptr, ec] = std::from_chars(text.data(), text.data() + text.size(),
+                                     value, hex ? 16 : 10);
+    return ec == std::errc{} && ptr == text.data() + text.size() ? value
+                                                                 : fallback;
   }
   Place placeOf(Id id) const {
     std::vector<Id> path;

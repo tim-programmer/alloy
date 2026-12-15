@@ -186,9 +186,9 @@ class Generator {
     if (hex)
       value.remove_prefix(2);
     uint64_t result;
-    auto [last, ec] =
-        std::from_chars(value.begin(), value.end(), result, hex ? 16 : 10);
-    if (ec != std::errc{} || last != value.end())
+    auto [last, ec] = std::from_chars(value.data(), value.data() + value.size(),
+                                      result, hex ? 16 : 10);
+    if (ec != std::errc{} || last != value.data() + value.size())
       source ? fail(id, "invalid or out-of-range generator integer", {source})
              : fail(id, "invalid or out-of-range generator integer");
     return result;
