@@ -1,6 +1,6 @@
 // Tests on the board, with the kernel and the real measure task.
 #import "measure.alloy";
-#import "../../std/time.alloy";
+#import "@std/time.alloy";
 
 #register(wo, 0x50000228) CLOCK_SET2: u32;
 #register(rw, 0x50044014) CLOCK_SELECT: u32;

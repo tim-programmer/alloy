@@ -1,7 +1,7 @@
-#import "../std/bytes.alloy";
-#import "../std/bits.alloy";
-#import "../std/crc.alloy";
-#import "../std/time.alloy";
+#import "@std/bytes.alloy";
+#import "@std/bits.alloy";
+#import "@std/crc.alloy";
+#import "@std/time.alloy";
 
 MAX_BYTE: u8 : 255;
 #assert(widen(u32, MAX_BYTE) == 255);

@@ -1,5 +1,5 @@
 // A byte device for host tests. It behaves the same in every run.
-#import "../../std/io.alloy";
+#import "@std/io.alloy";
 
 SCRIPT_NEVER: usize : 0xFFFF;
 

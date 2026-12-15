@@ -477,6 +477,12 @@ compile time, including arithmetic overflow.
 
 `#import "relative.alloy";` loads declarations and tests once per canonical
 file path. Cycles are errors. Source locations remain local to each module.
+`#import "@std/vector.alloy";` loads a file of the
+[standard library](#embedded-standard-library), wherever the importing file is.
+The compiler looks for it in `share/alloy/std` of its
+[installation](../README.md#install), and then in the `std` folder of the
+source it was built from. `#import "@name";` imports a
+[package](packages.md).
 `#c_import "driver.h";` reads external, non-variadic prototypes declared
 directly in that header. Included headers can supply typedefs. Parameter
 names are generated. Supported C types are fixed-width scalar equivalents,
@@ -922,7 +928,7 @@ Handlers can wake `#async` tasks with `event_signal`. See
 
 ## Embedded standard library
 
-Import individual source modules relative to the importing file, as in
+Import each module by name, as in `#import "@std/bytes.alloy";` and
 [standard.alloy](../examples/standard.alloy). These routines use caller
 storage and require no allocation.
 

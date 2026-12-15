@@ -1,5 +1,5 @@
 // A handler and the main program share a queue without a heap or a copy of it.
-#import "../std/ring.alloy";
+#import "@std/ring.alloy";
 
 // Each message owns one of a limited number of slots on some device.
 #shared slots_taken: u32 = 0;

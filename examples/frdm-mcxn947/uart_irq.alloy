@@ -4,7 +4,7 @@
 // blink_start.S and blink.ld, or with flash_start.S and flash.ld. Their vector
 // table has a slot for the handler.
 #import "hal.alloy";
-#import "../../std/serial.alloy";
+#import "@std/serial.alloy";
 
 // Line 39 of the interrupt controller, which is bit 7 of the second word.
 #register(wo, 0xE000E104) IRQ_ENABLE1: u32;

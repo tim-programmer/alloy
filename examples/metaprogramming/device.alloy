@@ -1,6 +1,6 @@
 // Registers of a fictional timer, generated from demo.svd.
 // See docs/svd.md to use the description of a real device.
-#import "../../std/svd.alloy";
+#import "@std/svd.alloy";
 
 #run {
     device := read_xml("demo.svd");

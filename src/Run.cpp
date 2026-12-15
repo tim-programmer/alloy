@@ -126,6 +126,21 @@ ErrorOr<std::string> findTool(StringRef name) {
     return path;
   return sys::findProgramByName(name);
 }
+std::string standardLibrary() {
+  // Installed beside this program, or else the source of this build.
+  SmallString<128> own(sys::fs::getMainExecutable(
+      nullptr, reinterpret_cast<void *>(&isImageInput)));
+  sys::path::remove_filename(own);
+  sys::path::append(own, "..", "share", "alloy", "std");
+  std::vector<std::string> folders{std::string(own)};
+#ifdef ALLOY_STD
+  folders.push_back(ALLOY_STD);
+#endif
+  for (auto &folder : folders)
+    if (sys::fs::is_directory(folder))
+      return folder;
+  return {};
+}
 bool isImageInput(const std::string &path) {
   auto kind = sys::path::extension(path);
   return sys::fs::is_directory(path) ||

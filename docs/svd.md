@@ -6,7 +6,7 @@ typed `#register` declarations and field constants. It is an ordinary
 contains only the register accesses you write.
 
 ```alloy
-#import "../../std/svd.alloy";
+#import "@std/svd.alloy";
 
 #run {
     device := read_xml("demo.svd");

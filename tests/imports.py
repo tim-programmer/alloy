@@ -67,6 +67,29 @@ class Imports(unittest.TestCase):
             header.write_text("void log(int (*print)(const char *, ...));")
             self.assertIn("unsupported C parameter for log", self.invoke("check", main, status=1))
 
+    def test_standard_library(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            main = Path(tmp) / "main.alloy"
+            main.write_text('#import "@std/vector.alloy";\n#insert vector_new(u32, 2) as new_pair;\n'
+                            '#test pushes :: () { mut v := new_pair(); _ := vector_push(&mut v, 1); '
+                            '#assert(vector_len(&v) == 1); }\n')
+            self.assertIn("1 passed", self.invoke("test", main))
+            for path, message in (("../build.alloy", "leaves the standard library"),
+                                  ("missing.alloy", "cannot read import @std/missing.alloy")):
+                main.write_text(f'#import "@std/{path}";\n')
+                self.assertIn(message, self.invoke("check", main, status=1))
+            # An installed compiler reads the library installed beside it.
+            installed = Path(tmp) / "prefix"
+            (installed / "bin").mkdir(parents=True)
+            (installed / "share/alloy/std").mkdir(parents=True)
+            copy = installed / "bin/alloyc"
+            copy.write_bytes(Path(compiler).read_bytes())
+            copy.chmod(0o755)
+            (installed / "share/alloy/std/only.alloy").write_text("ONLY :: 1;\n")
+            main.write_text('#import "@std/only.alloy";\n#assert(ONLY == 1);\n')
+            subprocess.run([copy, "check", main], check=True, timeout=15)
+            self.assertIn("cannot read import", self.invoke("check", main, status=1))
+
     def test_opaque(self):
         library = """
 #opaque Token :: struct { id: u32; }

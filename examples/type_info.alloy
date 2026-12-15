@@ -1,4 +1,4 @@
-#import "../std/bytes.alloy";
+#import "@std/bytes.alloy";
 
 #reflect
 Sample :: struct {

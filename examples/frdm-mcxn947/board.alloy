@@ -1,4 +1,4 @@
-#import "../../std/time.alloy";
+#import "@std/time.alloy";
 
 // Clock, pins, LPUART4 and a 1 kHz tick, shared by the board programs.
 // MCXN947 core 0, secure peripheral aliases.

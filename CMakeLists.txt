@@ -40,6 +40,9 @@ if(ALLOY_FETCH)
 else()
   find_library(ALLOY_CLANG NAMES clang HINTS ${LLVM_LIBRARY_DIRS} REQUIRED)
 endif()
+# For #import "@std/...", when the compiler runs from its build directory.
+set_property(SOURCE src/Run.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+  ALLOY_STD="${CMAKE_CURRENT_SOURCE_DIR}/std")
 target_link_libraries(alloyc PRIVATE ${ALLOY_CLANG} LibXml2::LibXml2)
 target_compile_features(alloyc PRIVATE cxx_std_23)
 target_include_directories(alloyc SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS})

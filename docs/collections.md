@@ -6,7 +6,7 @@ normal move and `Drop` rules, and their storage is part of the value itself. Put
 one in a local, a struct or a task.
 
 ```alloy
-#import "../std/vector.alloy";
+#import "@std/vector.alloy";
 #insert vector_new(u32, 8) as new_samples;
 
 #test keeps_samples :: () {

@@ -5,7 +5,7 @@ turns it into a state machine in static storage. Tasks need no heap and no
 stack of their own.
 
 ```alloy
-#import "../std/timer.alloy";
+#import "@std/timer.alloy";
 
 #executor(4);
 #event word_ready;

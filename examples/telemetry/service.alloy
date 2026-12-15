@@ -1,8 +1,8 @@
 // Answers framed requests from a byte device. The same code runs in the host
 // model and on the board. See docs/streams.md for the protocol.
-#import "../../std/bytes.alloy";
-#import "../../std/frame.alloy";
-#import "../../std/time.alloy";
+#import "@std/bytes.alloy";
+#import "@std/frame.alloy";
+#import "@std/time.alloy";
 
 // Limits for one step, in bytes. At most one request is decoded and at most
 // one reply is started in each.

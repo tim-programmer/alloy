@@ -1,5 +1,5 @@
 // A blinking task and a receiving task share one thread without blocking.
-#import "../std/timer.alloy";
+#import "@std/timer.alloy";
 
 #executor(4);
 

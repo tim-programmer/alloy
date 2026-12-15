@@ -1,6 +1,6 @@
 // A serial port served by its interrupt, with a simulated port and handler.
 // The board version is frdm-mcxn947/uart_irq.alloy.
-#import "../std/serial.alloy";
+#import "@std/serial.alloy";
 
 // One byte fits in each direction, as in a UART without a FIFO. The test is
 // the line: it puts bytes into `arrived` and takes them from `leaving`.

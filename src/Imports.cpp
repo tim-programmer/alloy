@@ -213,7 +213,23 @@ class Loader {
       }
       std::error_code ec;
       fs::path file;
-      if (n.kind == "import" && name.starts_with('@')) {
+      if (n.kind == "import" && name.starts_with("@std/")) {
+        auto folder = standardLibrary();
+        if (folder.empty()) {
+          diag.error(n.span, "cannot find the standard library");
+          return;
+        }
+        auto inside = fs::path(folder) / name.substr(5);
+        merged.consulted.push_back(inside.string());
+        std::error_code outside;
+        auto root = fs::canonical(folder, outside);
+        file = fs::canonical(inside, ec);
+        if (!ec && !outside &&
+            std::ranges::mismatch(root, file).in1 != root.end()) {
+          diag.error(n.span, "the import leaves the standard library");
+          return;
+        }
+      } else if (n.kind == "import" && name.starts_with('@')) {
         try {
           file = dependency(path.parent_path(), name.substr(1));
         } catch (const std::runtime_error &error) {

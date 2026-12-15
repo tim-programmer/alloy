@@ -22,7 +22,9 @@ name, an exact numeric version and a relative entry path inside the package.
 }
 ```
 
-Write `#import "@sensor";` to import the dependency's entry file. The
+Write `#import "@sensor";` to import the dependency's entry file. A path
+after the `@`, as in `@std/vector.alloy`, names a file of the standard library
+instead. The
 compiler searches up from the compilation entry file for the manifest.
 Each package can use names it declares directly. In the example, sensor
 imports units. The application must declare units separately to use

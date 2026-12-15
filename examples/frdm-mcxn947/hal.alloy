@@ -6,9 +6,9 @@
 //
 // Do not combine this with board.alloy. Its functions configure the same
 // peripherals without asking for a handle.
-#import "../../std/bits.alloy";
-#import "../../std/hal.alloy";
-#import "../../std/svd.alloy";
+#import "@std/bits.alloy";
+#import "@std/hal.alloy";
+#import "@std/svd.alloy";
 
 #run {
     device := read_xml("mcxn947.svd");

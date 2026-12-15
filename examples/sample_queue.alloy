@@ -1,7 +1,7 @@
 // Samples wait in a bounded ring until a batch is ready. The batch is a
 // vector, and every sample owns one of a limited number of DMA buffers.
-#import "../std/ring.alloy";
-#import "../std/vector.alloy";
+#import "@std/ring.alloy";
+#import "@std/vector.alloy";
 
 #shared free_buffers: u32 = 6;
 

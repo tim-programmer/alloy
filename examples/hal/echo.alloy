@@ -1,5 +1,5 @@
 // Echo received bytes and toggle an output for each, on any device.
-#import "../../std/hal.alloy";
+#import "@std/hal.alloy";
 
 // A received byte stays here until the transmitter accepts it.
 Echo :: struct { byte: u8; waiting: bool; }

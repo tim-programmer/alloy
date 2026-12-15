@@ -1,6 +1,6 @@
 // Two tasks on any Cortex-M with a 12 MHz core clock. See build.alloy for
 // the resource budgets.
-#import "../../std/timer.alloy";
+#import "@std/timer.alloy";
 
 #executor(2);
 
