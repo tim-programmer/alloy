@@ -418,7 +418,7 @@ class Evaluator {
       Id decl = a.declarations[id];
       if (frame.contains(decl))
         return copy(id, frame.at(decl));
-      if (nodes[decl].kind == "constant")
+      if (fixed(decl))
         return eval(frame, nodes[decl].children.back());
       fail(id, "#run cannot capture runtime values");
     }
@@ -581,6 +581,12 @@ class Evaluator {
     return a.computed.contains(id) || a.tables.contains(id) ||
            a.statics.contains(id);
   }
+  // Earlier bindings at module scope, while the initializers of others are
+  // evaluated.
+  std::set<Id> earlier;
+  bool fixed(Id decl) const {
+    return nodes[decl].kind == "constant" || earlier.contains(decl);
+  }
   // Keeps calls in module storage marked as compile-time execution.
   void requireStatic(Id id) {
     auto &n = nodes[id];
@@ -588,7 +594,7 @@ class Evaluator {
     if (n.kind == "unary" && n.value == "#unsafe")
       return requireStatic(c[0]);
     if (n.kind == "literal" || known(id) || a.addresses.contains(id) ||
-        (n.kind == "name" && nodes[a.declarations[id]].kind == "constant") ||
+        (n.kind == "name" && fixed(a.declarations[id])) ||
         (n.kind == "unary" && n.value == "-" && nodes[c[0]].kind == "literal"))
       return;
     if (auto variant = a.cases.find(id); variant != a.cases.end()) {
@@ -598,8 +604,12 @@ class Evaluator {
       std::ranges::for_each(c, [&](Id child) { requireStatic(child); });
     else if (n.kind == "repeat")
       requireStatic(c[0]);
-    else
-      fail(id, "module storage requires literal or #run initializers");
+    else if (a.constants.contains(id)) {
+      Frame frame;
+      steps = 0;
+      remember(id, eval(frame, id));
+    } else
+      fail(id, "module storage requires constant or #run initializers");
   }
   // An exported constant repeats a macro of a C header, so both have to agree.
   void compareMacro(Id id) {
@@ -682,6 +692,12 @@ public:
         (void)compute(id);
       }
     }
+    for (Id id : nodes[tree.root].children)
+      if (nodes[id].kind == "binding" || nodes[id].kind == "mut") {
+        requireStatic(nodes[id].children.back());
+        if (nodes[id].kind == "binding")
+          earlier.insert(id);
+      }
   }
 };
 } // namespace

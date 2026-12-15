@@ -1,0 +1,3 @@
+// error: module storage requires constant or #run initializers
+read :: () -> u32 { return 3; }
+mut count: u32 = read();

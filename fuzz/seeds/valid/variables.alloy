@@ -1,0 +1,58 @@
+// Variables of every scalar type at module scope, and constant initializers.
+S :: struct { a: u32; }
+Mode :: enum u8 { idle, busy }
+g :: () -> u32 { return 3; }
+twice :: (x: i32) -> i32 { return x * 2; }
+thrice :: (x: i32) -> i32 { return x * 3; }
+K :: 5;
+NAME :: "abc";
+mut count: u32 = 0;
+mut flag := false;
+mut level: f32 = -1.5;
+mut mode := Mode.idle;
+mut spot: *u32 = null;
+mut step: *(i32) -> i32 = &twice;
+mut small: u8 = 2 + 3;
+mut computed_one: u32 = #run g();
+mut text := NAME;
+LOW: i32 = -3;
+SUM: i32 = K * 2 + 1;
+step_first: *(i32) -> i32 = &twice;
+LABEL_TEXT := "four";
+SIZE: usize = size_of(S);
+ALIAS: i32 = K;
+LABEL := NAME;
+ROWS: [2]S = [S.{1 + 1}, S.{#run g()}];
+PAIR: [2]i32 = [LOW, SUM + 1];
+AGAIN := PAIR;
+CALLED := step_first;
+SAME := LABEL_TEXT;
+mut from_low: i32 = LOW;
+#protected guarded: i32 = K - 6;
+bump :: () -> u32 { #unsafe { count += 1; return count; } }
+raise :: (x: &mut u32) { *x += 10; }
+#test vars :: () {
+    #assert(bump() == 1 && bump() == 2);
+    #unsafe {
+        raise(&mut count);
+        #assert(count == 12);
+        flag = !flag; level *= 2.0; mode = Mode.busy;
+        #assert(flag && level == -3.0 && mode == Mode.busy);
+        #assert(step(4) == 8);
+        step = &thrice;
+        #assert(step(4) == 12);
+        small.bits[0..4] = 9;
+        #assert(small == 9 && small.bit[0] && computed_one == 3 && text.len == 3);
+        spot = cast(*u32, &count);
+        #assert(*spot == 12 && spot != null);
+        for (i in 0..3) { count += widen(u32, small); }
+        #assert(count == 39);
+    }
+    p := &LOW;
+    q := &K;
+    #assert(*p == -3 && *q == 5 && SUM == 11 && SIZE == 4 && ALIAS == 5 && LABEL.len == 3);
+    #assert(ROWS[0].a + ROWS[1].a == 5);
+    #assert(AGAIN[0] == -3 && AGAIN[1] == 12 && SAME.len == 4 && #unsafe from_low == -3);
+    #assert(#unsafe CALLED(3) == 6);
+    critical { #assert(guarded == -1); }
+}

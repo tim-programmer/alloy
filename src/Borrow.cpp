@@ -628,7 +628,8 @@ public:
     globals.insert(nodes[root].children.begin(), nodes[root].children.end());
     for (auto id : nodes[root].children)
       if (ref(id) && (nodes[id].kind == "binding" || nodes[id].kind == "mut") &&
-          nodes[nodes[id].children.back()].kind != "literal")
+          nodes[nodes[id].children.back()].kind != "literal" &&
+          !a.constants.contains(nodes[id].children.back()))
         error(id, "global references are unsupported");
     for (Id id = 0; id < nodes.size(); ++id) {
       auto &n = nodes[id];

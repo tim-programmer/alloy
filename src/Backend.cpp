@@ -514,7 +514,9 @@ class Backend {
         (n.kind == "unary" && n.value == "-" &&
          nodes[n.children[0]].kind == "literal"))
       return cast<Constant>(expr(id));
-    if (n.kind == "name" && nodes[a.declarations[id]].kind == "constant")
+    if (n.kind == "name" && (nodes[a.declarations[id]].kind == "constant" ||
+                             (nodes[a.declarations[id]].kind == "binding" &&
+                              globals.contains(a.declarations[id]))))
       return initializer(nodes[a.declarations[id]].children.back());
     if (auto it = a.addresses.find(id); it != a.addresses.end())
       return declare(it->second);
@@ -530,7 +532,7 @@ class Backend {
           SmallVector<Constant *>(type(id)->getArrayNumElements(),
                                   initializer(n.children[0])));
     if (n.kind != "elements" && n.kind != "construct")
-      fail(id, "module storage requires literal or #run initializers");
+      fail(id, "module storage requires constant or #run initializers");
     SmallVector<Constant *> items;
     for (auto child : n.children)
       items.push_back(initializer(child));
@@ -562,16 +564,15 @@ class Backend {
           "alloy.protected." + StringRef(nodes[decl].value));
     return state;
   }
-  // As in &f or #unsafe &f.
-  bool functionAddress(Id id) const {
-    while (nodes[id].kind == "unary" && nodes[id].value == "#unsafe")
-      id = nodes[id].children[0];
-    return a.addresses.contains(id);
-  }
-  // Arrays, structs and unions at module scope have storage of their own.
+  // Declarations at module scope.
+  std::set<Id> globals;
+  // Variables, arrays, structs and unions at module scope have storage of
+  // their own.
   bool stored(Id id) const {
     auto t = a.types[id];
-    return t == "[]<fixed>" || a.records.contains(t) || a.sums.contains(t);
+    Id decl = nodes[id].kind == "name" ? a.declarations[id] : id;
+    return (nodes[decl].kind == "mut" && globals.contains(decl)) ||
+           t == "[]<fixed>" || a.records.contains(t) || a.sums.contains(t);
   }
   GlobalVariable *globalData(Id decl) {
     if (!arrays.contains(decl)) {
@@ -723,7 +724,9 @@ class Backend {
       return locals.at(a.declarations[id]);
     if (n.kind == "name" && nodes[a.declarations[id]].kind == "protected")
       return protectedState(a.declarations[id]);
-    if (n.kind == "name" && stored(id))
+    if (n.kind == "name" && globals.contains(a.declarations[id]) &&
+        (stored(id) || nodes[a.declarations[id]].kind == "binding" ||
+         nodes[a.declarations[id]].kind == "constant"))
       return globalData(a.declarations[id]);
     if (n.kind == "unary" && n.value == "*")
       return expr(c[0]);
@@ -2459,15 +2462,8 @@ class Backend {
           return b.CreateLoad(type(id), globalData(decl));
         auto &global = nodes[decl];
         if (global.kind != "constant" && global.kind != "binding")
-          fail(id, "mutable globals are not supported by the LLVM backend");
-        auto init = global.children.back();
-        if (nodes[init].kind != "literal" && !a.computed.contains(init) &&
-            !functionAddress(init) &&
-            !(nodes[init].kind == "name" &&
-              nodes[a.declarations[init]].kind == "constant"))
-          fail(id, "only literal module initializers are supported by the LLVM "
-                   "backend");
-        return expr(init);
+          fail(id, "expected a value at module scope");
+        return initializer(global.children.back());
       }
       forget(id);
       return b.CreateLoad(type(id), locals.at(decl));
@@ -3119,6 +3115,8 @@ public:
   int run(const Tree &tree, Text mode, Text output, Id test = 0,
           std::string *code = nullptr) {
     testing = mode == "test";
+    globals.insert(nodes[tree.root].children.begin(),
+                   nodes[tree.root].children.end());
     try {
       if (testing) {
         declare(test);
@@ -3143,15 +3141,8 @@ public:
             continue;
           if ((n.kind == "binding" || n.kind == "mut" ||
                n.kind == "constant") &&
-              stored(id)) {
+              stored(id))
             globalData(id);
-            continue;
-          }
-          if (n.kind == "mut" || (n.kind == "binding" &&
-                                  nodes[n.children.back()].kind != "literal" &&
-                                  !a.computed.contains(n.children.back()) &&
-                                  !functionAddress(n.children.back())))
-            fail(id, "LLVM module bindings must be immutable literals");
           if (n.kind == "function")
             declare(id);
           if (n.kind == "interrupt")

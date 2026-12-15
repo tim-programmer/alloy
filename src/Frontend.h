@@ -330,6 +330,8 @@ struct Analysis {
   std::map<Id, std::vector<uint64_t>> tables;
   // Results other than scalars and flat arrays of them.
   std::map<Id, Folded> statics;
+  // Expressions of constants alone, which module storage can hold.
+  std::set<Id> constants;
   // Borrows of a trait object, as in &mut *object.
   std::set<Id> reborrows;
   // Function types by their spelling, with the parameter types and then the

@@ -44,7 +44,11 @@ for multiple statements. A function marked `#unsafe` places obligations on
 its caller. Operations inside its body still require explicit unsafe contexts.
 Ownership and type rules continue to apply inside unsafe contexts.
 
-Direct access to a mutable global also requires `#unsafe`. Unsafe contexts
+A `mut` at module scope, such as `mut count: u32 = 0;`, is a global variable. Its
+type cannot need `Drop`. Direct access to it also requires `#unsafe`. The
+compiler assumes that nothing else changes it meanwhile, so a loop that waits
+for an interrupt to set it may never end. Share such a value with
+[`#shared`](critical.md) or an event instead. Unsafe contexts
 preserve checks on types and mutability. The checker rejects assignments to
 immutable bindings and fields, writes through read-only pointers or shared
 references, and attempts to take a mutable reference to an immutable location.
@@ -449,8 +453,9 @@ make_curve :: () -> Curve { return Curve.{[10, 20, 40], .Some(50)}; }
 CURVE :: #run make_curve();
 ```
 
-Module storage takes literals, constants, variants, `#run` results, and structs
-and arrays of these. Calls there need the `#run`. A constant or global cannot
+Module storage takes constant expressions such as `LIMIT * 2`, variants, `#run`
+results, earlier immutable bindings, and structs and arrays of these. Calls there
+need the `#run`. A constant or global cannot
 have a type that needs `Drop`. [Protected state](critical.md#share-a-queue) can,
 but no value with a destructor can be created at compile time.
 

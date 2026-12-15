@@ -1477,6 +1477,8 @@ class Checker {
     Value v = expression(id, hint);
     analysis.typeIds[id] = v.type;
     analysis.types[id] = shapes[v.type].name;
+    if (v.constant)
+      analysis.constants.insert(id);
     return v;
   }
   Value constructor(Id id, Type hint, Text tag, Id arg) {
@@ -1608,7 +1610,11 @@ class Checker {
           scopes.front().at(n.value) == *decl && !unsafe)
         error(id, "mutable global access requires #unsafe");
       analysis.declarations[id] = *decl;
-      return values[*decl];
+      auto v = values[*decl];
+      // An earlier binding never changes, so others can start with its value.
+      if (storage && nodes[*decl].kind == "binding")
+        v.constant = true;
+      return v;
     }
     if (n.kind == "atomic")
       return atomic(id);
@@ -1746,8 +1752,12 @@ class Checker {
       return binary(id, hint);
     return access(id);
   }
+  // In the initializer of a binding or variable at module scope.
+  bool storage = false;
   void binding(Id id) {
     auto &n = nodes[id];
+    llvm::SaveAndRestore initial(storage,
+                                 scopes.size() == 1 && n.kind != "constant");
     Id init = n.children.back();
     Type expected = n.children.size() == 2 ? type(n.children[0]) : 0;
     Value v = expr(init, expected);

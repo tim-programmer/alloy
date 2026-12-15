@@ -14,10 +14,19 @@ OWNER = "O :: struct { n: u32; } gone :: (_o: &mut O) {} #impl Drop for O { drop
 no_owner = "a value with a destructor cannot be created at compile time"
 rejected = {
     "call without #run": (RING + "#insert ring_new(u8, 4) as q; #protected r: Ring(u8, 4) = q();",
-                          "module storage requires literal or #run initializers"),
+                          "module storage requires constant or #run initializers"),
     "call inside a struct": ("S :: struct { a: u32; } f :: () -> u32 { return 1; } #protected s: S = S.{f()};",
-                             "module storage requires literal or #run initializers"),
-    "operator": ("#protected n: u32 = 1 + 2;", "module storage requires literal or #run initializers"),
+                             "module storage requires constant or #run initializers"),
+    "operator overflow": ("#protected n: u8 = 200 + 100;", "compile-time integer overflow"),
+    "variable overflow": ("mut n: u8 = 200 + 100;", "compile-time integer overflow"),
+    "call in a variable": ("f :: () -> u32 { return 1; } mut n: u32 = f();", "module storage requires constant or #run initializers"),
+    "call in an array": ("f :: () -> u32 { return 1; } N: [2]u32 = [1, f()];", "module storage requires constant or #run initializers"),
+    "binding in a constant": ("A := 1; B :: A;", "expected constant initializer"),
+    "later binding": ("B := A; A := 1;", "unknown name 'A'"),
+    "other variable": ("mut a := 1; B: i32 = #unsafe a;", "module storage requires constant or #run initializers"),
+    "variable during #run": ("mut n: u32 = 2; f :: () -> u32 { return #unsafe n; } X :: #run f();", "unsupported or unsafe #run expression"),
+    "safe write": ("mut n: u32 = 0; f :: () { n = 1; }", "mutable global access requires #unsafe"),
+    "write to a binding": ("N: u32 = 0; f :: () { N = 1; }", "immutable"),
     "owner in a variant": (OWNER + "#protected o: Option(O) = .Some(O.{1});", no_owner),
     "owner in an array": (OWNER + "#protected o: [1]O = [O.{1}];", no_owner),
     "owner from #run": (OWNER + "f :: () -> Option(O) { return .Some(O.{1}); } #protected o: Option(O) = #run f();",
@@ -53,6 +62,28 @@ class Statics(unittest.TestCase):
     def test_values(self):
         for path in (repo / "tests/statics.alloy", repo / "examples/shared_queue.alloy"):
             self.assertIn("2 passed, 0 failed", self.run_tool("test", path))
+
+    def test_variables(self):
+        """Scalars have one place in RAM, and constants none."""
+        source = ("mut count: u32 = 7; mut ready := false; LIMIT: u32 = 2 + 3;\n"
+                  "#export next :: () -> u32 { #unsafe { ready = true; count += LIMIT; return count; } }\n"
+                  "#export armed :: () -> bool { return #unsafe ready; }\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            for target in targets:
+                out = Path(tmp) / "v.o"
+                self.run_tool("object", "--target=" + target, "-", out, text=source)
+                names = subprocess.check_output(["llvm-nm", out], text=True)
+                self.assertRegex(names, r" d \S*count")
+                self.assertRegex(names, r" b \S*ready")
+                self.assertNotIn("LIMIT", names)
+            driver = Path(tmp) / "main.c"
+            driver.write_text("#include <stdbool.h>\nunsigned next(void); bool armed(void);\n"
+                              "int main(void) { return armed() || next() != 12 || next() != 17 || !armed(); }\n")
+            for level in ("-O0", "-O2"):
+                self.run_tool("object", level, "-", out, text=source)
+                exe = Path(tmp) / "v.exe"
+                subprocess.run(["clang", driver, out, "-o", exe], check=True, timeout=30)
+                subprocess.run([exe], check=True, timeout=10)
 
     def test_rejected(self):
         for name, (source, error) in rejected.items():
