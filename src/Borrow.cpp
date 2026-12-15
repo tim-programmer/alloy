@@ -365,6 +365,11 @@ class BorrowChecker {
     }
     if (n.kind == "query" || a.addresses.contains(id))
       return {};
+    // The raw pointer borrows nothing. Whoever made it vouches for its use.
+    if (n.kind == "raw-cast") {
+      visit(loans, c[1]);
+      return {};
+    }
     if (n.kind == "literal" && ref(id))
       return Loan{{id}, false};
     if (n.kind == "name") {
@@ -407,7 +412,7 @@ class BorrowChecker {
       if (nodes[root].kind == "call" || nodes[root].kind == "construct" ||
           nodes[root].kind == "elements" || nodes[root].kind == "propagate" ||
           nodes[root].kind == "metadata" || nodes[root].kind == "exchange" ||
-          nodes[root].kind == "await") {
+          nodes[root].kind == "raw" || nodes[root].kind == "await") {
         visit(loans, root);
         if (borrow)
           error(id, "cannot borrow a temporary");
@@ -459,7 +464,7 @@ class BorrowChecker {
       }
       if (n.kind == "volatile")
         live[arg] = *loan;
-      if (n.kind == "exchange")
+      if (n.kind == "exchange" || n.kind == "raw")
         live[arg] = *loan;
       else if (n.kind == "call") {
         live[arg] = *loan;

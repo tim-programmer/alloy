@@ -1,0 +1,2 @@
+// error: cast cannot make read-only memory writable
+f :: (p: &u32) { q := #unsafe cast(*mut u32, p); }

@@ -1,0 +1,5 @@
+// error: drop functions are called automatically
+#generic(T: type) Box :: struct { item: T; }
+#generic(T: type) box_drop :: (b: &mut Box(T)) {}
+#impl Drop for Box { drop = box_drop; }
+f :: (b: &mut Box(u8)) { box_drop(b); }

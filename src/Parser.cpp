@@ -276,6 +276,13 @@ class Parser {
       auto arg = expression();
       expect(")");
       left = node(start, conversion, {}, {target, arg});
+    } else if (layout.empty() && at() == "cast" && at(1) == "(") {
+      pos += 2;
+      auto target = type();
+      expect(",");
+      auto arg = expression();
+      expect(")");
+      left = node(start, "raw-cast", {}, {target, arg});
     } else if (!generating && layout.empty() && isRounding(at()) &&
                at(1) == "(") {
       auto name = at();
@@ -373,6 +380,10 @@ class Parser {
           args.erase(args.begin());
           left = node(start, "volatile", callee, std::move(args));
         } else if (tree.nodes[left].kind == "name" &&
+                   (callee == "load" || callee == "store")) {
+          args.erase(args.begin());
+          left = node(start, "raw", callee, std::move(args));
+        } else if (tree.nodes[left].kind == "name" &&
                    (callee == "interrupts_masked" ||
                     callee == "simulate_interrupt" ||
                     callee == "simulate_pending" ||
@@ -429,7 +440,14 @@ class Parser {
     }
     return left;
   }
+  void reserve(Text label) {
+    if (label == "cast" || label == "load" || label == "store")
+      fail("'" + std::string(label) + "' is a builtin");
+  }
   Id function(size_t start, Text label, bool foreign, bool trait = false) {
+    // A C header can still declare such a name.
+    if (!foreign)
+      reserve(label);
     expect("(");
     std::vector<Id> parts;
     if (at() != ")")
@@ -588,10 +606,12 @@ class Parser {
           expect(";");
           continue;
         }
+        bool unsafe = eat("#unsafe");
         auto method = name();
         expect("::");
         auto signature = function(p, method, true, true);
         tree.nodes[signature].kind = "requirement";
+        tree.nodes[signature].unsafe = unsafe;
         methods.push_back(signature);
       }
       return node(start, "trait", key, std::move(methods));
@@ -661,6 +681,7 @@ class Parser {
       expect("as");
       auto p = pos;
       auto alias = name();
+      reserve(alias);
       parts.push_back(node(p, "alias", alias));
       expect(";");
       return node(start, "insert", key, std::move(parts));
@@ -1081,6 +1102,7 @@ void Tree::dump() const {
       llvm::outs() << "("
                    << (n.async    ? "async-"
                        : n.urgent ? "urgent-"
+                       : n.unsafe ? "unsafe-"
                                   : "")
                    << n.kind;
       if (!n.value.empty())

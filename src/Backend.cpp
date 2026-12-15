@@ -1114,6 +1114,11 @@ class Backend {
       exchange(id, slot);
       return nullptr;
     }
+    if (nodes[id].kind == "raw") {
+      auto from = expr(nodes[id].children.front());
+      copy(type(id), from, slot());
+      return nullptr;
+    }
     if (nodes[id].kind == "call") {
       auto call = capture(id);
       invoke(call, slot());
@@ -1172,8 +1177,9 @@ class Backend {
     if (repeatsVariant(id))
       return true;
     auto kind = nodes[id].kind;
-    return (kind == "call" || kind == "exchange" || kind == "construct" ||
-            kind == "elements" || a.cases.contains(id)) &&
+    return (kind == "call" || kind == "exchange" || kind == "raw" ||
+            kind == "construct" || kind == "elements" ||
+            a.cases.contains(id)) &&
            !a.tables.contains(id) && !a.computed.contains(id) &&
            !a.statics.contains(id) && large(type(id));
   }
@@ -2508,6 +2514,18 @@ class Backend {
       auto old = scratch(type(id));
       exchange(id, [&] { return old; });
       return b.CreateLoad(type(id), old);
+    }
+    if (n.kind == "raw-cast")
+      return expr(c[1]);
+    if (n.kind == "raw") {
+      auto place = expr(c[0]);
+      if (op == "load")
+        return b.CreateLoad(type(id), place);
+      // The value may come from the memory that it replaces.
+      auto fresh = scratch(type(c[1]));
+      into(c[1], fresh);
+      copy(type(c[1]), fresh, place);
+      return nullptr;
     }
     if (n.kind == "call")
       return invoke(capture(id));

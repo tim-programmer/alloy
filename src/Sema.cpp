@@ -285,7 +285,7 @@ class Checker {
       return false;
     for (auto slot : slots) {
       auto &parts = nodes[slot].children;
-      if (parts.empty())
+      if (parts.empty() || nodes[slot].unsafe)
         return false;
       for (size_t i = 0; i < parts.size(); ++i) {
         auto &p = nodes[parts[i]];
@@ -543,21 +543,23 @@ class Checker {
       error(id, "Drop requires a struct defined in this module");
       return;
     }
+    // The name can be one that an instance of a generic struct made up.
     auto binding = nodes[n.children.at(1)].children.front();
     auto target = lookup(nodes[binding].value);
     if (!target || !functions.contains(*target) ||
         functions.at(*target).unsafe || analysis.interrupts.contains(*target) ||
         nodes[*target].async ||
         std::ranges::binary_search(analysis.tests, *target)) {
-      error(binding, "Drop requires a safe Alloy function");
+      diag.error(nodes[binding].span, "Drop requires a safe Alloy function");
       return;
     }
     auto &sig = functions.at(*target);
     if (sig.params.size() != 1 ||
         sig.params.front() != intern("&mut", intern(name)) ||
         sig.result != intern("void")) {
-      error(binding, "expected drop function (&mut " + std::string(name) +
-                         ") returning void");
+      diag.error(nodes[binding].span, "expected drop function (&mut " +
+                                          std::string(name) +
+                                          ") returning void");
       return;
     }
     analysis.destructors[name] = *target;
@@ -574,11 +576,14 @@ class Checker {
         continue;
       }
       auto target = lookup(nodes[check].value);
+      bool unsafe = nodes[check].unsafe;
       if (!target || !functions.contains(*target) ||
-          functions.at(*target).unsafe ||
+          functions.at(*target).unsafe != unsafe ||
+          nodes[*target].kind != "function" ||
           analysis.interrupts.contains(*target) || nodes[*target].async ||
           std::ranges::binary_search(analysis.tests, *target)) {
-        error(check, "trait method requires a safe Alloy function");
+        error(check, unsafe ? "trait method requires an #unsafe Alloy function"
+                            : "trait method requires a safe Alloy function");
         continue;
       }
       if (dropFunctions.contains(*target))
@@ -931,6 +936,61 @@ class Checker {
     match(c[1], place.element, expr(c[1], place.element).type);
     exchanged.push_back(id);
     return {place.element};
+  }
+  // Gives memory another type. Data and code stay apart, as calls through a
+  // function pointer are expected to reach only functions of its type.
+  Value rawCast(Id id) {
+    auto &c = nodes[id].children;
+    auto dst = type(c[0]);
+    auto src = expr(c[1]).type;
+    if (!dst || !src)
+      return {};
+    auto to = shapes[dst], from = shapes[src];
+    if (!unsafe)
+      error(id, "cast requires #unsafe");
+    if (!pointer(to.name) || (!pointer(from.name) && !reference(from.name)))
+      return error(id, "cast makes a raw pointer from a raw pointer or a "
+                       "reference");
+    if (analysis.signatures.contains(shapes[to.element].name) ||
+        analysis.signatures.contains(shapes[from.element].name))
+      return error(id, "cast cannot convert function pointers");
+    if (to.name == "*mut" && !from.name.ends_with("mut"))
+      return error(id, "cast cannot make read-only memory writable");
+    return {dst};
+  }
+  // Moves a value into or out of memory that has no owner.
+  Value raw(Id id) {
+    auto &n = nodes[id];
+    auto &c = n.children;
+    bool store = n.value == "store";
+    if (!unsafe)
+      error(id, std::string(n.value) + " requires #unsafe");
+    if (c.size() != (store ? 2 : 1))
+      return error(id, std::string(n.value) +
+                           (store ? " takes a pointer and a value"
+                                  : " takes a pointer"));
+    auto from = expr(c[0]).type;
+    if (!from)
+      return {};
+    auto place = shapes[from];
+    if (!pointer(place.name) && !reference(place.name))
+      return error(c[0], "expected pointer or reference");
+    auto held = shapes[place.element].name;
+    if (held == "void" || analysis.signatures.contains(held))
+      return error(c[0], std::string(n.value) + " requires a pointer to data");
+    exchanged.push_back(c[0]);
+    // Another shared reference would still see the value after it moved.
+    if (!store && place.name == "&" &&
+        (held == "[]<fixed>" || analysis.records.contains(held) ||
+         analysis.sums.contains(held)))
+      return error(c[0], "load moves this value out, which requires an "
+                         "exclusive reference or a raw pointer");
+    if (!store)
+      return {place.element};
+    if (!place.name.ends_with("mut"))
+      return error(c[0], "store requires writable memory");
+    convert(c[1], place.element, expr(c[1], place.element).type);
+    return {intern("void")};
   }
   void arguments(Id id, const Signature &sig) {
     auto &args = nodes[id].children;
@@ -1676,6 +1736,10 @@ class Checker {
       return call(id);
     if (n.kind == "exchange")
       return exchange(id);
+    if (n.kind == "raw-cast")
+      return rawCast(id);
+    if (n.kind == "raw")
+      return raw(id);
     if (n.kind == "unary")
       return unary(id, hint);
     if (n.kind == "binary")
@@ -2108,9 +2172,13 @@ public:
         if (borrows(values[id].type))
           error(id, "protected state cannot contain a borrow");
     if (!diag.errors)
-      for (auto id : exchanged)
-        if (borrows(analysis.typeIds[id]))
-          error(id, "#exchange cannot replace a borrow");
+      for (auto id : exchanged) {
+        bool whole = nodes[id].kind == "exchange";
+        auto held = analysis.typeIds[id];
+        if (borrows(whole ? held : shapes[held].element))
+          error(id, whole ? "#exchange cannot replace a borrow"
+                          : "load and store cannot move a borrow");
+      }
     if (!diag.errors)
       for (auto call : spawns) {
         auto &args = nodes[call].children;

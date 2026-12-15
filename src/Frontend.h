@@ -94,6 +94,8 @@ struct Node {
   bool exported = false;
   // An #interrupt that a critical section does not delay.
   bool urgent = false;
+  // A trait function that only #unsafe code can call.
+  bool unsafe = false;
   // Source file the code was written in, numbered while merging imports.
   unsigned module = 0;
 };

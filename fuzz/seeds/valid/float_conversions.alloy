@@ -1,13 +1,13 @@
 // narrow from floats and trunc, at run time and at compile time.
 same32 :: (x: f32, y: f32) -> bool { return x == y || (x != x && y != y); }
 low :: () -> f64 { return 0.0 - 2147483648.0; }
-cast :: (x: f64) -> i16 { return narrow(i16, trunc(x)); }
+convert :: (x: f64) -> i16 { return narrow(i16, trunc(x)); }
 infinity :: () -> f32 { x: f32 = 1.0e38f; return x * 10.0f; }
 square :: (x: f32) -> i32 { return narrow(i32, trunc(x * x + 0.5f)); }
 SQUARES: i32 : #run square(2.5f);
 EDGE: u64 : #run narrow(u64, 9223372036854775808.0);
-MOST: i16 : #run cast(32767.9);
-LEAST: i16 : #run cast(-32768.9);
+MOST: i16 : #run convert(32767.9);
+LEAST: i16 : #run convert(-32768.9);
 CUT: f32 : #run trunc(-2.75f);
 
 #test integral :: () {
@@ -37,7 +37,7 @@ NEAR: f64 : #run round(-2.5);
 #test truncated :: () {
     x: f32 = 2.5f;
     #assert(square(x) == 6 && SQUARES == 6);
-    #assert(cast(32767.9) == MOST && cast(-32768.9) == LEAST && MOST == 32767 && LEAST == -32767 - 1);
+    #assert(convert(32767.9) == MOST && convert(-32768.9) == LEAST && MOST == 32767 && LEAST == -32767 - 1);
     y: f32 = -0.9f;
     #assert(narrow(u8, trunc(y)) == 0);
     #assert(same32(trunc(-2.75f), CUT) && CUT == -2.0f);

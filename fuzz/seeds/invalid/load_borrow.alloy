@@ -1,0 +1,3 @@
+// error: load and store cannot move a borrow
+View :: struct { data: []u8; }
+f :: (p: *View) { #unsafe load(p); }

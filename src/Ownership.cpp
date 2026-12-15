@@ -74,6 +74,8 @@ class Ownership {
         use(s, c[1]);
       return;
     }
+    if (n.kind == "raw-cast")
+      return use(s, c[1]);
     // The condition runs again after every wakeup.
     if (n.kind == "await-until")
       use(s, c[0]);

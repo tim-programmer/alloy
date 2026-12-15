@@ -141,6 +141,8 @@ class Expander {
     Id site;
   };
   std::vector<Request> requests;
+  // Drop functions that apply to every instance of a generic struct.
+  std::map<Text, Id> destructors;
   Text original, alias;
   bool unroll = false;
   std::map<Text, Id> records;
@@ -400,6 +402,9 @@ class Expander {
         auto fn = clone(required);
         out.nodes[fn].kind = "function";
         out.nodes[fn].value = check.value;
+        out.nodes[fn].unsafe = false;
+        if (check.unsafe)
+          fn = push({"unsafe", {}, check.span, {fn}});
         expanded.push_back(fn);
       }
       if (!check.children.empty() &&
@@ -528,8 +533,41 @@ class Expander {
       child = clone(child, depth + 1, substitute);
     return push(std::move(n));
   }
+  // `#impl Drop for Box` covers each Box(...). Inference requests the function
+  // and the implementation for every instance, see `destroy`.
+  bool genericDrop(Id id) {
+    auto &n = nodes[id];
+    auto found = templates.find(nodes[n.children.front()].value);
+    if (n.kind != "impl" || n.value != "Drop" || found == templates.end())
+      return false;
+    auto &item = nodes[found->second];
+    if (nodes[item.children.back()].kind != "struct" || item.module != n.module)
+      fail(id, "Drop requires a struct defined in this module");
+    auto name = nodes[n.children.at(1)].children.front();
+    auto target = templates.find(nodes[name].value);
+    auto kinds = [&](Id generic) {
+      std::vector<Text> out;
+      for (auto part : nodes[generic].children)
+        out.push_back(nodes[part].kind);
+      out.pop_back();
+      return out;
+    };
+    if (target == templates.end() ||
+        nodes[nodes[target->second].children.back()].kind != "function" ||
+        kinds(target->second) != kinds(found->second))
+      fail(name, "Drop for a generic struct requires a generic function with "
+                 "the same parameters");
+    destructors[item.value] = id;
+    return true;
+  }
   Id insert(Id id) {
     auto &request = nodes[id];
+    if (!request.value.empty() &&
+        !nodes[request.children.back()].value.starts_with("alloy.destroy."))
+      for (auto &[name, impl] : destructors)
+        if (nodes[nodes[nodes[impl].children[1]].children[0]].value ==
+            request.value)
+          fail(id, "drop functions are called automatically");
     llvm::ArrayRef<Id> actual(request.children);
     return specialize(id, request.value, arguments(actual.drop_back(), 0),
                       nodes[actual.back()].value);
@@ -582,6 +620,7 @@ public:
   Expander(const Tree &tree, Diagnostics &diag)
       : nodes(tree.nodes), diag(diag) {}
   const std::map<Text, Instance> &specialized() const { return instances; }
+  const std::map<Text, Id> &dropped() const { return destructors; }
   // Generic declarations without an instance and traits nothing implements.
   std::vector<Id> unused(Id root) const {
     std::vector<Id> out;
@@ -644,6 +683,9 @@ public:
           fail(i, "local shadows generic parameter or template name");
       }
     }
+    for (auto id : items)
+      if (nodes[id].kind == "impl")
+        genericDrop(id);
     nameInstances(items);
     std::set<Text> requested;
     for (auto &node : nodes)
@@ -657,7 +699,9 @@ public:
       if (n.kind == "generic" || n.kind == "trait")
         continue;
       if (n.kind == "impl") {
-        expanded.push_back(implementation(id, expanded));
+        if (n.value != "Drop" ||
+            !templates.contains(nodes[n.children.front()].value))
+          expanded.push_back(implementation(id, expanded));
         continue;
       }
       expanded.push_back(n.kind == "insert" ? insert(id) : clone(id));
@@ -683,6 +727,7 @@ class Inference {
   std::map<Text, Id> generics;
   std::map<Id, Text> rewrites;
   std::map<std::vector<Text>, Text> instances;
+  std::set<Text> destroyed;
 
   Text store(std::string s) {
     auto buffer = llvm::MemoryBuffer::getMemBufferCopy(s, "<specialization>");
@@ -844,6 +889,44 @@ public:
           arg = import(tree.nodes, arg);
     }
   }
+  // Gives each instance of a generic struct its Drop. The requests join the
+  // source, like those of calls, so that later rounds keep their order.
+  bool destroy(const std::map<Text, Instance> &instances,
+               const std::map<Text, Id> &destructors, unsigned round) {
+    bool changed = false;
+    for (auto &[name, instance] : instances) {
+      auto found = destructors.find(instance.generic);
+      if (found == destructors.end() || !destroyed.insert(name).second)
+        continue;
+      auto impl = source.nodes[found->second];
+      auto method = source.nodes[impl.children.at(1)];
+      auto target = source.nodes[method.children.front()];
+      if (round >= 32 || destroyed.size() > 1024) {
+        diag.error(impl.span, "generic instance limit exceeded");
+        throw Failed{};
+      }
+      auto add = [&](Node n) {
+        source.nodes.push_back(std::move(n));
+        return Id(source.nodes.size() - 1);
+      };
+      auto alias = store("alloy.destroy." + std::string(name));
+      Node request{"insert", target.value, target.span, {}};
+      request.module = impl.module;
+      request.children = known.at(name).arguments;
+      request.children.push_back(add({"alias", alias, target.span, {}}));
+      target.value = alias;
+      method.children = {add(target)};
+      auto type = source.nodes[impl.children.front()];
+      type.value = name;
+      impl.children = {add(type), add(method)};
+      auto wanted = add(std::move(request));
+      auto made = add(std::move(impl));
+      source.nodes[source.root].children.push_back(wanted);
+      source.nodes[source.root].children.push_back(made);
+      changed = true;
+    }
+    return changed;
+  }
   bool resolve(Tree &tree, Target target, unsigned round) {
     if (generics.empty())
       return false;
@@ -965,6 +1048,8 @@ Tree expand(Tree tree, Diagnostics &diag, Target target) {
       Expander expander(tree, diag);
       auto out = expander.run(tree.root);
       inference.learn(out, expander.specialized());
+      if (inference.destroy(expander.specialized(), expander.dropped(), round))
+        continue;
       if (hasFields(out))
         out = Expander(out, diag).fields(out.root);
       if (!inference.resolve(out, target, round)) {

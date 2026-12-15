@@ -198,7 +198,7 @@ enumeration = name "::" "enum" [name] "{" member {"," member} [","] "}" ;
 member      = name ["=" integer] ;
 generic     = "#generic" "(" formal {"," formal} ")" (structure | ["#async"] function) ;
 formal      = name ":" ("type" | "usize" | name {"+" name}) ;
-trait       = "#trait" name "{" {signature (";" | block) | "type" name ";"} "}" ;
+trait       = "#trait" name "{" {["#unsafe"] signature (";" | block) | "type" name ";"} "}" ;
 implementation = "#impl" name "for" name "{" {name "=" name ";" | "type" name "=" type ";"} "}" ;
 insertion   = "#insert" name "(" argument {"," argument} ")" "as" name ";" ;
 argument    = type | integer ;
@@ -235,7 +235,7 @@ unary       = await | ("#run" | "~" | "-" | "-%" | "!" | "*" | "&" ["mut"] | "#u
 await       = "await" (name "(" [expr {"," expr}] ")" | "until" "(" name "," expr ")"
             | "yield" "(" ")") {postfix} ;
 primary     = name | integer | float | string | "true" | "false" | "null"
-            | "#exchange" "(" expr "," expr ")" | ("widen" | "narrow") "(" type "," expr ")" | ("trunc" | "floor" | "ceil" | "round") "(" expr ")" | "dyn" "(" name "," expr ")"
+            | "#exchange" "(" expr "," expr ")" | ("widen" | "narrow" | "cast") "(" type "," expr ")" | ("trunc" | "floor" | "ceil" | "round") "(" expr ")" | "dyn" "(" name "," expr ")"
             | "." name ["(" expr ")"]
             | name ["(" argument {"," argument} ")"] "." "{" [expr {"," expr} [","]] "}"
             | [layout] "[" [expr {"," expr} [","]] "]"
@@ -399,7 +399,8 @@ The rule applies inside `#unsafe` too. Generic code has the access rights of
 the file containing the template, and generated code those of the file
 containing the `#run` block that inserts it. Functions and globals have no
 such protection, so a module should not offer a safe function that makes a
-token without checks. Size, offsets and reflection data remain available.
+token without checks. `#unsafe` code can still
+[forge one in memory](#raw-memory). Size, offsets and reflection data remain available.
 Use `Drop` for automatic cleanup of owned resources. See the
 [opaque example](../examples/opaque/main.alloy).
 
@@ -673,6 +674,58 @@ sort :: (values: &mut [5]i32) {
 [FreeRTOS example](../examples/freertos/README.md) hands its tasks to the
 kernel.
 
+## Raw memory
+
+Code that manages memory itself, such as an allocator or a container, works with
+raw pointers. Three builtins need `#unsafe`:
+
+| Builtin | Effect |
+|---|---|
+| `cast(*mut T, p)` | The address in `p`, a raw pointer or a reference, as a raw pointer to `T` |
+| `load(p)` | Moves the value out. The memory keeps its bytes, but owns nothing any more |
+| `store(p, value)` | Moves a value in. What the memory held is not destroyed |
+
+```alloy
+#foreign "C" { malloc :: (size: usize) -> *mut void; free :: (memory: *mut void); }
+
+Token :: struct { id: u32; }
+
+keep :: (token: Token) -> *mut Token {
+    memory := #unsafe cast(*mut Token, malloc(size_of(Token)));
+    if (memory != null) { #unsafe store(memory, token); }
+    return memory;
+}
+#unsafe take_back :: (memory: *mut Token) -> Token {
+    token := #unsafe load(memory);
+    #unsafe free(cast(*mut void, memory));
+    return token;
+}
+```
+
+- Use `store` for memory that holds no value yet. An assignment such as
+  `*p = value` destroys the old value first, and in new memory that is garbage.
+- After a `load`, the memory must not be used as a value until the next `store`.
+  Otherwise two owners destroy the same value. For a place that always holds a
+  value, [`#exchange`](#replacing-a-value-in-place) is safe.
+- The code has to make sure that the address is valid, large enough and aligned
+  for `T`, and that it holds a valid `T` when it is read.
+- `cast` borrows nothing. The code has to keep the memory alive, and must not use
+  the pointer while an exclusive reference to the same memory is in use.
+- Moving a struct, union or array out with `load` takes a raw pointer or an
+  exclusive reference, as no other reference may see the value afterwards.
+  Values that copy, such as numbers, can be read through any reference.
+- `cast` does not turn read-only memory into writable memory, and does not
+  convert function pointers or integers. `load` and `store` do not move values
+  that contain references.
+- Functions cannot be named `cast`, `load` or `store`, but trait methods can, as
+  in `T.load(x)`. A C function with such a
+  name needs a wrapper in C.
+
+A function that takes the owner of some memory by reference and returns a
+reference into it makes the borrow checker protect that memory. While the result
+of `get :: (b: &Box) -> &Token { return #unsafe &*b.item; }` is in use, the box
+cannot be changed, moved or destroyed.
+
 ## Volatile access
 
 `volatile_load(address)` and `volatile_store(address, value)` require
@@ -771,10 +824,11 @@ import graph. Method names must be unambiguous across combined bounds.
 
 The compiler checks implementations even when no specialization uses
 them. A method must map to a safe Alloy function with the declared
-parameter and result types after substituting `Self`. Local parameter
+parameter and result types after substituting `Self`. If the trait marks a
+method with `#unsafe`, calls need `#unsafe`, and the function that implements it
+must be an `#unsafe` one too. Local parameter
 names may differ. For borrowed results, inferred or explicit `from(...)`
-origins must agree by parameter position. Foreign functions, unsafe
-functions, tests and interrupt handlers cannot implement methods directly.
+origins must agree by parameter position. Foreign functions, tests and interrupt handlers cannot implement methods directly.
 A safe wrapper around C code must uphold the trait contract.
 
 At specialization, every bound must have an implementation. A call through
@@ -836,7 +890,8 @@ read-only table of functions shared by each trait and concrete type pair.
 The compiler emits a table when it lowers a conversion. No heap or runtime
 initialization is required. Static calls through generic bounds stay direct.
 
-Object-safe traits must have at least one method and no associated types.
+Object-safe traits must have at least one method, no `#unsafe` methods and no
+associated types.
 Every method takes a borrowed `Self` first. Other parameters and results
 are limited to primitive numbers and booleans. A method can also return
 `void`. Default implementations are allowed. Dynamic calls are runtime
@@ -937,6 +992,21 @@ See [the complete example](../examples/drop.alloy) for acquisition and
 release through `Option`. Keep acquisition checks inside the module.
 A destructor cannot prevent duplicate acquisition by code that can
 construct the struct.
+
+For a generic struct, name the struct without arguments and give a generic
+function with the same parameters. The implementation covers every instance.
+
+```alloy
+#generic(T: type)
+#opaque Owner :: struct { memory: *mut T; }
+#impl Drop for Owner { drop = owner_drop; }
+
+#generic(T: type)
+owner_drop :: (o: &mut Owner(T)) { #unsafe load(o.memory); }
+```
+
+The parameters of the function can have bounds that the struct lacks. Types that
+do not meet them cannot be used with the struct.
 
 - Initialized owners and `defer` calls share one cleanup order, newest
   first within each scope. Parameters precede locals. A loop cleans up

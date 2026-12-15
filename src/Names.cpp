@@ -211,11 +211,11 @@ class Resolver {
     if (n.kind == "unary" && (n.value == "&" || n.value == "&mut" ||
                               n.value == "*" || n.value == "#unsafe"))
       return typeOf(c[0]);
-    if (n.kind == "exchange")
+    if (n.kind == "exchange" || (n.kind == "raw" && !c.empty()))
       return typeOf(c[0]);
     if (n.kind == "await" || n.kind == "rounding")
       return typeOf(c[0]);
-    if (n.kind == "widen" || n.kind == "narrow")
+    if (n.kind == "widen" || n.kind == "narrow" || n.kind == "raw-cast")
       return c[0];
     if (n.kind == "propagate")
       return payload(typeOf(c[0]), "Some");

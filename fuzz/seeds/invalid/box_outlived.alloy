@@ -1,0 +1,4 @@
+// error: reference return needs a reference input, immutable module data or memory from a raw pointer
+Box :: struct { item: *mut u32; }
+get :: (b: &Box) -> &u32 { return #unsafe &*b.item; }
+f :: (b: Box) -> &u32 { return get(&b); }

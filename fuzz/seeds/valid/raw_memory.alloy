@@ -1,0 +1,121 @@
+// Boxes in memory from an allocator that the type names. Each value is
+// destroyed once and its memory given back.
+#trait Allocator {
+    allocate :: (size: usize, align: usize) -> *mut void;
+    #unsafe release :: (memory: *mut void, size: usize, align: usize);
+}
+
+// Four slots for tests. A slot holds a Node at most.
+Slots :: struct {}
+#shared used: u32 = 0;
+#shared dropped: u32 = 0;
+mut memory: [16]u64 = [0; 16];
+slots_allocate :: (size: usize, align: usize) -> *mut void {
+    taken := atomic_load(used);
+    for (i in 0..4) {
+        if (size <= 32 && align <= 8 && (taken & (1 << narrow(u32, i))) == 0) {
+            atomic_store(used, taken | (1 << narrow(u32, i)));
+            return #unsafe cast(*mut void, &mut memory[i * 4]);
+        }
+    }
+    return null;
+}
+#unsafe slots_release :: (at: *mut void, size: usize, align: usize) {
+    for (i in 0..4) {
+        if (at == #unsafe cast(*mut void, &mut memory[i * 4])) {
+            atomic_store(used, atomic_load(used) & ~(1 << narrow(u32, i)));
+        }
+    }
+}
+#impl Allocator for Slots { allocate = slots_allocate; release = slots_release; }
+
+#generic(T: type, A: Allocator)
+#opaque Box :: struct { item: *mut T; }
+#impl Drop for Box { drop = box_drop; }
+#generic(T: type, A: Allocator)
+box_drop :: (b: &mut Box(T, A)) {
+    #unsafe {
+        load(b.item);
+        A.release(cast(*mut void, b.item), size_of(T), align_of(T));
+    }
+}
+#generic(T: type, A: Allocator)
+box_new :: (value: T) -> Result(Box(T, A), T) {
+    item := #unsafe cast(*mut T, A.allocate(size_of(T), align_of(T)));
+    if (item == null) { return .Err(value); }
+    #unsafe store(item, value);
+    return .Ok(Box(T, A).{item});
+}
+#generic(T: type, A: Allocator)
+box_get :: (b: &Box(T, A)) -> &T { return #unsafe &*b.item; }
+#generic(T: type, A: Allocator)
+box_get_mut :: (b: &mut Box(T, A)) -> &mut T { return #unsafe &mut *b.item; }
+
+Token :: struct { id: u32; }
+token_drop :: (t: &mut Token) { _ := atomic_add(dropped, t.id); }
+#impl Drop for Token { drop = token_drop; }
+Node :: struct { token: Token; next: Option(Box(Node, Slots)); }
+#insert box_new(Node, Slots) as new_node;
+#insert box_new(Box(Node, Slots), Slots) as new_nested;
+
+// Returns the list with one more node, or .None after destroying it all.
+push :: (list: Option(Box(Node, Slots)), id: u32) -> Option(Box(Node, Slots)) {
+    match (new_node(Node.{Token.{id}, list})) {
+        .Ok(node) => { return .Some(node); },
+        .Err(node) => { return .None; },
+    }
+}
+sum :: (list: &Option(Box(Node, Slots))) -> u32 {
+    match (list) {
+        .Some(b) => { node := box_get(b); return node.token.id + sum(&node.next); },
+        .None => { return 0; },
+    }
+}
+fill :: (count: u32) -> u32 {
+    mut list: Option(Box(Node, Slots)) = .None;
+    for (i in 0..count) { list = push(list, i + 1); }
+    return sum(&list);
+}
+change :: () -> Option(u32) {
+    match (new_node(Node.{Token.{1}, .None})) {
+        .Ok(node) => {
+            mut b := node;
+            // Assigning destroys the old token.
+            box_get_mut(&mut b).token = Token.{20};
+            match (new_nested(b)) {
+                .Ok(outer) => { return .Some(box_get(box_get(&outer)).token.id); },
+                .Err(inner) => { return .None; },
+            }
+        },
+        .Err(node) => { return .None; },
+    }
+}
+
+#test list_is_freed :: () {
+    #assert(fill(4) == 10);
+    #assert(atomic_load(used) == 0 && atomic_load(dropped) == 10);
+}
+#test full_memory_gives_the_value_back :: () {
+    #assert(fill(5) == 0);
+    #assert(atomic_load(used) == 0 && atomic_load(dropped) == 15);
+}
+#test nested_boxes :: () {
+    match (change()) {
+        .Some(id) => { #assert(id == 20); },
+        .None => { #assert(false); },
+    }
+    #assert(atomic_load(used) == 0 && atomic_load(dropped) == 21);
+}
+
+// Neither load nor store destroys anything in the memory itself.
+swap :: () -> u32 {
+    mut pair := [Token.{1}, Token.{10}];
+    first := #unsafe load(&mut pair[0]);
+    second := #unsafe load(&mut pair[1]);
+    #unsafe { store(&mut pair[0], second); store(&mut pair[1], first); }
+    return pair[0].id;
+}
+#test moves_in_place :: () {
+    #assert(swap() == 10);
+    #assert(atomic_load(dropped) == 11);
+}
