@@ -2080,6 +2080,27 @@ class Backend {
       finishTemps(first);
       return length;
     }
+    if (n.kind == "slice" && a.shapes[a.typeIds[c[0]]].name.starts_with("*")) {
+      auto element = a.shapes[a.typeIds[c[0]]].element;
+      auto data = expr(c[0]);
+      Value *first =
+          nodes[c[1]].kind == "omitted" ? b.getInt64(0) : wideIndex(c[1]);
+      auto end = wideIndex(c[2]);
+      // Every byte must have an address, and negative bounds look huge.
+      auto size = std::max<uint64_t>(
+          1, module.getDataLayout().getTypeAllocSize(lowerType(id, element)));
+      uint64_t most = (a.pointerBits() == 64 ? INT64_MAX : UINT32_MAX) / size;
+      guard(id,
+            b.CreateOr(b.CreateICmpUGT(first, end),
+                       b.CreateICmpUGT(end, b.getInt64(most))),
+            "slice range out of bounds");
+      guard(
+          id,
+          b.CreateAnd(b.CreateIsNull(data), b.CreateICmpNE(end, b.getInt64(0))),
+          "slice of a null pointer");
+      return makeSlice(id, b.CreateGEP(lowerType(id, element), data, first),
+                       b.CreateSub(end, first));
+    }
     if (n.kind == "slice") {
       auto v = view(c[0]);
       Value *first =

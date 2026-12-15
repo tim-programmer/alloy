@@ -1079,6 +1079,39 @@ class Checker {
     error(id, "'" + std::string(record) + "' is opaque outside its module");
     return true;
   }
+  // `data[lo..hi]` views memory from C. Only the code knows how long it is.
+  Value pointerSlice(Id id, const Shape &pointee) {
+    auto &n = nodes[id];
+    if (!unsafe)
+      error(id, "slicing a raw pointer requires #unsafe");
+    if (nodes[n.children[2]].kind == "omitted")
+      return error(id, "slicing a raw pointer requires an end");
+    auto element = shapes[pointee.element].name;
+    if (element == "void")
+      return error(id, "cannot slice a pointer to void");
+    if (analysis.signatures.contains(element))
+      return error(id, "cannot slice a function pointer");
+    if (n.value == "[]mut" && pointee.name != "*mut")
+      return error(id, "mutable slice requires a writable pointer");
+    std::optional<uint64_t> bounds[2];
+    for (size_t i = 1; i <= 2; ++i) {
+      auto bound = n.children[i];
+      if (nodes[bound].kind == "omitted") {
+        bounds[0] = 0;
+        continue;
+      }
+      if (nodes[bound].kind == "unary" && nodes[bound].value == "-" &&
+          length(nodes[bound].children.front()).value_or(0) > 0)
+        error(bound, "negative slice bound");
+      bounds[i - 1] = length(bound);
+      auto t = expr(bound).type;
+      if (t && !integer(shapes[t].name))
+        error(bound, "expected integer slice bound");
+    }
+    if (bounds[0] && bounds[1] && *bounds[0] > *bounds[1])
+      error(id, "slice range ends before it starts");
+    return {intern(n.value, pointee.element)};
+  }
   Value access(Id id) {
     auto &n = nodes[id];
     auto &baseNode = nodes[n.children[0]];
@@ -1097,6 +1130,8 @@ class Checker {
     if (!base.type)
       return {};
     auto shape = shapes[base.type];
+    if (n.kind == "slice" && pointer(shape.name))
+      return pointerSlice(id, shape);
     if (reference(shape.name)) {
       bool shared = base.shared || shape.name == "&";
       base = {shape.element, true, !shared, false, shared};

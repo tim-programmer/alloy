@@ -367,7 +367,7 @@ rename :: (c: &mut TYPE(Owner, 3), from: u32, to: u32) -> bool {
     def test_escapes(self):
         self.rejected("f :: (o: &Owner) -> &Owner { c := empty(); if (o.id == 1) { return o; } return GET(&c, 0); }",
                       "reference escapes function")
-        self.rejected("f :: (c: TYPE(Owner, 3)) -> &Owner { return GET(&c, 0); }", "reference return needs one reference input")
+        self.rejected("f :: (c: TYPE(Owner, 3)) -> &Owner { return GET(&c, 0); }", "reference return needs a reference input, or memory from a raw pointer")
         self.rejected("f :: (c: &TYPE(Owner, 3)) { o := *GET(c, 0); }", "cannot move out")
         self.rejected("f :: (c: &TYPE(Owner, 3)) { GET(c, 0).id = 1; }", "immutable")
         self.rejected("Keep :: struct { o: &Owner; } f :: () { mut c := empty(); k := Keep.{GET(&c, 0)}; CLEAR(&mut c); _ := k.o.id; }",

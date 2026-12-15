@@ -48,7 +48,8 @@ class Linter {
       id = n.children.front();
       // Writing through a reference leaves the variable holding it alone.
       auto type = a.types[id];
-      if (step && (type.starts_with("&") || type == "[]mut" || type == "[]"))
+      if (step && (type.starts_with("&") || type.starts_with("*") ||
+                   type == "[]mut" || type == "[]"))
         return;
     }
   }

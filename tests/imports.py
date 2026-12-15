@@ -26,6 +26,57 @@ class Imports(unittest.TestCase):
             self.assertIn("i16 signext", self.invoke("ir", main))
             self.assertIn("PASS computed", self.invoke("test", main))
 
+    def test_pointer_slices(self):
+        """`#unsafe data[lo..hi]` views memory from C, checked against the length it is given."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "api.h").write_text(
+                "#include <stdint.h>\nconst uint16_t *values(void);\nint32_t *space(void);\n"
+                "const uint8_t *nothing(void);\nvoid *opaque(void);\nint32_t sum(void);\n")
+            (root / "api.c").write_text(
+                '#include "api.h"\nstatic const uint16_t v[] = {10, 20, 30, 40};\nstatic int32_t s[3];\n'
+                "const uint16_t *values(void) { return v; }\nint32_t *space(void) { return s; }\n"
+                "const uint8_t *nothing(void) { return 0; }\nvoid *opaque(void) { return 0; }\n"
+                "int32_t sum(void) { return s[0] + s[1] + s[2]; }\n")
+            main = root / "main.alloy"
+            header = '#c_import "api.h";\nunknown :: (v: i32) -> i32 { x := v; return #unsafe volatile_load(&x); }\n'
+            def program(body):
+                main.write_text(header + "main :: () -> i32 {\n" + body + "\n}\n")
+                return main
+            program("""
+                all := #unsafe values()[0..4];
+                if (all.len != 4 || all[3] != 40) { return 1; }
+                middle := #unsafe values()[1..unknown(3)];
+                if (middle.len != 2 || middle[0] != 20) { return 2; }
+                room := #unsafe space()[mut 0..3];
+                for (i in 0..room.len) { room[i] = narrow(i32, i) * 7; }
+                if ((#unsafe sum()) != 21) { return 3; }
+                if ((#unsafe nothing()[0..0]).len != 0) { return 4; }
+                return 0;""")
+            out = root / "program"
+            self.invoke("build", main, out, root / "api.c")
+            self.assertEqual(subprocess.run([out], timeout=5).returncode, 0)
+            # The checks that remain at run time stop the program.
+            for bounds in ("0..unknown(-1)", "unknown(3)..2"):
+                self.invoke("build", program(f"return narrow(i32, (#unsafe values()[{bounds}]).len);"), out, root / "api.c")
+                self.assertLess(subprocess.run([out], timeout=5).returncode, 0, bounds)
+            self.invoke("build", program("return narrow(i32, (#unsafe nothing()[0..unknown(1)]).len);"), out, root / "api.c")
+            self.assertLess(subprocess.run([out], timeout=5).returncode, 0)
+            for body, error in [("_ := values()[0..4];", "slicing a raw pointer requires #unsafe"),
+                                ("_ := #unsafe values()[0..];", "slicing a raw pointer requires an end"),
+                                ("_ := #unsafe values()[mut 0..4];", "mutable slice requires a writable pointer"),
+                                ("_ := #unsafe opaque()[0..4];", "cannot slice a pointer to void"),
+                                ("_ := #unsafe values()[3..1];", "slice range ends before it starts"),
+                                ("_ := #unsafe values()[-1..1];", "negative slice bound")]:
+                self.assertIn(error, self.invoke("check", program(body + " return 0;"), status=1))
+            # A function without reference inputs can return such a slice, and only that.
+            main.write_text(header + "all :: () -> []u16 { return #unsafe values()[0..4]; }\n"
+                            "main :: () -> i32 { a := all(); b := all(); return widen(i32, a[0] + b[1]); }\n")
+            self.invoke("check", main)
+            main.write_text("local :: () -> []u8 { a: [2]u8 = [1, 2]; return a[0..1]; }\n")
+            self.assertIn("reference return needs a reference input, or memory from a raw pointer",
+                          self.invoke("check", main, status=1))
+
     def test_imports(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

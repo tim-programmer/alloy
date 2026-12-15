@@ -453,6 +453,30 @@ Slices borrow their backing storage. Exclusive slices require writable
 storage. SoA rows cannot form contiguous slices. See
 [slices.alloy](../examples/slices.alloy).
 
+C hands out memory as a pointer and a length. Slice the raw pointer to work
+on it like any other slice:
+
+```alloy
+#foreign "C" { history :: (count: *mut u32) -> *i16; }
+
+recent :: () -> []i16 {
+    mut count: u32 = 0;
+    data := #unsafe history(&mut count);
+    return #unsafe data[0..count];
+}
+```
+
+- Slicing a raw pointer requires `#unsafe` and an end, as only the code
+  knows how long the memory is. `data[mut 0..count]` makes an exclusive
+  slice and requires a `*mut` pointer. Loops take `&data[0..count]`.
+- A null pointer, a range that ends before it starts, and a length that is
+  negative or larger than the address space stop the program. Everything
+  else is up to the code: the memory must hold `count` elements, stay valid
+  while the slice is used, and not change behind an exclusive slice.
+- The slice borrows nothing, so a function without reference inputs can
+  return it, as above. Such a function can return nothing else that is a
+  reference or slice.
+
 When a function returns a reference or slice, Alloy infers possible input
 origins from its returns, including forwarded calls and reborrows. It
 combines origins across branches and recursive calls. A recursive cycle
@@ -500,11 +524,13 @@ functions of these types, which become
 diagnosed. Macros, C data declarations, inline implementations and aggregate
 ABI bindings are outside this subset.
 
-Inside an unsafe C call a shared reference can be passed to a matching
-const pointer and an exclusive reference to a matching writable or const
-pointer. The caller must ensure the C code respects the reference lifetime
-and access rules. The [interop example](../examples/interop/main.alloy)
-exercises signed and unsigned narrow arguments and a writable C pointer.
+Inside an unsafe C call a shared reference can be passed to a matching const
+pointer and an exclusive reference to a matching writable or const pointer.
+A pointer and a length from C [make a slice](#strings-and-slices). The
+caller must ensure the C code respects the reference lifetime and access
+rules. The [interop example](../examples/interop/main.alloy) exercises
+signed and unsigned narrow arguments, a writable C pointer and a slice of
+memory from C.
 
 ## Function pointers
 

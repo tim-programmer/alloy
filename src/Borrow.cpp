@@ -67,6 +67,8 @@ class BorrowChecker {
   // The match statement that binds a payload. Others bind themselves.
   std::map<Id, Id> introduced;
   Set pinned, inferred;
+  // Functions that return a reference or slice without reference inputs.
+  Set unborrowed;
   bool inferring = false;
   void uses(Id id, Id statement) {
     auto &n = nodes[id];
@@ -327,6 +329,13 @@ class BorrowChecker {
     }
     if (n.kind == "unary" && n.value == "#unsafe")
       return visit(loans, c.front(), write);
+    // Memory from a raw pointer belongs to nothing that Alloy knows.
+    if (n.kind == "slice" &&
+        (a.types[c[0]] == "*" || a.types[c[0]] == "*mut")) {
+      for (auto child : c)
+        visit(loans, child);
+      return {};
+    }
     if (n.kind == "slice" || n.kind == "member" || n.kind == "index" ||
         n.kind == "unary") {
       if (n.kind == "unary" &&
@@ -405,6 +414,8 @@ class BorrowChecker {
       checkCall(live, id);
     if (n.kind == "construct")
       return result;
+    if (n.kind == "call" && unborrowed.contains(a.declarations[c[0]]))
+      return {};
     if (ref(id)) {
       if (!result)
         error(id, "cannot infer reference origin");
@@ -494,7 +505,11 @@ class BorrowChecker {
                 sources[function].insert(root);
             } else if (!sources[function].contains(root)) {
               error(child,
-                    "reference escapes function outside its declared origins");
+                    unborrowed.contains(function)
+                        ? "reference return needs a reference input, or memory "
+                          "from a raw pointer"
+                        : "reference escapes function outside its declared "
+                          "origins");
               break;
             }
           }
@@ -566,7 +581,11 @@ public:
           error(p, "duplicate lifetime origin");
       }
       if (ref(id) && !explicitOrigins) {
-        if (inputs.empty())
+        // Such a function can only return what borrows nothing, which is
+        // memory from a raw pointer.
+        if (inputs.empty() && n.kind == "function")
+          unborrowed.insert(id);
+        else if (inputs.empty())
           error(id, "reference return needs one reference input");
         else if (inputs.size() > 1 && n.kind == "function")
           inferred.insert(id);

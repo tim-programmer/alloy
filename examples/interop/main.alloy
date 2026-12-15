@@ -1,9 +1,28 @@
 #c_import "sensor.h";
 #import "../comptime.alloy";
 
+// A slice of the readings that C keeps. They live as long as the program, so
+// the slice can outlive this function.
+recent :: () -> []i16 {
+    mut count: u32 = 0;
+    data := #unsafe history(&mut count);
+    return #unsafe data[0..count];
+}
+
+highest :: (values: []i16) -> i16 {
+    mut best: i16 = -32768;
+    for (value in &values) {
+        if (*value > best) { best = *value; }
+    }
+    return best;
+}
+
 main :: () -> i32 {
     mut adjusted := #unsafe calibrate(-5, 4);
     #unsafe adjust(&mut adjusted);
     if (answer() != 720) { return 1; }
+    readings := recent();
+    if (readings.len != 4 || highest(readings) != 20) { return 2; }
+    if (highest(readings[1..3]) != 7) { return 3; }
     return adjusted;
 }
