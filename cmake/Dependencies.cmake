@@ -13,6 +13,12 @@ if(system STREQUAL "Linux-x86_64")
 elseif(system STREQUAL "Linux-aarch64")
   set(package ARM64)
   set(hash c857d14fc85529a275f37299592886b6e15054200c33694527a07f34fc216260)
+elseif(system STREQUAL "Windows-AMD64")
+  set(package x86_64-pc-windows-msvc)
+  set(hash 3e54d03209f260e806a303304766ce1c8451b931f846fbfb94938416c632eac0)
+elseif(system STREQUAL "Windows-ARM64")
+  set(package aarch64-pc-windows-msvc)
+  set(hash 68c706884a3f12f1946affcb70f1b35563324a35c0a1c4b8daf1d50f2cb8fd9c)
 else()
   message(FATAL_ERROR "There is no LLVM package for ${system}. Install LLVM "
     "${ALLOY_LLVM_VERSION} with clang, lld and libclang, and configure without "

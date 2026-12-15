@@ -55,6 +55,25 @@ ctest --preset fetch
 That compiler prefers the LLVM programs that came with it to those on PATH.
 Linking programs for the host still needs the system linker and C library.
 
+### Windows
+
+On x86-64 or ARM64 Windows, the `fetch` preset downloads the LLVM package for
+Windows, about 900 MB, and unpacks the 1 GB that Alloy uses. Build in a
+Developer PowerShell for Visual Studio 2022 or later with the C++ workload,
+which brings CMake and Ninja, and install Python 3 for the tests:
+
+```sh
+cmake --preset fetch -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl
+cmake --build --preset fetch
+ctest --preset fetch
+```
+
+The compiler is `build-fetch\alloyc.exe`, with `libclang.dll` next to it.
+Programs for the host link with the libraries of Visual Studio. To run tests on
+a board, put `LinkServer.exe` on PATH or name it in `ALLOY_LINKSERVER`.
+[The Windows workflow](.github/workflows/windows.yml) builds and tests every
+change.
+
 ### Install
 
 ```sh

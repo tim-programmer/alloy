@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cstdint>
+#include <llvm/Support/MathExtras.h>
 #include <llvm/Support/SaveAndRestore.h>
 #include <map>
 #include <optional>
@@ -61,11 +62,12 @@ constantLength(const std::vector<Node> &nodes, Id id,
   auto op = n.value;
   bool bad = false;
   if (op == "+")
-    bad = __builtin_add_overflow(*a, *b, &out);
-  else if (op == "-")
-    bad = __builtin_sub_overflow(*a, *b, &out);
-  else if (op == "*")
-    bad = __builtin_mul_overflow(*a, *b, &out);
+    out = llvm::SaturatingAdd(*a, *b, &bad);
+  else if (op == "-") {
+    bad = *a < *b;
+    out = *a - *b;
+  } else if (op == "*")
+    out = llvm::SaturatingMultiply(*a, *b, &bad);
   else if ((op == "/" || op == "%") && *b)
     out = op == "/" ? *a / *b : *a % *b;
   else if (op == "<<" && *b < 64 && (*a << *b) >> *b == *a)

@@ -83,8 +83,12 @@ int execute(Module &module, const Analysis &a, bool testing, Text output) {
   }
   if (!testing) {
     auto args = compilerOptions(*tool, a.optimization, a.debug, a.target);
+    // Code for Windows is position-independent anyway, and Clang refuses the
+    // option there.
+#ifndef _WIN32
     if (a.target == Target::Host && a.object)
       args.push_back("-fPIC");
+#endif
     if (a.cache)
       return compileCached(a, args, path, output);
     if (a.target != Target::Host || a.object)

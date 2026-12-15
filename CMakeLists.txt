@@ -20,6 +20,11 @@ if(ALLOY_CCACHE AND NOT DEFINED CMAKE_CXX_COMPILER_LAUNCHER
   endif()
 endif()
 option(ALLOY_FETCH "Download LLVM and build the other libraries" OFF)
+# The LLVM package for Windows has the C runtime linked in, and the libraries
+# built for it have to do the same.
+if(ALLOY_FETCH AND WIN32)
+  set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreaded)
+endif()
 if(ALLOY_FETCH)
   include(cmake/Dependencies.cmake)
 endif()
@@ -31,8 +36,17 @@ if(NOT LLVM_FOUND)
 endif()
 find_package(LibXml2 REQUIRED)
 message(STATUS "LLVM ${LLVM_PACKAGE_VERSION}")
-add_executable(alloyc src/main.cpp src/Diagnostics.cpp src/Packages.cpp src/Lsp.cpp src/Names.cpp src/Size.cpp src/Format.cpp src/Files.cpp src/Lint.cpp src/Doc.cpp src/Cache.cpp src/Stack.cpp src/Project.cpp src/Imports.cpp src/Expand.cpp src/Generator.cpp src/Lexer.cpp src/Parser.cpp src/Sema.cpp src/Ownership.cpp src/Borrow.cpp src/Calls.cpp src/Comptime.cpp src/Backend.cpp src/Run.cpp src/Runtime.cpp src/Board.cpp)
-if(ALLOY_FETCH)
+add_executable(alloyc src/main.cpp src/Diagnostics.cpp src/Packages.cpp src/Lsp.cpp src/Names.cpp src/Size.cpp src/Format.cpp src/Files.cpp src/Lint.cpp src/Doc.cpp src/Cache.cpp src/Stack.cpp src/Project.cpp src/Imports.cpp src/Expand.cpp src/Generator.cpp src/Lexer.cpp src/Parser.cpp src/Sema.cpp src/Ownership.cpp src/Borrow.cpp src/Calls.cpp src/Comptime.cpp src/Backend.cpp src/Run.cpp src/Runtime.cpp src/Board.cpp src/Platform.cpp)
+if(WIN32)
+  target_link_libraries(alloyc PRIVATE ws2_32)
+endif()
+if(ALLOY_FETCH AND WIN32)
+  set(ALLOY_CLANG ${ALLOY_LLVM_ROOT}/lib/libclang.lib)
+  # Found next to the program, also by the tests.
+  add_custom_command(TARGET alloyc POST_BUILD COMMAND ${CMAKE_COMMAND} -E
+    copy_if_different ${ALLOY_LLVM_ROOT}/bin/libclang.dll
+    $<TARGET_FILE_DIR:alloyc>)
+elseif(ALLOY_FETCH)
   set(ALLOY_CLANG ${ALLOY_LLVM_ROOT}/lib/libclang.so)
   # Programs that belong to the same version of LLVM.
   set_property(SOURCE src/Run.cpp APPEND PROPERTY COMPILE_DEFINITIONS
@@ -56,6 +70,11 @@ endif()
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
   target_compile_options(alloyc PRIVATE -Wall -Wextra -Wpedantic)
 endif()
+# The backend has more sections than an object normally may, and the sources
+# are UTF-8.
+if(MSVC)
+  target_compile_options(alloyc PRIVATE /bigobj /utf-8)
+endif()
 # Some versions of GCC, such as that of Ubuntu, lose track of the width of an
 # inlined llvm::APInt when optimizing and warn of freeing a small value. Alloy
 # frees nothing by hand.
@@ -64,7 +83,7 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
 endif()
 # Classes derived from LLVM need the same setting.
 if(NOT LLVM_ENABLE_RTTI)
-  target_compile_options(alloyc PRIVATE -fno-rtti)
+  target_compile_options(alloyc PRIVATE $<IF:$<BOOL:${MSVC}>,/GR-,-fno-rtti>)
 endif()
 include(cmake/Install.cmake)
 include(CTest)
@@ -130,6 +149,12 @@ if(BUILD_TESTING)
   add_test(NAME lsp COMMAND Python3::Interpreter
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/lsp.py $<TARGET_FILE:alloyc>)
   set_tests_properties(lsp PROPERTIES TIMEOUT 15)
+  # The tests run the programs of the downloaded LLVM, such as llvm-nm.
+  if(ALLOY_FETCH)
+    get_property(tests DIRECTORY PROPERTY TESTS)
+    set_property(TEST ${tests} PROPERTY ENVIRONMENT_MODIFICATION
+      PATH=path_list_prepend:${ALLOY_LLVM_ROOT}/bin)
+  endif()
   add_test(NAME size COMMAND Python3::Interpreter
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/size.py $<TARGET_FILE:alloyc>)
   add_test(NAME flash COMMAND Python3::Interpreter

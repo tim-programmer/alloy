@@ -7,10 +7,12 @@
 #include <llvm/Support/JSON.h>
 #include <llvm/Support/MemoryBuffer.h>
 #include <llvm/Support/Program.h>
+#ifndef _WIN32
 #include <sys/stat.h>
-#include <unistd.h>
-
+#endif
+#ifdef __linux__
 extern char **environ;
+#endif
 
 namespace alloy {
 namespace {
@@ -191,6 +193,17 @@ std::string Cache::tool(const std::string &name) {
   }
   // Hashing LLVM takes a while, so it is repeated only if a file was touched.
   auto stamp = [](const std::string &file) {
+#ifdef _WIN32
+    // Windows keeps no time of the last change to the file itself.
+    llvm::sys::fs::file_status s;
+    if (llvm::sys::fs::status(file, s))
+      return std::string("missing");
+    auto id = s.getUniqueID();
+    return llvm::formatv("{0} {1} {2} {3}", id.getDevice(), id.getFile(),
+                         s.getSize(),
+                         s.getLastModificationTime().time_since_epoch().count())
+        .str();
+#else
     struct stat s;
     if (stat(file.c_str(), &s))
       return std::string("missing");
@@ -198,6 +211,7 @@ std::string Cache::tool(const std::string &name) {
                          s.st_size, s.st_mtim.tv_sec, s.st_mtim.tv_nsec,
                          s.st_ctim.tv_sec, s.st_ctim.tv_nsec)
         .str();
+#endif
   };
   auto environment = Cache::environment();
   auto memo = root / "tools" / hash(path + '\0' + environment);
@@ -353,18 +367,17 @@ bool Cache::fetch(const std::string &key, const std::string &output) {
         return llvm::Error::success();
       }))
     throw std::runtime_error(toString(std::move(error)));
-  if (executable) {
-    auto mask = umask(0);
-    umask(mask);
-    chmod(output.c_str(), 0777 & ~mask);
-  }
+  if (executable)
+    llvm::sys::fs::setPermissions(
+        output, static_cast<llvm::sys::fs::perms>(llvm::sys::fs::all_all &
+                                                  ~llvm::sys::fs::getUmask()));
   return true;
 }
 void Cache::store(const std::string &key, const std::string &path) {
   auto input = llvm::MemoryBuffer::getFile(path, false, false);
   if (input)
     save(root / "objects" / key, (*input)->getBuffer(),
-         access(path.c_str(), X_OK) == 0);
+         llvm::sys::fs::can_execute(path));
 }
 
 void Cache::record(Action &action, const std::string &key, const Files &files) {
@@ -372,6 +385,16 @@ void Cache::record(Action &action, const std::string &key, const Files &files) {
     return;
   // A file edited while it was being compiled has no known content.
   auto settled = [&](const std::string &path) {
+#ifdef _WIN32
+    llvm::sys::fs::file_status s;
+    if (llvm::sys::fs::status(path, s))
+      return true;
+    auto edited = std::chrono::file_clock::from_sys(
+        std::chrono::time_point_cast<std::chrono::nanoseconds>(
+            s.getLastModificationTime()));
+    if (llvm::sys::fs::is_directory(s))
+      return true;
+#else
     struct stat s;
     if (stat(path.c_str(), &s))
       return true;
@@ -379,7 +402,10 @@ void Cache::record(Action &action, const std::string &key, const Files &files) {
         std::chrono::sys_time<std::chrono::nanoseconds>(
             std::chrono::seconds(s.st_ctim.tv_sec) +
             std::chrono::nanoseconds(s.st_ctim.tv_nsec)));
-    return S_ISDIR(s.st_mode) || edited < began - std::chrono::milliseconds(5);
+    if (S_ISDIR(s.st_mode))
+      return true;
+#endif
+    return edited < began - std::chrono::milliseconds(5);
   };
   Facts states;
   std::set<std::string> seen;

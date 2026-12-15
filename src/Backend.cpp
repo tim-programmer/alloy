@@ -9,6 +9,7 @@
 #include <llvm/IR/Module.h>
 #include <llvm/IR/Verifier.h>
 #include <llvm/MC/TargetRegistry.h>
+#include <llvm/Support/MathExtras.h>
 #include <llvm/Support/SaveAndRestore.h>
 #include <llvm/Support/TargetSelect.h>
 #include <llvm/Target/TargetMachine.h>
@@ -82,8 +83,8 @@ class Backend {
     uint64_t total = 0;
     if (auto array = dyn_cast<ArrayType>(t)) {
       uint64_t element = layout.getTypeAllocSize(array->getElementType());
-      if (__builtin_mul_overflow(element, array->getNumElements(), &total))
-        total = UINT64_MAX;
+      // Saturates at UINT64_MAX.
+      total = SaturatingMultiply(element, array->getNumElements());
     } else
       for (auto field : cast<StructType>(t)->elements()) {
         total += layout.getTypeAllocSize(field);

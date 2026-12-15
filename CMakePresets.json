@@ -81,12 +81,7 @@
       "execution": { "noTestsAction": "error", "jobs": 4 }
     },
     { "name": "default", "inherits": "base", "configurePreset": "default" },
-    {
-      "name": "fetch",
-      "inherits": "base",
-      "configurePreset": "fetch",
-      "environment": { "PATH": "${sourceDir}/build-fetch/_deps/llvm-src/bin:$penv{PATH}" }
-    },
+    { "name": "fetch", "inherits": "base", "configurePreset": "fetch" },
     { "name": "debug", "inherits": "base", "configurePreset": "debug" },
     { "name": "sanitize", "inherits": "base", "configurePreset": "sanitize" },
     {

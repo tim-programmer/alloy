@@ -17,11 +17,18 @@ if(ALLOY_FETCH)
     INSTALL_RPATH "$ORIGIN/../${llvm}/lib")
   install(DIRECTORY ${ALLOY_LLVM_ROOT}/bin DESTINATION ${llvm}
     USE_SOURCE_PERMISSIONS PATTERN "llvm-*" EXCLUDE)
-  install(PROGRAMS ${ALLOY_LLVM_ROOT}/bin/llvm-objcopy DESTINATION ${llvm}/bin)
+  install(PROGRAMS ${ALLOY_LLVM_ROOT}/bin/llvm-objcopy${CMAKE_EXECUTABLE_SUFFIX}
+    DESTINATION ${llvm}/bin)
   install(DIRECTORY ${ALLOY_LLVM_ROOT}/lib/clang DESTINATION ${llvm}/lib)
-  install(DIRECTORY ${ALLOY_LLVM_ROOT}/lib/ DESTINATION ${llvm}/lib
-    FILES_MATCHING PATTERN "libclang.so*" PATTERN "cmake" EXCLUDE
-    PATTERN "clang" EXCLUDE)
+  if(WIN32)
+    # Windows looks for libraries next to the program.
+    install(FILES ${ALLOY_LLVM_ROOT}/bin/libclang.dll
+      DESTINATION ${CMAKE_INSTALL_BINDIR})
+  else()
+    install(DIRECTORY ${ALLOY_LLVM_ROOT}/lib/ DESTINATION ${llvm}/lib
+      FILES_MATCHING PATTERN "libclang.so*" PATTERN "cmake" EXCLUDE
+      PATTERN "clang" EXCLUDE)
+  endif()
   # LLVM has the same license as Alloy.
   install(FILES ${zlib_SOURCE_DIR}/LICENSE DESTINATION ${doc} RENAME LICENSE.zlib)
   install(FILES ${zstd_SOURCE_DIR}/LICENSE DESTINATION ${doc} RENAME LICENSE.zstd)

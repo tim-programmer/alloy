@@ -1,9 +1,8 @@
 // Runs tests on a development board. Every test is an image of its own, which
 // the LinkServer debug server loads into RAM. Nothing is written to flash.
 #include "Frontend.h"
-#include <arpa/inet.h>
+#include "Platform.h"
 #include <chrono>
-#include <csignal>
 #include <cstdlib>
 #include <llvm/ADT/StringExtras.h>
 #include <llvm/Object/ELFObjectFile.h>
@@ -12,11 +11,7 @@
 #include <llvm/Support/MemoryBuffer.h>
 #include <llvm/Support/Path.h>
 #include <llvm/Support/Program.h>
-#include <netinet/tcp.h>
-#include <poll.h>
-#include <sys/socket.h>
 #include <thread>
-#include <unistd.h>
 
 namespace alloy {
 using namespace llvm;
@@ -182,7 +177,7 @@ struct Error {
 // A debug session in the remote protocol of GDB.
 class Session {
   sys::ProcessInfo server;
-  int socket = -1;
+  platform::Socket socket = platform::noSocket;
   std::string input;
   SmallString<128> log;
   size_t chunk = 256;
@@ -204,47 +199,22 @@ class Session {
     server.Pid = 0;
     return false;
   }
-  static sockaddr_in local(unsigned port) {
-    sockaddr_in address{};
-    address.sin_family = AF_INET;
-    address.sin_port = htons(port);
-    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    return address;
-  }
   // The server cannot pick a free port itself.
   unsigned freePort() {
-    int probe = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    auto address = local(0);
-    socklen_t size = sizeof(address);
-    bool good =
-        probe >= 0 &&
-        !bind(probe, reinterpret_cast<sockaddr *>(&address), size) &&
-        !getsockname(probe, reinterpret_cast<sockaddr *>(&address), &size);
-    if (probe >= 0)
-      close(probe);
-    if (!good)
+    auto port = platform::freeLoopbackPort();
+    if (!port)
       fail("cannot find a free port for LinkServer");
-    return ntohs(address.sin_port);
+    return port;
   }
+  // Acknowledgements and requests are small packets of their own, which the
+  // connection sends at once.
   bool connect(unsigned port) {
-    socket = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    auto address = local(port);
-    if (socket >= 0 &&
-        !::connect(socket, reinterpret_cast<sockaddr *>(&address),
-                   sizeof(address))) {
-      // Acknowledgements and requests are small packets of their own.
-      int on = 1;
-      setsockopt(socket, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on));
-      return true;
-    }
-    if (socket >= 0)
-      close(socket);
-    socket = -1;
-    return false;
+    socket = platform::connectLoopback(port);
+    return socket != platform::noSocket;
   }
   void send(StringRef bytes) {
     while (!bytes.empty()) {
-      auto sent = ::send(socket, bytes.data(), bytes.size(), MSG_NOSIGNAL);
+      auto sent = platform::sendBytes(socket, bytes.data(), bytes.size());
       if (sent <= 0)
         fail("lost the connection to the board");
       bytes = bytes.drop_front(sent);
@@ -282,14 +252,13 @@ class Session {
       }
       auto left =
           std::chrono::duration_cast<milliseconds>(end - Clock::now()).count();
-      pollfd waiting{socket, POLLIN, 0};
-      if (left <= 0 || poll(&waiting, 1, static_cast<int>(left)) <= 0) {
+      if (left <= 0 || !platform::readable(socket, static_cast<int>(left))) {
         if (Clock::now() >= end)
           return {};
         continue;
       }
       char bytes[4096];
-      auto size = recv(socket, bytes, sizeof(bytes), 0);
+      auto size = platform::receiveBytes(socket, bytes, sizeof(bytes));
       if (size <= 0)
         fail("lost the connection to the board");
       input.append(bytes, size);
@@ -313,7 +282,13 @@ public:
   // Separate from the constructor, so that a failure cleans up as well.
   void start(Text probe) {
     auto chosen = std::getenv("ALLOY_LINKSERVER");
+#ifdef _WIN32
+    // Its installer puts the version into the folder name.
+    auto found = findTool("LinkServer");
+    std::string tool = chosen ? chosen : found ? *found : "LinkServer.exe";
+#else
     std::string tool = chosen ? chosen : "/opt/linkserver/LinkServer";
+#endif
     if (!sys::fs::can_execute(tool))
       fail("cannot run " + tool +
            ", install NXP LinkServer or set ALLOY_LINKSERVER");
@@ -349,19 +324,19 @@ public:
     request("?");
   }
   ~Session() {
-    if (socket >= 0)
-      close(socket);
+    bool connected = socket != platform::noSocket;
+    platform::closeSocket(socket);
     // Without a connection the server ends by itself.
-    auto end = Clock::now() + seconds(socket >= 0 ? 5 : 0);
+    auto end = Clock::now() + seconds(connected ? 5 : 0);
     while (running() && Clock::now() < end)
       std::this_thread::sleep_for(milliseconds(20));
     if (running()) {
-      kill(server.Pid, SIGTERM);
+      platform::stopProgram(server, false);
       end = Clock::now() + seconds(2);
       while (running() && Clock::now() < end)
         std::this_thread::sleep_for(milliseconds(20));
       if (running())
-        kill(server.Pid, SIGKILL);
+        platform::stopProgram(server, true);
     }
     if (!log.empty())
       sys::fs::remove(log);

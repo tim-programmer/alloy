@@ -1,14 +1,13 @@
 #include "Files.h"
 #include "Names.h"
+#include "Platform.h"
 #include <algorithm>
 #include <filesystem>
 #include <iostream>
 #include <llvm/ADT/StringExtras.h>
 #include <llvm/Support/JSON.h>
 #include <llvm/Support/SaveAndRestore.h>
-#include <poll.h>
 #include <set>
-#include <unistd.h>
 
 namespace alloy {
 namespace {
@@ -42,13 +41,26 @@ std::string pathFromURI(StringRef uri) {
   }
   if (!isUTF8(path))
     return {};
+#ifdef _WIN32
+  // file:///c%3A/folder names c:/folder.
+  if (path.size() >= 3 && path[2] == ':')
+    path.erase(0, 1);
+#endif
   std::error_code ec;
   auto canonical = std::filesystem::weakly_canonical(path, ec);
-  return ec ? "" : canonical.string();
+  return ec ? "" : canonical.generic_string();
 }
 std::string fileURI(Text path) {
   std::string uri = "file://";
+#ifdef _WIN32
+  if (path.size() >= 2 && path[1] == ':')
+    uri += '/';
+#endif
   for (unsigned char c : path) {
+#ifdef _WIN32
+    if (c == '\\')
+      c = '/';
+#endif
     if (isAlnum(c) || Text("/._~-").contains(c))
       uri += char(c);
     else {
@@ -999,10 +1011,7 @@ class Input {
   std::optional<Value> next;
   bool fill() {
     char chunk[65536];
-    ssize_t n;
-    do
-      n = ::read(STDIN_FILENO, chunk, sizeof chunk);
-    while (n < 0 && errno == EINTR);
+    auto n = platform::readInput(chunk, sizeof chunk);
     if (n > 0)
       bytes.append(chunk, n);
     return n > 0;
@@ -1045,8 +1054,7 @@ public:
     return read();
   }
   const Value *peek() {
-    pollfd in{STDIN_FILENO, POLLIN, 0};
-    if (!next && (!bytes.empty() || ::poll(&in, 1, 0) > 0))
+    if (!next && (!bytes.empty() || platform::inputWaiting()))
       next = read();
     return next ? &*next : nullptr;
   }
@@ -1409,6 +1417,7 @@ struct Server {
 };
 } // namespace
 int languageServer(Target target) {
+  platform::binaryStandardStreams();
   Server server;
   server.target = target;
   while (auto message = server.input.take())
