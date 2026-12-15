@@ -1,0 +1,61 @@
+// Parts of unsigned integers: x.u8[i], x.u16[i], x.u32[i], x.bit[i], x.bits[lo..hi].
+WORD: u64 : 0x1122334455667788;
+SECOND: u8 : WORD.u8[1];
+#assert(SECOND == 0x77 && WORD.bits[4..12] == 0x78 && WORD.bit[3] && !WORD.bit[0]);
+TOP :: 60;
+
+low_word :: (value: u64) -> u32 { return value.u32[0]; }
+high_word :: (value: u64) -> u32 { return value.u32[1]; }
+byte_at :: (value: u64, i: usize) -> u8 { return value.u8[i]; }
+
+#test reads :: () {
+    #assert(low_word(0xFFFFFFFF00000001) == 1 && high_word(0xFFFFFFFE00000001) == 0xFFFFFFFE);
+    x := WORD;
+    #assert(x.u16[0] == 0x7788 && x.u16[3] == 0x1122 && byte_at(x, 7) == 0x11);
+    #assert(x.bits[..8] == 0x88 && x.bits[TOP..] == 1 && x.bits[0..64] == x && x.bits[63..64] == 0);
+    for (i in 0..8) { #assert(widen(u64, x.u8[i]) == (WORD >> widen(u64, narrow(u8, i)) * 8 & 0xFF)); }
+    #assert(x.u32[1].u8[0] == 0x44 && (x + 1).u8[0] == 0x89 && low_word(x).bit[3]);
+    byte: u8 = 0xA5;
+    #assert(byte.bit[7] && !byte.bit[6] && byte.bits[4..8] == 0xA);
+}
+
+Frame :: struct { id: u32; words: [2]u64; }
+next :: (n: &mut usize) -> usize { *n += 1; return *n - 1; }
+clear :: (x: &mut u64) { x.u32[1] = 0; }
+
+#test writes :: () {
+    mut x := WORD;
+    x.u8[2] = 0xFF;
+    #assert(x == 0x1122334455FF7788);
+    x.bits[4..12] = 3;
+    #assert(x == 0x1122334455FF7038);
+    x.bit[0] = true;
+    x.bit[3] = false;
+    #assert(x == 0x1122334455FF7031);
+    x.u16[3] += 1;
+    x.bits[0..4] <<= 2;
+    #assert(x == 0x1123334455FF7034);
+    x.bits[..] = 5;
+    #assert(x == 5);
+    clear(&mut x);
+    mut f := Frame.{0xFFFFFFFF, [0, 0]};
+    mut calls: usize = 0;
+    f.id.u16[0] = 0;
+    f.words[1].u8[next(&mut calls)] |= 0x80;
+    #assert(f.id == 0xFFFF0000 && f.words[1] == 0x80 && f.words[0] == 0 && calls == 1);
+    p := &f.words[1];
+    #assert(p.bit[7] && p.u8[1] == 0);
+}
+
+build :: () -> u32 {
+    mut x: u32 = 0;
+    for (i in 0..4) { x.u8[i] = narrow(u8, i + 1); }
+    x.bits[28..32] = 0xF;
+    x.u16[0] += 1;
+    x.bit[31] = false;
+    mut pair: [2]u32 = [x, 0];
+    pair[1].u8[3] = pair[0].u8[0];
+    return pair[0] ^ pair[1];
+}
+BUILT :: #run build();
+#test compile_time :: () { #assert(BUILT == 0x76030202 && build() == BUILT); }

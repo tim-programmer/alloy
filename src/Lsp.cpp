@@ -653,6 +653,22 @@ struct Session {
       }
       if (shape.name.starts_with("[]"))
         add("len", 5, "len: usize");
+      if (shape.name == "u16" || shape.name == "u32" || shape.name == "u64" ||
+          shape.name == "u8" || shape.name == "usize") {
+        unsigned width = shape.name == "usize" ? analysis.pointerBits()
+                         : shape.name == "u8"  ? 8
+                         : shape.name == "u16" ? 16
+                         : shape.name == "u32" ? 32
+                                               : 64;
+        if (width > 8)
+          add("u8", 5, "u8[index]: u8");
+        if (width > 16)
+          add("u16", 5, "u16[index]: u16");
+        if (width > 32)
+          add("u32", 5, "u32[index]: u32");
+        add("bit", 5, "bit[index]: bool");
+        add("bits", 5, "bits[first..end]: " + std::string(shape.name));
+      }
       if (dynamicRef(shape.name))
         for (Id trait = 0; trait < nodes.size(); ++trait)
           if (nodes[trait].kind == "interface" &&

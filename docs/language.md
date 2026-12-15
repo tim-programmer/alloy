@@ -1095,6 +1095,46 @@ as wide as the source. To go from `i8` to `u32`, widen to `i32` first. There are
 no conversions that round. The optimizer removes the check if it can see that
 the value fits, as above. `low_byte(word)` is short for the second line.
 
+### Parts of integers
+
+```alloy
+low_word :: (value: u64) -> u32 { return value.u32[0]; }
+
+x: u64 = 0x1122334455667788;
+second := x.u8[1];           // 0x77, a u8
+top := x.u16[3];             // 0x1122, a u16
+ready := x.bit[3];           // true, a bool
+mode := x.bits[4..12];       // 0x78, a u64 like x
+```
+
+`.u8[i]`, `.u16[i]` and `.u32[i]` select a byte, halfword or word of an unsigned
+integer, `.bit[i]` a single bit and `.bits[first..end]` a range of bits without
+`end`. Everything counts from the least significant end, on every target. The
+rest of the integer is ignored, so unlike `narrow` this never traps because of
+a large value.
+
+In a variable, a part can also be assigned. The other bits keep their values:
+
+```alloy
+x.u8[i] = 0xFF;
+x.bit[5] = true;
+x.bits[4..12] = 3;
+```
+
+- An index can be computed at run time. Like an array index, it is checked by
+  the compiler if it is constant, and traps otherwise if it is out of bounds.
+- The bounds of `.bits` must be constants. Either can be left out, as in
+  `x.bits[60..]`. Use `field_read` for a range in a `u32` that is only known at
+  run time.
+- A value stored to `.bits` must fit, or it is an error or a trap.
+- A part must be narrower than the integer. `x.u32[1]` works for a `usize` only
+  on targets where that has 64 bits.
+- A part has no address, so it cannot be borrowed. Storing to a part of a part,
+  as in `x.u32[0].u8[1] = 2`, is not possible, but reading one is.
+- `reg_load(STATUS).bit[3]` tests a bit of a register. To change one, load the
+  register, change the value and store it.
+- Parts work in `#run` functions and constants, but not in generator blocks.
+
 ## Reflection
 
 See [target type descriptors](generators.md#target-type-descriptors) for

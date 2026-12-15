@@ -650,6 +650,61 @@ class Backend {
     return b.CreateGEP(lowerType(id, row.type), row.base,
                        {b.getInt32(0), b.getInt32(field), row.index});
   }
+  // The integer that an expression like x.u8[i] selects part of.
+  Id wholeOf(Id id) const { return nodes[nodes[id].children[0]].children[0]; }
+  Value *firstBit(Id id, IntegerType *whole) {
+    auto part = a.parts.at(id);
+    if (nodes[id].kind == "slice")
+      return ConstantInt::get(whole, part.first);
+    auto index = wideIndex(nodes[id].children[1]);
+    auto count = whole->getBitWidth() / part.width;
+    auto known = dyn_cast<ConstantInt>(index);
+    if (!known || known->getValue().uge(count))
+      guard(id, b.CreateICmpUGE(index, b.getInt64(count)),
+            "integer part index out of bounds");
+    return b.CreateMul(b.CreateZExtOrTrunc(index, whole),
+                       ConstantInt::get(whole, part.width));
+  }
+  Value *readPart(Id id) {
+    auto base = wholeOf(id);
+    auto value = expr(base);
+    if (receiverType(base) != a.typeIds[base])
+      value = b.CreateLoad(lowerType(id, receiverType(base)), value);
+    auto shift = firstBit(id, cast<IntegerType>(value->getType()));
+    return extractPart(id, value, shift);
+  }
+  Value *extractPart(Id id, Value *value, Value *shift) {
+    auto width = a.parts.at(id).width;
+    auto bits = b.CreateLShr(value, shift);
+    if (nodes[id].kind == "index")
+      return b.CreateTrunc(bits, type(id));
+    return b.CreateAnd(bits,
+                       b.getInt(APInt::getLowBitsSet(
+                           bits->getType()->getIntegerBitWidth(), width)));
+  }
+  // Replaces part of an integer and keeps its other bits.
+  void storePart(Id site, Id id, Text op, Id source) {
+    auto base = wholeOf(id);
+    bool ref = receiverType(base) != a.typeIds[base];
+    auto whole = cast<IntegerType>(lowerType(id, receiverType(base)));
+    auto place = ref ? expr(base) : address(base);
+    auto shift = firstBit(id, whole);
+    auto value = expr(source);
+    if (op != "=")
+      value = binary(site, op.substr(0, op.size() - 1),
+                     extractPart(id, b.CreateLoad(whole, place), shift), value,
+                     false);
+    auto ones =
+        APInt::getLowBitsSet(whole->getBitWidth(), a.parts.at(id).width);
+    if (nodes[id].kind == "slice" && !ones.isAllOnes())
+      guard(site, b.CreateICmpUGT(value, b.getInt(ones)),
+            "value does not fit in the selected bits");
+    auto rest = b.CreateAnd(b.CreateLoad(whole, place),
+                            b.CreateNot(b.CreateShl(b.getInt(ones), shift)));
+    b.CreateStore(
+        b.CreateOr(rest, b.CreateShl(b.CreateZExt(value, whole), shift)),
+        place);
+  }
   Value *address(Id id) {
     auto &n = nodes[id];
     auto &c = n.children;
@@ -2116,6 +2171,8 @@ class Backend {
     Text op = n.value;
     if (n.kind == "literal" && op.starts_with('"'))
       return stringLiteral(id);
+    if (a.parts.contains(id))
+      return readPart(id);
     if (n.kind == "member" && op == "len" &&
         (isSlice(c[0]) || a.shapes[receiverType(c[0])].name == "[]<fixed>")) {
       auto first = deferred.size();
@@ -2690,6 +2747,11 @@ class Backend {
                columnAddress(id, row, field));
         return;
       }
+      Id target = c[0];
+      while (nodes[target].kind == "unary" && nodes[target].value == "#unsafe")
+        target = nodes[target].children.front();
+      if (a.parts.contains(target))
+        return storePart(id, target, n.value, c[1]);
       auto dest = address(c[0]);
       if (owns(c[0])) {
         auto t = type(c[0]);

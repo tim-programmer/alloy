@@ -273,6 +273,14 @@ class Evaluator {
                             ? index(frame, n.children[1], base->items.size())
                             : field(id)];
   }
+  // The integer that an expression like x.u8[i] selects part of.
+  Id whole(Id id) const { return nodes[nodes[id].children[0]].children[0]; }
+  unsigned firstBit(Frame &frame, Id id, unsigned width) {
+    auto part = a.parts.at(id);
+    if (nodes[id].kind == "slice")
+      return part.first;
+    return index(frame, nodes[id].children[1], width / part.width) * part.width;
+  }
   void charge(Id id) {
     if (++steps > 100000 || depth >= 256)
       fail(id, "#run evaluation limit exceeded");
@@ -314,6 +322,12 @@ class Evaluator {
       for (auto child : c)
         values.items.push_back(eval(frame, child));
       return values;
+    }
+    if (auto part = a.parts.find(id); part != a.parts.end()) {
+      auto value = expr(frame, whole(id));
+      auto first = firstBit(frame, id, value.getBitWidth());
+      return scalar(value.extractBits(part->second.width, first)
+                        .zextOrTrunc(width(id, a.types[id])));
     }
     if (n.kind == "member" && op == "len" && a.types[c[0]] == "[]<fixed>")
       return scalar(
@@ -457,19 +471,34 @@ class Evaluator {
       if (n.kind == "binding" || n.kind == "mut" || n.kind == "constant")
         frame.insert_or_assign(child, eval(frame, c.back()));
       else if (n.kind == "assign") {
-        Id root = c[0];
+        auto part = a.parts.find(c[0]);
+        bool partial = part != a.parts.end();
+        Id target = partial ? whole(c[0]) : c[0], root = target;
         while (nodes[root].kind == "index" || nodes[root].kind == "member")
           root = nodes[root].children[0];
         if (nodes[root].kind != "name" || !frame.contains(a.declarations[root]))
           fail(child, "#run assignment requires a local");
-        auto slot = stored(frame, c[0]);
+        auto slot = stored(frame, target);
         if (!slot)
           fail(child, "expected fixed compile-time array");
+        unsigned first =
+            partial ? firstBit(frame, c[0], slot->number.getBitWidth()) : 0;
         auto rhs = eval(frame, c[1]);
-        if (n.value != "=")
-          rhs = scalar(binary(child, n.value.substr(0, n.value.size() - 1),
-                              slot->number, rhs.number));
-        *slot = std::move(rhs);
+        if (n.value != "=") {
+          auto old = partial
+                         ? slot->number.extractBits(part->second.width, first)
+                               .zextOrTrunc(rhs.number.getBitWidth())
+                         : slot->number;
+          rhs = scalar(binary(child, n.value.substr(0, n.value.size() - 1), old,
+                              rhs.number));
+        }
+        if (partial) {
+          if (rhs.number.getActiveBits() > part->second.width)
+            fail(child, "value does not fit in the selected bits");
+          slot->number.insertBits(rhs.number.zextOrTrunc(part->second.width),
+                                  first);
+        } else
+          *slot = std::move(rhs);
       } else if (n.kind == "scope") {
         if (auto result = block(frame, c.front()))
           return result;

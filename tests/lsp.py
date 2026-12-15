@@ -97,6 +97,7 @@ Event :: union { Key(u8), Quit }
         # Errors elsewhere in the file do not matter.
         assert labels(body("a := p.|") + "g :: () { return 1 1; }") == ["x", "y"]
         assert [i["detail"] for i in at("completion", body("a := p.|;"), False)] == ["x: i32", "y: &u8"]
+        assert [i["label"] for i in at("completion", "f :: (w: u32) { _ := w.|; }", False)] == ["u8", "u16", "bit", "bits"]
         assert labels(body("a := l.ends.|;")) == ["len"]
         assert labels(body("a := Color.|;")) == ["Red", "Green"]
         assert labels(body("a := Event.|;")) == ["Key", "Quit"]

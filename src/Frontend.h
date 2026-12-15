@@ -187,6 +187,14 @@ struct Folded {
   llvm::APInt number;
   std::vector<Folded> items = {};
 };
+// Part of an unsigned integer, as in x.u8[2] or x.bits[4..12]. Counts from the
+// least significant bit.
+struct Part {
+  // Width in bits. An index selects one of several parts of this width.
+  unsigned width;
+  // The lowest bit of a constant range. Unused for an index.
+  unsigned first = 0;
+};
 struct CompileCache;
 struct Analysis {
   CompileCache *cache = nullptr;
@@ -241,6 +249,9 @@ struct Analysis {
   std::map<Text, unsigned> enumWidths;
   // Non-contiguous row expressions map to the index that selects the row.
   std::map<Id, Id> soaRows;
+  // Index and slice expressions that select part of an integer. The integer
+  // is the operand of their first child, a member like x.u8.
+  std::map<Id, Part> parts;
   std::vector<Text> types;
   std::vector<Id> declarations;
   std::vector<Id> tests;

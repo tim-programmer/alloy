@@ -984,6 +984,12 @@ class Checker {
     }
     return {sig.result};
   }
+  // The part of an integer that an expression selects, if any.
+  bool part(Id id) const {
+    while (nodes[id].kind == "unary" && nodes[id].value == "#unsafe")
+      id = nodes[id].children[0];
+    return analysis.parts.contains(id);
+  }
   void writable(Id id, Value v) {
     if (!v.type)
       return;
@@ -1028,6 +1034,9 @@ class Checker {
       return {intern(op == "&" ? "&dyn" : "&mut dyn", 0, 0, false, s.trait)};
     }
     if (op == "&" || op == "&mut") {
+      if (part(arg))
+        return error(arg, "cannot borrow part of an integer, which has no "
+                          "address");
       if (analysis.soaRows.contains(arg))
         return error(
             arg, "cannot borrow a whole #soa row; borrow an individual field");
@@ -1178,6 +1187,76 @@ class Checker {
       error(id, "slice range ends before it starts");
     return {intern(n.value, pointee.element)};
   }
+  static bool partName(Text name) {
+    return name == "u8" || name == "u16" || name == "u32" || name == "bit" ||
+           name == "bits";
+  }
+  // Members like x.u8 that an index or range is about to select from, and
+  // those found to belong to an integer.
+  std::set<Id> selected, views;
+  // `x.u8[i]`, `x.bit[i]` and `x.bits[lo..hi]`, where x is an integer.
+  Value integerPart(Id id, const Value &base) {
+    auto &n = nodes[id];
+    Text name = nodes[n.children[0]].value;
+    if (iterated == id)
+      return error(id, "cannot iterate over parts of an integer, use an index "
+                       "range");
+    unsigned width = bits(shapes[base.type].name);
+    // Parts of a part can be read, but not stored.
+    bool place = base.place && !part(nodes[n.children[0]].children[0]);
+    for (size_t i = 1; i < n.children.size(); ++i) {
+      auto bound = n.children[i];
+      if (nodes[bound].kind == "omitted")
+        continue;
+      if (nodes[bound].kind == "unary" && nodes[bound].value == "-" &&
+          length(nodes[bound].children.front()).value_or(0) > 0)
+        return error(bound, "negative index");
+    }
+    if (n.kind == "slice") {
+      if (name != "bits")
+        return error(id, "only bits takes a range, as in x.bits[4..12]");
+      if (n.value != "[]")
+        return error(id, "cannot borrow part of an integer, which has no "
+                         "address");
+      uint64_t ends[] = {0, width};
+      for (size_t i = 0; i < 2; ++i) {
+        auto bound = n.children[i + 1];
+        if (nodes[bound].kind == "omitted")
+          continue;
+        auto t = expr(bound).type;
+        if (!t)
+          return {};
+        if (!integer(shapes[t].name))
+          return error(bound, "expected integer bit position");
+        auto known = length(bound);
+        if (!known)
+          return error(bound, "bit ranges require constant bounds");
+        if (*known > width)
+          return error(bound, "bit range out of bounds");
+        ends[i] = *known;
+      }
+      if (ends[0] >= ends[1])
+        return error(id, "bit range is empty or reversed");
+      analysis.parts[id] = {unsigned(ends[1] - ends[0]), unsigned(ends[0])};
+      return {base.type, place, base.writable, base.constant, base.shared};
+    }
+    if (name == "bits")
+      return error(id, "bits requires a range, use bit[n] for a single bit");
+    unsigned size = name == "bit" ? 1 : bits(name);
+    if (size >= width)
+      return error(id, "'" + std::string(name) + "' is not narrower than " +
+                           std::string(shapes[base.type].name));
+    auto index = expr(n.children[1]);
+    if (!index.type)
+      return {};
+    if (!integer(shapes[index.type].name))
+      return error(n.children[1], "expected integer index");
+    if (auto known = length(n.children[1]); known && *known >= width / size)
+      return error(n.children[1], "integer part index out of bounds");
+    analysis.parts[id] = {size};
+    return {intern(name == "bit" ? "bool" : name), place, base.writable,
+            base.constant && index.constant, base.shared};
+  }
   Value access(Id id) {
     auto &n = nodes[id];
     auto &baseNode = nodes[n.children[0]];
@@ -1192,9 +1271,14 @@ class Checker {
         return {intern(baseNode.value), false, false, true};
       }
     }
+    if ((n.kind == "index" || n.kind == "slice") && baseNode.kind == "member" &&
+        baseNode.children.size() == 1 && partName(baseNode.value))
+      selected.insert(n.children[0]);
     Value base = expr(n.children[0]);
     if (!base.type)
       return {};
+    if (views.contains(n.children[0]))
+      return integerPart(id, base);
     auto shape = shapes[base.type];
     if (n.kind == "slice" && pointer(shape.name))
       return pointerSlice(id, shape);
@@ -1271,6 +1355,19 @@ class Checker {
         return {shape.element, true, !shared, false, shared};
       }
       return error(id, "expected array or slice");
+    }
+    if (integer(shape.name) && partName(n.value)) {
+      if (shape.name.starts_with('i'))
+        return error(id, "only unsigned integers have parts, found " +
+                             std::string(shape.name));
+      if (!selected.contains(id))
+        return error(id, "'" + std::string(n.value) + "' requires " +
+                             (n.value == "bits"
+                                  ? "a range, as in x.bits[4..12]"
+                                  : "an index, as in x." +
+                                        std::string(n.value) + "[0]"));
+      views.insert(id);
+      return base;
     }
     if (hidden(id, shape.name))
       return {};
@@ -1769,6 +1866,16 @@ class Checker {
       Value lhs = expr(c[0]);
       writable(c[0], lhs);
       convert(c[1], lhs.type, expr(c[1], lhs.type).type);
+      Id target = c[0];
+      while (nodes[target].kind == "unary" && nodes[target].value == "#unsafe")
+        target = nodes[target].children[0];
+      if (auto it = analysis.parts.find(target);
+          it != analysis.parts.end() && nodes[target].kind == "slice" &&
+          n.value == "=" && it->second.width < 64)
+        if (auto known = length(c[1]); known && *known >> it->second.width)
+          error(c[1], "value does not fit in " +
+                          std::to_string(it->second.width) +
+                          (it->second.width == 1 ? " bit" : " bits"));
       if (wraps(n.value.substr(0, n.value.size() - 1)) && lhs.type &&
           !integer(shapes[lhs.type].name))
         error(id, "wrapping or saturating assignment requires integer "

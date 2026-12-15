@@ -1,0 +1,2 @@
+// error: cannot borrow part of an integer, which has no address
+f :: () { mut x: u64 = 1; _ := &mut x.u8[0]; }

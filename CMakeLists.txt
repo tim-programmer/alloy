@@ -190,6 +190,8 @@ if(BUILD_TESTING)
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/containers.py $<TARGET_FILE:alloyc>)
   add_test(NAME syntax COMMAND Python3::Interpreter
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/syntax.py $<TARGET_FILE:alloyc>)
+  add_test(NAME parts COMMAND Python3::Interpreter
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/parts.py $<TARGET_FILE:alloyc>)
   add_test(NAME statics COMMAND Python3::Interpreter
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/statics.py $<TARGET_FILE:alloyc>)
   add_test(NAME streams COMMAND Python3::Interpreter

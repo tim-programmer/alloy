@@ -344,8 +344,10 @@ class BorrowChecker {
         visit(loans, c[0]);
         return {};
       }
+      // Part of an integer is a plain value.
+      bool part = a.parts.contains(id);
       bool borrow =
-          n.kind == "slice" ||
+          (n.kind == "slice" && !part) ||
           (n.kind == "unary" && (n.value == "&" || n.value == "&mut"));
       auto place = placeOf(id);
       auto root = place.root;
@@ -356,6 +358,14 @@ class BorrowChecker {
         visit(loans, root);
         if (borrow)
           error(id, "cannot borrow a temporary");
+      } else if (part) {
+        // The integer can come from any expression, as in (x + 1).u8[0].
+        Id whole = c[0];
+        while (nodes[whole].kind == "slice" || nodes[whole].kind == "index" ||
+               nodes[whole].kind == "member" || nodes[whole].kind == "unary")
+          whole = nodes[whole].children[0];
+        if (nodes[whole].kind != "name")
+          visit(loans, whole);
       }
       bool exclusive = n.value == "&mut" || n.value == "[]mut";
       conflict(loans, id, place, write || exclusive);
