@@ -24,7 +24,8 @@ Output names must be single filenames.
 | `build_firmware(source, stem, startup, script)` | Assemble startup code and link with a linker script to produce stem.elf and stem.bin |
 | `build_flash(source, stem, startup, script)` | Build and validate the board image selected for optional programming |
 
-Firmware builds require clang, ld.lld and llvm-objcopy on PATH. They do
+Firmware builds run clang, ld.lld and llvm-objcopy, from the installation of
+the compiler or else from PATH. They do
 not program a device by default. The compiler validates the plan and input paths
 before running actions in order. Every action runs on each build, but can
 take its result from the [build cache](#build-cache). Outputs

@@ -2,15 +2,19 @@
 
 Alloy is an experimental C-like language for embedded systems. The C++23 front end
 checks an entry file and its imports. The LLVM backend runs embedded tests and builds
-host executables and freestanding objects. See the [language draft](docs/language.md)
-and [sample program](examples/demo.alloy).
+host executables, freestanding objects and firmware for Cortex-M and RISC-V.
+
+New to Alloy? Start with [getting started](docs/getting-started.md), which goes
+from installing to code for a microcontroller and lists the other guides. The
+[language reference](docs/language.md) has every rule.
 
 ## Build and test
 
 Use CMake 3.22+, Ninja, a C++23 toolchain, LLVM 23 with Clang, LLD and
 libclang, libxml2 development files, and Python 3 for the compiler regression
-suite. The compiler runs `clang`, `lli` and `ld.lld` from PATH, which have to
-belong to the same LLVM. Tested on x86-64 Linux. Run from the project
+suite. The compiler runs `clang`, `lli`, `ld.lld` and `llvm-objcopy` from PATH,
+which have to belong to the same LLVM, unless it was built with the
+[`fetch` preset](#without-llvm). Tested on x86-64 Linux. Run from the project
 directory.
 
 ```sh
@@ -301,20 +305,21 @@ echo 'main :: () { x := 1; x += 1; }' | build/alloyc check -
 Declare `mut x := 1;` to allow the assignment. See
 [semantic tests](tests/semantics.py) for more examples.
 
-## Current backend limits
+## Current limits
 
-Host builds support bool, integer and floating-point functions, scalar locals,
-literal scalar constants, module arrays, branching, loops, recursion and direct calls.
-A host `main` takes no arguments and returns `i32` or `void`. The latter exits
-with status zero. The driver uses Clang for linking. Scalar C calls can use
-symbols available on the host, such as `abs`. The earlier `examples/demo.alloy`
-requires an external definition of `report` to link. Use `check` or `ir` with
-that example.
-
-See [slices.alloy](examples/slices.alloy) for checked byte strings and borrowed
-slices. Local structs, fixed arrays and references are supported.
-A successful check does not establish memory safety. Full lifetime
-analysis, complete C ABI validation and board support remain open.
+- A host `main` takes no arguments and returns `i32` or `void`, which exits
+  with status zero. There is no heap and no library for printing on the host,
+  so programs call C for these, as in [getting started](docs/getting-started.md).
+- Only tests can use registers and interrupts on the host, where they are
+  simulated. Programs that use them need an embedded target.
+- A module constant or binding that holds a single number or pointer has no
+  address. Arrays, structs and unions at module scope do.
+- `#c_import` reads functions with numbers, pointers and function pointers,
+  but not C structs, enums or macros. C layouts are not validated.
+- A successful check does not establish memory safety. See the
+  [limits of checking](docs/language.md#limits-of-checking).
+- Boards: the compiler builds for any Cortex-M or RV32IM chip, and runs and
+  programs only the FRDM-MCXN947.
 
 ## Use Alloy modules and C drivers
 

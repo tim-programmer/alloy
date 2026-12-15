@@ -1,5 +1,8 @@
 # Alloy language draft 0.1
 
+This is the reference. To learn the language, start with
+[getting started](getting-started.md).
+
 The `parse` command accepts the grammar below. The `check` command also
 applies the following preliminary static checks.
 
@@ -56,7 +59,9 @@ and its initializer sees the outer binding. Duplicates in one scope are errors.
 The name `_` discards a value, as in `_ := next();` or for a parameter. It can
 be used repeatedly and cannot be read.
 The checker currently requires function and structure definitions at module
-scope. Only direct calls to named functions are supported.
+scope. Alloy code calls functions by name or through
+[trait objects](#borrowed-trait-objects). Only C calls
+[function pointers](#function-pointers).
 
 A missing result annotation means `void`. Calls must match the declared arity
 and parameter types. Conditions must be `bool`. A non-void function must
