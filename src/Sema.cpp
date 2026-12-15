@@ -135,6 +135,7 @@ bool builtin(Text n) {
 
 class Checker {
   const std::vector<Node> &nodes;
+  const std::map<std::string, std::string, std::less<>> &unavailable;
   Diagnostics &diag;
   std::vector<Shape> shapes{{"<error>"}};
   std::map<Shape, Type> ids;
@@ -215,6 +216,14 @@ class Checker {
     auto &n = nodes[id];
     diag.error(n.kind == "name" ? n.value : n.span, msg);
     return {};
+  }
+  // An unknown name, or one that a C header declares in a way that Alloy
+  // cannot import.
+  Value unknown(Id id, Text what, Text name) {
+    if (auto it = unavailable.find(name); it != unavailable.end())
+      return error(id, it->second);
+    return error(id, "unknown " + std::string(what) + " '" + std::string(name) +
+                         "'");
   }
   void match(Id id, Type expected, Type actual) {
     if (expected && actual && expected != actual)
@@ -376,7 +385,7 @@ class Checker {
         return error(id, "void is not a value type").type;
       if (!builtin(name) && !records.contains(name) &&
           !variants.contains(name) && !analysis.sums.contains(name))
-        return error(id, "unknown type '" + std::string(name) + "'").type;
+        return unknown(id, "type", name).type;
       return intern(name);
     }
     Type element = type(n.children.back(), pointer(name));
@@ -486,6 +495,44 @@ class Checker {
   void signature(Id id, bool restricted) {
     declare(scopes.front(), id);
     functions.emplace(id, readSignature(id, restricted));
+  }
+  // An Alloy definition of a function that a C header declares. C code calls it
+  // as the header says, so the two have to agree.
+  void prototypeCheck(Id id) {
+    auto &n = nodes[id];
+    auto expected = readSignature(n.children.front(), true);
+    auto decl = scopes.front().find(n.value);
+    if (decl == scopes.front().end() || !functions.contains(decl->second))
+      return;
+    auto &fn = nodes[decl->second];
+    auto &sig = functions.at(decl->second);
+    std::string name(n.value);
+    auto errors = diag.errors;
+    if (!fn.exported)
+      diag.error(fn.value,
+                 name + " needs #export, since a C header declares it");
+    else if (fn.async)
+      diag.error(fn.value, name + " cannot be async, since a C header declares "
+                                  "it");
+    else if (sig.params.size() != expected.params.size())
+      diag.error(fn.value, name + " takes " +
+                               std::to_string(sig.params.size()) +
+                               " parameters, but its C prototype " +
+                               std::to_string(expected.params.size()));
+    else {
+      for (size_t i = 0; i < sig.params.size(); ++i)
+        if (sig.params[i] != expected.params[i])
+          error(fn.children[i], "parameter " + std::to_string(i + 1) + " of " +
+                                    name + " is " + display(sig.params[i]) +
+                                    ", but in its C prototype " +
+                                    display(expected.params[i]));
+      if (sig.result != expected.result)
+        diag.error(fn.value, name + " returns " + display(sig.result) +
+                                 ", but its C prototype " +
+                                 display(expected.result));
+    }
+    if (diag.errors != errors)
+      diag.note(n.span.data(), "the C prototype comes from this import");
   }
   std::set<Id> dropFunctions;
   void destructor(Id id) {
@@ -894,8 +941,7 @@ class Checker {
       for (size_t i = 1; i < args.size(); ++i)
         expr(args[i]);
     if (!decl)
-      return error(args[0],
-                   "unknown function '" + std::string(callee.value) + "'");
+      return unknown(args[0], "function", callee.value);
     if (!functions.contains(*decl)) {
       auto t = shapes[values[*decl].type];
       if (pointer(t.name) &&
@@ -1335,7 +1381,7 @@ class Checker {
     if (n.kind == "name") {
       auto decl = lookup(n.value);
       if (!decl)
-        return error(id, "unknown name '" + std::string(n.value) + "'");
+        return unknown(id, "name", n.value);
       if (nodes[*decl].kind == "shared")
         return error(id, "shared words require atomic access");
       if (nodes[*decl].kind == "register")
@@ -1411,8 +1457,11 @@ class Checker {
       return {intern("usize"), false, false, true};
     }
     if (n.kind == "construct") {
-      if (!analysis.records.contains(n.value))
+      if (!analysis.records.contains(n.value)) {
+        if (unavailable.contains(n.value))
+          return unknown(id, "struct type", n.value);
         return error(id, "unknown struct type");
+      }
       if (hidden(id, n.value))
         return {};
       auto &fields = nodes[analysis.records.at(n.value)].children;
@@ -1755,8 +1804,8 @@ class Checker {
 
 public:
   Checker(const Tree &tree, Diagnostics &diag, Analysis &analysis)
-      : nodes(tree.nodes), diag(diag), values(nodes.size()),
-        analysis(analysis) {}
+      : nodes(tree.nodes), unavailable(tree.unavailable), diag(diag),
+        values(nodes.size()), analysis(analysis) {}
   void run(Id root, bool inspect = false) {
     auto &items = nodes[root].children;
     for (auto id : items)
@@ -1850,6 +1899,9 @@ public:
       for (Type t = 1; t < shapes.size(); ++t)
         analysis.layouts[t].name = display(t);
     } else {
+      for (Id id : items)
+        if (nodes[id].kind == "prototype-check")
+          prototypeCheck(id);
       for (Id id : items)
         if (nodes[id].kind == "impl" && nodes[id].value == "Drop")
           destructor(id);

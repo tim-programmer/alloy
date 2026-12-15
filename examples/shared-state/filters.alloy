@@ -1,0 +1,45 @@
+// The filters of filters.h, ported from C. C code allocates their state and
+// calls these functions, and alloyc checks each against its prototype. They
+// are unsafe, since they trust the pointers that C gives them.
+#c_import "filters.h";
+
+#export #unsafe halfband_reset :: (state: *mut halfband_state_t) {
+    s := #unsafe &mut *state;
+    s.eighth_shifts = 0;
+    s.shift_phase = 0;
+    s.t = 0;
+    for (value in &mut s.re_im) { *value = 0; }
+}
+
+#export #unsafe halfband_step :: (state: *mut halfband_state_t, sample: i16, out: *mut i16) -> bool {
+    s := #unsafe &mut *state;
+    slot := widen(usize, s.t) % s.re_im.len;
+    s.re_im[slot] = widen(i32, sample);
+    s.t = s.t +% 1;
+    s.shift_phase ^= 1;
+    if (s.shift_phase == 1) { return false; }
+    previous := (slot + s.re_im.len - 1) % s.re_im.len;
+    #unsafe { *out = narrow(i16, (s.re_im[slot] + s.re_im[previous]) / 2); }
+    s.eighth_shifts = s.eighth_shifts +% 1;
+    return true;
+}
+
+#export #unsafe history_push :: (history: *mut history_t, value: i32) {
+    h := #unsafe &mut *history;
+    h.values[widen(usize, h.count) % h.values.len] = value;
+    h.count += 1;
+}
+
+#export #unsafe channel_update :: (channel: *mut channel_t, sample: *sample_t) -> i32 {
+    c := #unsafe &mut *channel;
+    from := #unsafe &*sample;
+    c.last.re = from.re;
+    c.last.im = from.im;
+    re := widen(i32, c.last.re);
+    im := widen(i32, c.last.im);
+    power := re * re + im * im;
+    #unsafe history_push(&mut c.history, power);
+    c.tally.flag = 1;
+    c.tally.total += power;
+    return c.tally.total;
+}

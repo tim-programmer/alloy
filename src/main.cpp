@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <charconv>
 #include <filesystem>
+#include <llvm/ADT/StringExtras.h>
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/FileUtilities.h>
 #include <llvm/Support/MemoryBuffer.h>
@@ -47,12 +48,18 @@ static int writeDependencies(llvm::StringRef path, Text output,
 // Links the object of a host program like a build without a cache would.
 static int linkProgram(const ProjectOptions &options, std::string object,
                        const std::vector<std::string> &inputs,
+                       const std::vector<std::string> &cOptions,
                        std::string output) {
   auto clang = findTool("clang");
   if (!clang)
     return 2;
   auto args = compilerOptions(*clang, options.optimization, options.debug,
                               Target::Host);
+  // C drivers see the header as #c_import did.
+  if (std::ranges::any_of(inputs, [](auto &input) {
+        return llvm::StringRef(input).ends_with(".c");
+      }))
+    args.insert(args.end(), cOptions.begin(), cOptions.end());
   args.push_back(std::move(object));
   args.insert(args.end(), inputs.begin(), inputs.end());
   args.insert(args.end(), {"-o", std::move(output)});
@@ -110,6 +117,33 @@ static bool selectCore(Target &target, Text cpu, Text abi, Text board = {}) {
   return true;
 }
 
+// -I DIRECTORY or -D NAME[=VALUE] for the headers of #c_import, as Clang takes
+// them, at argv[i]. Moves i past the value. Folders become absolute, so they
+// mean the same wherever the cache is used.
+static bool headerOption(int argc, char **argv, int &i,
+                         std::vector<std::string> &out) {
+  Text option = argv[i];
+  std::string value(option.substr(2));
+  if (value.empty() && i + 1 < argc)
+    value = argv[++i];
+  if (value.empty() || (option.starts_with("-D") && value.front() == '=')) {
+    llvm::errs() << "expected -I DIRECTORY or -D NAME[=VALUE]\n";
+    return false;
+  }
+  if (option.starts_with("-I")) {
+    std::error_code ec;
+    auto folder = std::filesystem::absolute(value, ec);
+    value = std::filesystem::weakly_canonical(folder, ec).string();
+    if (ec)
+      value = folder.lexically_normal().string();
+  }
+  out.push_back(std::string(option.substr(0, 2)) + value);
+  return true;
+}
+static bool isHeaderOption(Text option) {
+  return option.starts_with("-I") || option.starts_with("-D");
+}
+
 // `lint` and `doc` work on many files and share their options.
 static int toolCommand(Text mode, int argc, char **argv) {
   Target target = Target::Host;
@@ -117,9 +151,15 @@ static int toolCommand(Text mode, int argc, char **argv) {
   bool strict = false, valid = true;
   std::string output;
   Text abi, cpu;
+  std::vector<std::string> cOptions;
   int i = 2;
   for (; i < argc && argv[i][0] == '-' && argv[i][1]; ++i) {
     Text option = argv[i];
+    if (isHeaderOption(option)) {
+      if (!headerOption(argc, argv, i, cOptions))
+        return 2;
+      continue;
+    }
     auto eq = option.find('=');
     auto key = option.substr(0, eq);
     auto value = eq == Text::npos ? Text{} : option.substr(eq + 1);
@@ -154,26 +194,28 @@ static int toolCommand(Text mode, int argc, char **argv) {
   if (valid && !selectCore(target, cpu, abi))
     return 2;
   if (!valid || paths.empty()) {
-    llvm::errs()
-        << (mode == "lint"
-                ? "usage: alloyc lint [--target=TRIPLE] "
-                  "[--cpu=CPU] [--float-abi=ABI] [--warnings-as-errors] "
-                  "[--allow=RULE] "
-                  "[--warn=RULE] [--error=RULE] "
-                  "{<file or directory>...|-}\n"
-                : "usage: alloyc doc [--target=TRIPLE] "
-                  "[--cpu=CPU] [--float-abi=ABI] [--output=DIRECTORY] "
-                  "<file or directory>...\n");
+    llvm::errs() << (mode == "lint"
+                         ? "usage: alloyc lint [--target=TRIPLE] "
+                           "[--cpu=CPU] [--float-abi=ABI] [-I DIRECTORY] "
+                           "[-D NAME[=VALUE]] [--warnings-as-errors] "
+                           "[--allow=RULE] "
+                           "[--warn=RULE] [--error=RULE] "
+                           "{<file or directory>...|-}\n"
+                         : "usage: alloyc doc [--target=TRIPLE] "
+                           "[--cpu=CPU] [--float-abi=ABI] [-I DIRECTORY] "
+                           "[-D NAME[=VALUE]] [--output=DIRECTORY] "
+                           "<file or directory>...\n");
     return 2;
   }
   if (mode == "doc")
-    return documentFiles(paths, target, output.empty() ? "build/docs" : output);
+    return documentFiles(paths, target, output.empty() ? "build/docs" : output,
+                         cOptions);
   if (strict)
     for (auto rule : lintRules)
       if (levels.try_emplace(rule, Severity::Error).first->second ==
           Severity::Warning)
         levels[rule] = Severity::Error;
-  return lintFiles(paths, target, levels);
+  return lintFiles(paths, target, levels, cOptions);
 }
 
 int main(int argc, char **argv) {
@@ -240,6 +282,8 @@ int main(int argc, char **argv) {
   }
   ProjectOptions options;
   Text depfile, report, cacheDir, abi, cpu;
+  // For the headers of #c_import, as Clang takes them.
+  std::vector<std::string> cOptions;
   auto &debug = options.debug;
   while (first < argc) {
     Text option = argv[first];
@@ -349,6 +393,14 @@ int main(int argc, char **argv) {
     }
     if (option == "-g") {
       debug = true;
+      ++first;
+      continue;
+    }
+    bool imports = compiles || mode == "check" || mode == "test" ||
+                   mode == "ir" || mode == "expand";
+    if (imports && isHeaderOption(option)) {
+      if (!headerOption(argc, argv, first, cOptions))
+        return 2;
       ++first;
       continue;
     }
@@ -463,28 +515,33 @@ int main(int argc, char **argv) {
            "       alloyc package [--locked] [directory]\n"
            "       alloyc cache {info|clear} [directory]\n"
            "       alloyc fmt [--check] {<file or directory>...|-}\n"
-           "       alloyc lint [--target=TRIPLE] [--warnings-as-errors] "
+           "       alloyc lint [--target=TRIPLE] [headers] "
+           "[--warnings-as-errors] "
            "[--{allow|warn|error}=RULE] {<file or directory>...|-}\n"
-           "       alloyc doc [--target=TRIPLE] [--output=DIRECTORY] "
+           "       alloyc doc [--target=TRIPLE] [headers] "
+           "[--output=DIRECTORY] "
            "<file or directory>...\n"
            "       alloyc lsp [--target=TRIPLE]\n"
            "       alloyc size [budgets] <firmware.elf>\n"
            "       alloyc stack [--max-stack=N] [--max-tasks=N] [assumptions] "
            "[--json=PATH] <firmware.elf>\n"
-           "       alloyc {test|parse|ast|tokens} <file.alloy|->\n"
+           "       alloyc test [headers] <file.alloy|->\n"
+           "       alloyc {parse|ast|tokens} <file.alloy|->\n"
            "       alloyc test --board=frdm-mcxn947 [--probe=SERIAL] "
-           "[-OLEVEL] <file.alloy|-> [C, assembly, object, archive or header "
-           "directory ...]\n"
-           "       alloyc ir [-g] [--target=TRIPLE] <file.alloy|->\n"
-           "       alloyc {check|expand} [--target=TRIPLE] <file.alloy|->\n"
+           "[-OLEVEL] [headers] <file.alloy|-> [C, assembly, object, archive "
+           "or header directory ...]\n"
+           "       alloyc ir [-g] [--target=TRIPLE] [headers] <file.alloy|->\n"
+           "       alloyc {check|expand} [--target=TRIPLE] [headers] "
+           "<file.alloy|->\n"
            "       alloyc object [-g] [-OLEVEL] [--depfile=PATH] [cache] "
-           "[--target=TRIPLE] <file.alloy|-> <output.o>\n"
+           "[--target=TRIPLE] [headers] <file.alloy|-> <output.o>\n"
            "       alloyc build [-g] [-OLEVEL] [--depfile=PATH] [cache] "
-           "<file.alloy|-> <output> [driver.c|driver.o ...]\n"
+           "[headers] <file.alloy|-> <output> [driver.c|driver.o ...]\n"
            "       alloyc runtime --target=TRIPLE [--cpu=CPU] "
            "[--float-abi=ABI] "
            "<output.a>\n"
            "cache: --cache-dir=PATH --explain-cache\n"
+           "headers: -I DIRECTORY -D NAME[=VALUE], for #c_import\n"
            "levels: 0, 1, 2, 3, s, z\n"
            "budgets: --max-image=N --max-flash=N --max-ram=N --max-stack=N "
            "--max-tasks=N (bytes)\n"
@@ -544,8 +601,8 @@ int main(int argc, char **argv) {
   llvm::FileRemover removeObject;
   auto finish = [&](std::vector<std::string> inputs) {
     if (mode == "build") {
-      if (int status =
-              linkProgram(options, object.str().str(), linkInputs, output))
+      if (int status = linkProgram(options, object.str().str(), linkInputs,
+                                   cOptions, output))
         return status;
       inputs.insert(inputs.end(), linkInputs.begin(), linkInputs.end());
     }
@@ -574,6 +631,7 @@ int main(int argc, char **argv) {
           {"target", std::string(targetName(target))},
           {"float ABI", hardFloat(target) ? "hard" : "soft"},
           {"cpu", target.cpu},
+          {"C import options", llvm::join(cOptions, " ")},
           {"optimization", std::string(options.optimization)},
           {"debug information", debug ? "yes" : "no"},
           {"directory", debug || !std::filesystem::path(name).is_absolute()
@@ -626,7 +684,7 @@ int main(int argc, char **argv) {
     if (mode == "ast")
       tree.dump();
     if (mode != "ast" && mode != "parse") {
-      tree = loadImports(std::move(tree), path, target, diag);
+      tree = loadImports(std::move(tree), path, target, diag, cOptions);
       if (diag.errors)
         return 1;
       if (mode == "project")
@@ -676,6 +734,7 @@ int main(int argc, char **argv) {
         return finish(tree.inputs);
       }
       analysis.linkInputs = linkInputs;
+      analysis.cOptions = cOptions;
       for (auto &input : linkInputs)
         tree.addInput(input);
       int status = generate(tree, analysis, diag, mode, output);

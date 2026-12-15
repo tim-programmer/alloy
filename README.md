@@ -344,8 +344,9 @@ Declare `mut x := 1;` to allow the assignment. See
   simulated. Programs that use them need an embedded target.
 - A module constant or binding that holds a single number or pointer has no
   address. Arrays, structs and unions at module scope do.
-- `#c_import` reads functions with numbers, pointers and function pointers,
-  but not C structs, enums or macros. C layouts are not validated.
+- `#c_import` reads functions, and structs of numbers, pointers, fixed arrays
+  and other such structs, with C's layout. Unions, enums, bitfields, macros and
+  structs passed by value do not come in.
 - A successful check does not establish memory safety. See the
   [limits of checking](docs/language.md#limits-of-checking).
 - Boards: the compiler builds for any Cortex-M or RV32IM chip, and runs and
@@ -364,6 +365,21 @@ namespace. The compiler reads C prototypes with libclang. To supply their
 implementations, pass C sources or object files after the host output path.
 When cross-compiling, compile matching C objects separately and link them
 with the Alloy object. Imported C calls require `#unsafe`.
+
+A header can also share its structs, with C's layout, and Alloy can define the
+functions that it declares, checked against the prototypes. That is how a C
+module moves to Alloy while C code keeps its state. `-I` and `-D` give the
+header what the C build gives it. In [the shared state
+example](examples/shared-state/filters.alloy), C owns the state of filters that
+Alloy implements:
+
+```sh
+build/alloyc object -I examples/shared-state/include -D HISTORY_LENGTH=8 \
+    examples/shared-state/filters.alloy build/filters.o
+clang -I examples/shared-state/include -DHISTORY_LENGTH=8 \
+    examples/shared-state/meter.c build/filters.o -o build/meter
+./build/meter
+```
 
 C can also call Alloy back, by name if the function is marked
 [`#export`](docs/language.md#names-and-control-flow), or through a

@@ -95,8 +95,13 @@ int execute(Module &module, const Analysis &a, bool testing, Text output) {
       args.push_back("-c");
     args.push_back(path.str().str());
     // A test on a board is linked with them later.
-    if (a.target == Target::Host)
+    if (a.target == Target::Host) {
+      if (std::ranges::any_of(a.linkInputs, [](auto &input) {
+            return StringRef(input).ends_with(".c");
+          }))
+        args.insert(args.end(), a.cOptions.begin(), a.cOptions.end());
       args.insert(args.end(), a.linkInputs.begin(), a.linkInputs.end());
+    }
     args.insert(args.end(), {"-o", std::string(output)});
     if (auto status = runTool(args))
       return status;

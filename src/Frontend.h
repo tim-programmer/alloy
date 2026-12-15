@@ -108,6 +108,12 @@ struct Tree {
     std::string message;
   };
   std::vector<Problem> problems = {};
+  // Other names that C typedefs give imported structs, and the name of each
+  // struct. Uses of them name the struct itself.
+  std::map<std::string, Text, std::less<>> aliases = {};
+  // Names that C headers declare but Alloy cannot import, and why. Using one
+  // is an error.
+  std::map<std::string, std::string, std::less<>> unavailable = {};
   void addInput(const std::string &path);
   void dump() const;
 };
@@ -239,6 +245,8 @@ struct Analysis {
   std::vector<Id> declarations;
   std::vector<Id> tests;
   std::vector<std::string> linkInputs;
+  // The -I and -D options of #c_import, which C drivers get as well.
+  std::vector<std::string> cOptions;
   std::map<Id, uint64_t> computed;
   std::map<Id, std::vector<uint64_t>> tables;
   // Results other than scalars and flat arrays of them.
@@ -345,7 +353,12 @@ void runGenerators(Tree &tree, Diagnostics &diag, Target target,
 int project(Tree &tree, Diagnostics &diag, Target target, Text path,
             const char *argv0, ProjectOptions options);
 Tree expand(Tree tree, Diagnostics &diag, Target target);
-Tree loadImports(Tree tree, Text path, Target target, Diagnostics &diag);
+// `cOptions` are -I and -D options for the headers of #c_import, with absolute
+// directories.
+Tree loadImports(Tree tree, Text path, Target target, Diagnostics &diag,
+                 const std::vector<std::string> &cOptions = {});
+// Makes uses of a C typedef name the name of its struct.
+void resolveAliases(Tree &tree);
 Analysis check(const Tree &tree, Diagnostics &diag, Target target);
 // Rules have stable names. Only code written in the file itself is examined,
 // and only if the program instantiates it.
@@ -359,11 +372,13 @@ inline constexpr Text lintRules[] = {"redundant-mut", "unreachable-code",
 std::vector<Finding> lint(const std::vector<Token> &tokens, const Tree &tree,
                           const Analysis &analysis);
 int lintFiles(const std::vector<std::string> &paths, Target target,
-              const std::map<Text, Severity> &levels);
+              const std::map<Text, Severity> &levels,
+              const std::vector<std::string> &cOptions);
 bool isBuildScript(Text path);
 // Writes one HTML page per file and an index.
 int documentFiles(const std::vector<std::string> &paths, Target target,
-                  const std::string &output);
+                  const std::string &output,
+                  const std::vector<std::string> &cOptions);
 // Produces a verified LLVM module for the program, or for one of its tests.
 bool lower(const Tree &tree, const Analysis &analysis, Diagnostics &diag,
            Id test, std::string &code);

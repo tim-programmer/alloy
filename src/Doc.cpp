@@ -205,7 +205,8 @@ struct Module {
       add(type ? Types : Functions, id, id, alias);
     }
   }
-  bool load(const std::string &path, Target target) {
+  bool load(const std::string &path, Target target,
+            const std::vector<std::string> &cOptions) {
     auto buffer = llvm::MemoryBuffer::getFile(path);
     if (!buffer) {
       llvm::errs() << path << ": " << buffer.getError().message() << "\n";
@@ -219,7 +220,7 @@ struct Module {
     if (!diag.errors)
       tree = parse(tokens, diag);
     if (!diag.errors)
-      tree = loadImports(std::move(tree), path, target, diag);
+      tree = loadImports(std::move(tree), path, target, diag, cOptions);
     if (diag.errors)
       return false;
     unsigned self = 0;
@@ -617,7 +618,8 @@ constexpr Text marker = ".alloydoc";
 } // namespace
 
 int documentFiles(const std::vector<std::string> &paths, Target target,
-                  const std::string &output) {
+                  const std::string &output,
+                  const std::vector<std::string> &cOptions) {
   std::vector<std::string> files;
   if (!collectFiles(paths, files))
     return 2;
@@ -658,7 +660,7 @@ int documentFiles(const std::vector<std::string> &paths, Target target,
       llvm::errs() << "two modules are named " << m->name << "\n";
       return 2;
     }
-    if (m->load(path, target))
+    if (m->load(path, target, cOptions))
       modules.push_back(std::move(m));
     else
       failed = true;

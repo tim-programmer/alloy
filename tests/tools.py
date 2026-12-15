@@ -208,7 +208,9 @@ class Lint(Base):
         self.assertIn("redundant-mut", result.stderr)
 
     def test_sources_are_clean(self):
-        result = self.run_tool("lint", "--warnings-as-errors", "std", "examples", "build.alloy", cwd=repo)
+        # The shared state example has the header options of its build.
+        result = self.run_tool("lint", "-I", "examples/shared-state/include", "-D", "HISTORY_LENGTH=8",
+                               "--warnings-as-errors", "std", "examples", "build.alloy", cwd=repo)
         self.assertEqual(result.stderr, "")
 
     def test_mut_is_needed(self):

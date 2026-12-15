@@ -206,7 +206,8 @@ bool isBuildScript(Text path) {
 }
 
 int lintFiles(const std::vector<std::string> &paths, Target target,
-              const std::map<Text, Severity> &levels) {
+              const std::map<Text, Severity> &levels,
+              const std::vector<std::string> &cOptions) {
   std::vector<std::string> files;
   if (paths.size() == 1 && paths.front() == "-")
     files = paths;
@@ -231,7 +232,7 @@ int lintFiles(const std::vector<std::string> &paths, Target target,
     if (!diag.errors && isBuildScript(path))
       continue;
     if (!diag.errors)
-      tree = loadImports(std::move(tree), path, target, diag);
+      tree = loadImports(std::move(tree), path, target, diag, cOptions);
     if (!diag.errors)
       tree = expand(std::move(tree), diag, target);
     Analysis analysis;

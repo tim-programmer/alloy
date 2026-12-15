@@ -22,7 +22,10 @@ int testOnBoard(const Analysis &, const std::vector<Text> &,
 std::vector<std::string> compilerOptions(std::string, Text, bool, Target) {
   std::abort();
 }
-Tree loadImports(Tree, Text, Target, Diagnostics &) { std::abort(); }
+Tree loadImports(Tree, Text, Target, Diagnostics &,
+                 const std::vector<std::string> &) {
+  std::abort();
+}
 } // namespace alloy
 
 namespace {

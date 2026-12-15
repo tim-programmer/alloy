@@ -891,6 +891,15 @@ public:
   }
 };
 } // namespace
+void resolveAliases(Tree &tree) {
+  if (tree.aliases.empty())
+    return;
+  for (auto &n : tree.nodes)
+    if ((n.kind == "type" && n.children.empty()) || n.kind == "construct" ||
+        n.kind == "record-pattern")
+      if (auto it = tree.aliases.find(n.value); it != tree.aliases.end())
+        n.value = it->second;
+}
 Tree expand(Tree tree, Diagnostics &diag, Target target) {
   auto &items = tree.nodes[tree.root].children;
   auto hasFields = [](const Tree &t) {
@@ -926,6 +935,12 @@ Tree expand(Tree tree, Diagnostics &diag, Target target) {
         out.problems =
             checkTemplates(tree.nodes, tree.root, expander.unused(tree.root));
         out.inputs = std::move(tree.inputs);
+        out.consulted = std::move(tree.consulted);
+        out.untracked = std::move(tree.untracked);
+        out.aliases = std::move(tree.aliases);
+        out.unavailable = std::move(tree.unavailable);
+        // Generated code can name a struct by its typedef too.
+        resolveAliases(out);
         return out;
       }
     }

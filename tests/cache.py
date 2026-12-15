@@ -157,6 +157,29 @@ class Cache(unittest.TestCase):
         self.write("later.h", "")
         self.compile(main, code=1)
 
+    def test_header_options(self):
+        """-I and -D for #c_import belong to the key, and headers found through -I are inputs."""
+        self.write("inc/size.h", "#define EXTRA 1\n")
+        self.write("api.h", '#include "size.h"\ntypedef struct state { unsigned v[COUNT + EXTRA]; } state_t;\n'
+                   "void step(state_t *s);\n")
+        main = self.write("main.alloy", '#c_import "api.h";\n#export firmware :: () -> usize { return size_of(state_t); }\n')
+        options = ["-I", "inc", "-D", "COUNT=2"]
+        self.assertIn("first build", self.compile(main, *options))
+        self.assertIn("cache hit", self.compile(main, *options))
+        self.assertIn("C import options changed", self.compile(main, "-I", "inc", "-DCOUNT=3"))
+        # Relative folders are absolute in the key, so another working folder hits.
+        nested = self.write("sub/x", "").parent
+        self.assertIn("cache hit", self.compile(main, "-I", "../inc", "-DCOUNT=3", cwd=nested))
+        self.write("inc/size.h", "#define EXTRA 2\n")
+        self.assertIn("size.h changed", self.compile(main, "-I", "inc", "-DCOUNT=3"))
+        self.assertIn("inc/size.h", (self.root / "a.d").read_text())
+        # A header that would come first from a folder searched earlier.
+        options = ["-I", "first", "-I", "inc", "-DCOUNT=3"]
+        self.compile(main, *options)
+        self.assertIn("cache hit", self.compile(main, *options))
+        self.write("first/size.h", "#define EXTRA 3\n")
+        self.assertIn("size.h appeared", self.compile(main, *options))
+
     def test_damage(self):
         main = self.write("main.alloy", "#export firmware :: () -> u32 { return 7; }\n")
         self.compile(main)

@@ -16,98 +16,416 @@ std::string str(CXString text) {
   return out;
 }
 
-std::string cType(CXType input);
-// A function pointer, as in *(u32, *mut void) -> bool.
-std::string functionType(CXType function) {
-  if (clang_isFunctionTypeVariadic(function))
-    return {};
-  std::string out = "*(";
-  for (int i = 0; i < clang_getNumArgTypes(function); ++i) {
-    auto arg = cType(clang_getArgType(function, i));
-    if (arg.empty() || arg == "void")
-      return {};
-    out += (i ? ", " : "") + arg;
-  }
-  out += ")";
-  auto result = cType(clang_getResultType(function));
-  if (result.empty())
-    return {};
-  return result == "void" ? out : out + " -> " + result;
+// What the headers of one program have given Alloy so far. Two headers can
+// include a third, whose structs then come in once.
+struct Shared {
+  std::map<std::string, std::string> structs, aliases;
+};
+// Names in a C header, as Alloy sees them.
+struct Imported {
+  std::map<std::string, std::string> unavailable, aliases;
+  // The unavailable names that are functions.
+  std::set<std::string> functions;
+  std::string conflict;
+};
+
+uint64_t alignUp(uint64_t value, uint64_t alignment) {
+  return (value + alignment - 1) / alignment * alignment;
 }
-// Use the target C compiler's canonical widths even for typedefs.
-std::string cType(CXType input) {
-  auto t = clang_getCanonicalType(input);
-  if (clang_isVolatileQualifiedType(t))
-    return {};
-  switch (t.kind) {
-  case CXType_Void:
-    return "void";
-  case CXType_Bool:
-    return "bool";
-  case CXType_Float:
-    return "f32";
-  case CXType_Double:
-    return "f64";
-  case CXType_Pointer: {
-    auto pointee = clang_getPointeeType(t);
-    if (pointee.kind == CXType_FunctionProto)
-      return functionType(pointee);
-    auto inner = cType(pointee);
-    if (inner.empty())
-      return {};
-    return (clang_isConstQualifiedType(pointee) ? "*" : "*mut ") + inner;
-  }
-  default:
-    break;
-  }
-  bool sign = t.kind >= CXType_Char_S && t.kind <= CXType_LongLong;
-  bool unsign = t.kind >= CXType_Char_U && t.kind <= CXType_ULongLong;
-  if (!sign && !unsign)
-    return {};
-  auto size = clang_Type_getSizeOf(t);
-  if (size != 1 && size != 2 && size != 4 && size != 8)
-    return {};
-  return (sign ? "i" : "u") + std::to_string(size * 8);
-}
-struct Bindings {
-  std::string code = "#foreign \"C\" {\n";
-  std::string error;
+
+// Reads the prototypes and structs of a header, and writes them as Alloy.
+// Whatever cannot be imported is left out, with the reason, so that only
+// using it is an error.
+class Bindings {
+  enum class Use { Value, Field, Pointee };
+  struct Record {
+    std::string name, code;
+    // Why it cannot be imported, and the struct the reason belongs to if
+    // another.
+    std::string reason, owner;
+    // Structs that it contains or points to, by USR.
+    std::set<std::string> uses;
+    bool wanted = false;
+  };
+  struct Function {
+    std::string name, code, reason, owner;
+    std::set<std::string> uses;
+  };
+  // By the USR of the declaration, in the order they were found.
+  std::map<std::string, Record> records;
+  std::vector<std::string> order;
+  // Names that typedefs give structs, by the USR of the struct.
+  std::map<std::string, std::vector<std::string>> typedefs;
+  std::vector<Function> functions;
   std::set<std::string> seen;
-  void add(CXCursor cursor) {
-    if (clang_getCursorKind(cursor) != CXCursor_FunctionDecl ||
-        !clang_Location_isFromMainFile(clang_getCursorLocation(cursor)) ||
-        clang_getCursorLinkage(cursor) != CXLinkage_External)
-      return;
+  std::map<std::string, std::string> unions;
+
+  // The Alloy spelling of a C type, or nothing and why not, as in "is a
+  // union". Structs it names go to `uses`.
+  std::string convert(CXType input, Use use, std::set<std::string> &uses,
+                      std::string &why) {
+    auto fail = [&](const std::string &noun) {
+      why = (use == Use::Pointee ? "points to " : "is ") + noun;
+      return std::string();
+    };
+    auto t = clang_getCanonicalType(input);
+    if (clang_isVolatileQualifiedType(t))
+      return fail("a volatile value");
+    switch (t.kind) {
+    case CXType_Void:
+      return "void";
+    case CXType_Bool:
+      return "bool";
+    case CXType_Float:
+      return "f32";
+    case CXType_Double:
+      return "f64";
+    case CXType_Pointer: {
+      auto pointee = clang_getPointeeType(t);
+      if (pointee.kind == CXType_FunctionProto)
+        return function(pointee, uses, why);
+      if (pointee.kind == CXType_FunctionNoProto) {
+        why = "points to a function without a prototype";
+        return {};
+      }
+      auto inner = convert(pointee, Use::Pointee, uses, why);
+      if (inner.empty())
+        return {};
+      return (clang_isConstQualifiedType(pointee) ? "*" : "*mut ") + inner;
+    }
+    case CXType_Record: {
+      auto decl = clang_getTypeDeclaration(t);
+      if (clang_getCursorKind(decl) != CXCursor_StructDecl)
+        return fail("a union");
+      if (use == Use::Value)
+        return fail("a struct by value");
+      auto usr = record(t);
+      auto &r = records.at(usr);
+      if (r.name.empty())
+        return fail("a struct without a name");
+      uses.insert(usr);
+      return r.name;
+    }
+    case CXType_ConstantArray: {
+      auto count = clang_getArraySize(t);
+      if (count <= 0)
+        return fail("an array of length zero");
+      auto element =
+          convert(clang_getArrayElementType(t), Use::Field, uses, why);
+      if (element.empty())
+        return {};
+      return "[" + std::to_string(count) + "]" + element;
+    }
+    case CXType_IncompleteArray:
+      return fail(use == Use::Field ? "a flexible array member"
+                                    : "an array without a length");
+    case CXType_Enum:
+      return fail("an enum");
+    default:
+      break;
+    }
+    bool sign = t.kind >= CXType_Char_S && t.kind <= CXType_LongLong;
+    bool unsign = t.kind >= CXType_Char_U && t.kind <= CXType_ULongLong;
+    auto size = clang_Type_getSizeOf(t);
+    if ((!sign && !unsign) ||
+        (size != 1 && size != 2 && size != 4 && size != 8))
+      return fail("of the C type " + str(clang_getTypeSpelling(t)));
+    return (sign ? "i" : "u") + std::to_string(size * 8);
+  }
+  // A function pointer, as in *(u32, *mut void) -> bool.
+  std::string function(CXType t, std::set<std::string> &uses,
+                       std::string &why) {
+    if (clang_isFunctionTypeVariadic(t)) {
+      why = "points to a variadic function";
+      return {};
+    }
+    std::string out = "*(";
+    for (int i = 0; i < clang_getNumArgTypes(t); ++i) {
+      auto arg = convert(clang_getArgType(t, i), Use::Value, uses, why);
+      if (arg.empty())
+        return {};
+      out += (i ? ", " : "") + arg;
+    }
+    out += ")";
+    auto result = convert(clang_getResultType(t), Use::Value, uses, why);
+    if (result.empty())
+      return {};
+    return result == "void" ? out : out + " -> " + result;
+  }
+  // Finds a struct by the USR of its declaration. The first time, names it
+  // and checks that Alloy can lay it out as C does.
+  std::string record(CXType t) {
+    auto decl = clang_getTypeDeclaration(t);
+    auto usr = str(clang_getCursorUSR(decl));
+    auto [it, fresh] = records.try_emplace(usr);
+    if (!fresh)
+      return usr;
+    order.push_back(usr);
+    auto &r = it->second;
+    auto name = str(clang_getCursorSpelling(decl));
+    if (!clang_Cursor_isAnonymous(decl) && isIdentifier(name))
+      r.name = name;
+    else if (typedefs.contains(usr))
+      r.name = typedefs.at(usr).front();
+    auto def = clang_getCursorDefinition(decl);
+    if (r.name.empty() || !isIdentifier(r.name))
+      r.reason = "it has no name that Alloy can use";
+    else if (clang_Cursor_isNull(def))
+      r.reason = "it has no definition here";
+    if (!r.reason.empty())
+      return usr;
+    struct Scan {
+      std::vector<CXCursor> fields;
+      bool attribute = false;
+    } scan;
+    auto visit = [](CXCursor c, CXCursor, CXClientData data) {
+      auto &s = *static_cast<Scan *>(data);
+      auto kind = clang_getCursorKind(c);
+      if (kind == CXCursor_FieldDecl)
+        s.fields.push_back(c);
+      else if (kind == CXCursor_PackedAttr || kind == CXCursor_AlignedAttr)
+        s.attribute = true;
+      return CXChildVisit_Continue;
+    };
+    clang_visitChildren(def, visit, &scan);
+    if (scan.attribute)
+      r.reason = "it is packed or aligned by an attribute";
+    if (scan.fields.empty() && r.reason.empty())
+      r.reason = "it has no fields";
+    // The layout that Alloy gives the fields, which has to be C's.
+    uint64_t offset = 0, alignment = 1;
+    std::string code = r.name + " :: struct {";
+    for (auto field : scan.fields) {
+      if (!r.reason.empty())
+        break;
+      auto name = str(clang_getCursorSpelling(field));
+      Scan inner;
+      clang_visitChildren(field, visit, &inner);
+      std::string why;
+      auto type = convert(clang_getCursorType(field), Use::Field, r.uses, why);
+      auto quoted = "field '" + name + "' ";
+      if (name.empty() || clang_Cursor_isAnonymousRecordDecl(field))
+        r.reason = "it has an anonymous member";
+      else if (!isIdentifier(name))
+        r.reason = quoted + "has a name that Alloy reserves";
+      else if (clang_Cursor_isBitField(field))
+        r.reason = quoted + "is a bitfield";
+      else if (inner.attribute)
+        r.reason = quoted + "is packed or aligned by an attribute";
+      else if (type.empty())
+        r.reason = quoted + why;
+      if (!r.reason.empty())
+        break;
+      auto fieldType = clang_getCursorType(field);
+      auto size = clang_Type_getSizeOf(fieldType);
+      auto align = clang_Type_getAlignOf(fieldType);
+      offset = alignUp(offset, align);
+      if (size < 0 || align <= 0 ||
+          clang_Cursor_getOffsetOfField(field) !=
+              static_cast<long long>(offset * 8)) {
+        r.reason = quoted + "is not where natural alignment puts it";
+        break;
+      }
+      offset += size;
+      alignment = std::max<uint64_t>(alignment, align);
+      code += " " + name + ": " + type + ";";
+    }
+    if (r.reason.empty() &&
+        (clang_Type_getSizeOf(t) !=
+             static_cast<long long>(alignUp(offset, alignment)) ||
+         clang_Type_getAlignOf(t) != static_cast<long long>(alignment)))
+      r.reason = "its size or alignment differs from natural alignment";
+    r.code = code + " }\n";
+    return usr;
+  }
+  void prototype(CXCursor cursor) {
     auto name = str(clang_getCursorSpelling(cursor));
     if (!seen.insert(name).second)
       return;
+    auto &f = functions.emplace_back();
+    f.name = name;
     auto type = clang_getCursorType(cursor);
-    auto result = cType(clang_getResultType(type));
-    if (type.kind != CXType_FunctionProto ||
-        clang_isFunctionTypeVariadic(type) ||
-        clang_getFunctionTypeCallingConv(type) != CXCallingConv_C ||
-        result.empty()) {
-      error = "unsupported C prototype for " + name;
+    if (!isIdentifier(name)) {
+      f.reason = "its name is reserved in Alloy";
       return;
     }
-    code += name + " :: (";
+    if (type.kind != CXType_FunctionProto) {
+      f.reason = "it has no prototype";
+      return;
+    }
+    if (clang_isFunctionTypeVariadic(type)) {
+      f.reason = "it is variadic";
+      return;
+    }
+    if (clang_getFunctionTypeCallingConv(type) != CXCallingConv_C) {
+      f.reason = "it does not use the C calling convention";
+      return;
+    }
+    std::string why;
+    f.code = name + " :: (";
     for (int i = 0; i < clang_Cursor_getNumArguments(cursor); ++i) {
       auto arg =
-          cType(clang_getCursorType(clang_Cursor_getArgument(cursor, i)));
+          convert(clang_getCursorType(clang_Cursor_getArgument(cursor, i)),
+                  Use::Value, f.uses, why);
       if (arg.empty()) {
-        error = "unsupported C parameter for " + name;
+        f.reason = "parameter " + std::to_string(i + 1) + " " + why;
         return;
       }
-      if (i)
-        code += ", ";
-      code += "arg" + std::to_string(i) + ": " + arg;
+      f.code += (i ? ", arg" : "arg") + std::to_string(i) + ": " + arg;
     }
-    code += ") -> " + result + ";\n";
+    auto result = convert(clang_getResultType(type), Use::Value, f.uses, why);
+    if (result.empty())
+      f.reason = "its result " + why;
+    f.code += ") -> " + result + ";\n";
+  }
+
+public:
+  // Typedefs come first, since they name structs that have no name of their
+  // own.
+  void name(CXCursor cursor) {
+    if (clang_getCursorKind(cursor) != CXCursor_TypedefDecl)
+      return;
+    auto t = clang_getCanonicalType(clang_getTypedefDeclUnderlyingType(cursor));
+    if (t.kind != CXType_Record)
+      return;
+    auto decl = clang_getTypeDeclaration(t);
+    auto name = str(clang_getCursorSpelling(cursor));
+    if (clang_getCursorKind(decl) == CXCursor_StructDecl)
+      typedefs[str(clang_getCursorUSR(decl))].push_back(name);
+    else if (clang_Location_isFromMainFile(clang_getCursorLocation(cursor)))
+      unions.emplace(name, "C union " + name + " cannot be imported");
+  }
+  // Declarations in the header itself, not in those that it includes.
+  void add(CXCursor cursor) {
+    if (!clang_Location_isFromMainFile(clang_getCursorLocation(cursor)))
+      return;
+    switch (clang_getCursorKind(cursor)) {
+    case CXCursor_FunctionDecl:
+      if (clang_getCursorLinkage(cursor) == CXLinkage_External)
+        prototype(cursor);
+      break;
+    case CXCursor_StructDecl:
+      if (clang_isCursorDefinition(cursor) && !clang_Cursor_isAnonymous(cursor))
+        records.at(record(clang_getCursorType(cursor))).wanted = true;
+      break;
+    case CXCursor_UnionDecl:
+      if (!clang_Cursor_isAnonymous(cursor)) {
+        auto name = str(clang_getCursorSpelling(cursor));
+        unions.emplace(name, "C union " + name + " cannot be imported");
+      }
+      break;
+    case CXCursor_TypedefDecl: {
+      auto t =
+          clang_getCanonicalType(clang_getTypedefDeclUnderlyingType(cursor));
+      if (t.kind == CXType_Record &&
+          clang_getCursorKind(clang_getTypeDeclaration(t)) ==
+              CXCursor_StructDecl)
+        records.at(record(t)).wanted = true;
+      break;
+    }
+    default:
+      break;
+    }
+  }
+  // Writes what can be imported, once per program, and lists the rest.
+  std::string emit(Shared &shared, Imported &out) {
+    std::set<std::string> functionNames;
+    for (auto &f : functions)
+      functionNames.insert(f.name);
+    for (auto &[usr, r] : records)
+      if (r.reason.empty() && functionNames.contains(r.name))
+        r.reason = "a C function has the same name";
+    // A struct that uses one that cannot be imported cannot be either.
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (auto &[usr, r] : records)
+        for (auto &used : r.uses)
+          if (auto &d = records.at(used);
+              r.reason.empty() && !d.reason.empty()) {
+            r.reason = d.reason;
+            r.owner = d.owner.empty() ? d.name : d.owner;
+            changed = true;
+          }
+    }
+    auto message = [](std::string what, const std::string &reason,
+                      const std::string &owner) {
+      return owner.empty() ? what + " cannot be imported: " + reason
+                           : what + " cannot be imported, since struct " +
+                                 owner + " cannot: " + reason;
+    };
+    std::string code = "#foreign \"C\" {\n";
+    std::vector<std::string> pending;
+    for (auto &f : functions) {
+      for (auto &used : f.uses)
+        if (auto &d = records.at(used); f.reason.empty() && !d.reason.empty()) {
+          f.reason = d.reason;
+          f.owner = d.owner.empty() ? d.name : d.owner;
+        }
+      if (!f.reason.empty()) {
+        out.unavailable[f.name] =
+            message("C function " + f.name, f.reason, f.owner);
+        out.functions.insert(f.name);
+        continue;
+      }
+      code += f.code;
+      pending.insert(pending.end(), f.uses.begin(), f.uses.end());
+    }
+    code += "}\n";
+    for (auto &usr : order)
+      if (records.at(usr).wanted)
+        pending.push_back(usr);
+    // The structs that the header declares and those that they use.
+    std::set<std::string> reached;
+    while (!pending.empty()) {
+      auto usr = pending.back();
+      pending.pop_back();
+      if (!reached.insert(usr).second)
+        continue;
+      auto &r = records.at(usr);
+      if (r.reason.empty())
+        pending.insert(pending.end(), r.uses.begin(), r.uses.end());
+    }
+    for (auto &usr : order) {
+      if (!reached.contains(usr))
+        continue;
+      auto &r = records.at(usr);
+      std::vector<std::string> names;
+      if (!r.name.empty())
+        names.push_back(r.name);
+      if (typedefs.contains(usr))
+        for (auto &alias : typedefs.at(usr))
+          if (alias != r.name && isIdentifier(alias))
+            names.push_back(alias);
+      if (!r.reason.empty()) {
+        for (auto &name : names)
+          out.unavailable[name] =
+              message("C struct " + name, r.reason, r.owner);
+        continue;
+      }
+      auto [known, fresh] = shared.structs.try_emplace(r.name, r.code);
+      if (fresh)
+        code += r.code;
+      else if (known->second != r.code)
+        out.conflict = "C struct " + r.name +
+                       " differs from the one that another #c_import gave";
+      for (size_t i = 1; i < names.size(); ++i) {
+        auto [alias, added] = shared.aliases.try_emplace(names[i], r.name);
+        if (added)
+          out.aliases[names[i]] = r.name;
+        else if (alias->second != r.name)
+          out.conflict = "C typedef " + names[i] +
+                         " names another struct than in another #c_import";
+      }
+    }
+    for (auto &[name, reason] : unions)
+      out.unavailable.emplace(name, reason + ": Alloy has no C unions");
+    return code;
   }
 };
-std::unique_ptr<llvm::MemoryBuffer> header(const fs::path &path, Target target,
-                                           Text site, Diagnostics &diag,
-                                           Tree &tree) {
+std::unique_ptr<llvm::MemoryBuffer>
+header(const fs::path &path, Target target,
+       const std::vector<std::string> &cOptions, Text site, Diagnostics &diag,
+       Tree &tree, Shared &shared, Imported &imported) {
   // Clang finds headers of its own, such as stdbool.h, relative to itself.
   auto clang = findTool("clang");
   auto program = clang ? *clang : "clang";
@@ -127,12 +445,18 @@ std::unique_ptr<llvm::MemoryBuffer> header(const fs::path &path, Target target,
   }
   for (auto &option : options)
     args.push_back(option.c_str());
+  std::vector<std::string> folders;
+  for (auto &option : cOptions) {
+    args.push_back(option.c_str());
+    if (llvm::StringRef(option).starts_with("-I"))
+      folders.push_back(option.substr(2));
+  }
   auto index = clang_createIndex(0, 0);
   CXTranslationUnit unit = nullptr;
   clang_parseTranslationUnit2FullArgv(
       index, path.string().c_str(), args.data(), args.size(), nullptr, 0,
       CXTranslationUnit_SkipFunctionBodies, &unit);
-  Bindings bindings;
+  std::string code;
   auto first = tree.inputs.size();
   if (!unit)
     diag.error(site, "unable to parse C header " + path.string());
@@ -151,33 +475,48 @@ std::unique_ptr<llvm::MemoryBuffer> header(const fs::path &path, Target target,
         },
         &tree);
     for (size_t i = first; i < tree.inputs.size(); ++i)
-      if (!includeProbes(tree.inputs[i], tree.consulted))
+      if (!includeProbes(tree.inputs[i], tree.consulted, folders))
         tree.untracked = "includes of " +
                          fs::path(tree.inputs[i]).filename().string() +
                          " cannot be tracked";
     if (!diag.errors) {
+      Bindings bindings;
+      auto top = clang_getTranslationUnitCursor(unit);
       clang_visitChildren(
-          clang_getTranslationUnitCursor(unit),
+          top,
           [](CXCursor c, CXCursor, CXClientData data) {
-            auto &b = *static_cast<Bindings *>(data);
-            b.add(c);
-            return b.error.empty() ? CXChildVisit_Continue : CXChildVisit_Break;
+            static_cast<Bindings *>(data)->name(c);
+            return CXChildVisit_Continue;
           },
           &bindings);
-      if (!bindings.error.empty())
-        diag.error(site, bindings.error);
+      clang_visitChildren(
+          top,
+          [](CXCursor c, CXCursor, CXClientData data) {
+            static_cast<Bindings *>(data)->add(c);
+            return CXChildVisit_Continue;
+          },
+          &bindings);
+      code = bindings.emit(shared, imported);
+      if (!imported.conflict.empty())
+        diag.error(site, imported.conflict);
     }
     clang_disposeTranslationUnit(unit);
   }
   clang_disposeIndex(index);
-  return llvm::MemoryBuffer::getMemBufferCopy(bindings.code + "}\n",
+  return llvm::MemoryBuffer::getMemBufferCopy(code,
                                               path.string() + " (C imports)");
 }
 
 class Loader {
   Diagnostics &diag;
   Target target;
+  const std::vector<std::string> &cOptions;
   std::set<fs::path> active, loaded;
+  Shared shared;
+  // The #c_import of each module that comes from a header.
+  std::map<unsigned, Text> cSites;
+  std::map<std::string, std::string> aliases;
+  std::set<std::string> cMissing;
   Tree merged;
   fs::path entryDir;
   PackageImports packages;
@@ -256,9 +595,14 @@ class Loader {
         return;
       }
       std::unique_ptr<llvm::MemoryBuffer> buffer;
-      if (n.kind == "c-import")
-        buffer = header(file, target, n.span, diag, merged);
-      else if (diag.documents && diag.documents->contains(file.string()))
+      Imported imported;
+      if (n.kind == "c-import") {
+        buffer = header(file, target, cOptions, n.span, diag, merged, shared,
+                        imported);
+        aliases.merge(imported.aliases);
+        merged.unavailable.merge(imported.unavailable);
+        cMissing.merge(imported.functions);
+      } else if (diag.documents && diag.documents->contains(file.string()))
         buffer = llvm::MemoryBuffer::getMemBufferCopy(
             diag.documents->at(file.string()), file.string());
       else {
@@ -285,6 +629,8 @@ class Loader {
       visit(std::move(sub), file);
       if (diag.errors)
         return;
+      if (n.kind == "c-import")
+        cSites[modules] = n.span;
     }
     active.erase(path);
     loaded.insert(path);
@@ -304,8 +650,73 @@ class Loader {
     }
   }
 
+  // An Alloy function that a header declares replaces the prototype, and the
+  // checker compares the two.
+  void pair() {
+    std::map<Text, Id> definitions;
+    for (Id item : items) {
+      auto &n = merged.nodes[item];
+      if (n.kind == "function")
+        definitions.emplace(n.value, item);
+      if (n.kind == "unsafe")
+        for (Id fn : n.children)
+          definitions.emplace(merged.nodes[fn].value, fn);
+    }
+    std::vector<Node> checks;
+    for (Id item : items) {
+      auto &block = merged.nodes[item];
+      if (block.kind != "foreign" || !cSites.contains(block.module))
+        continue;
+      std::vector<Id> kept;
+      for (Id fn : block.children)
+        if (definitions.contains(merged.nodes[fn].value))
+          checks.push_back({"prototype-check",
+                            merged.nodes[fn].value,
+                            cSites.at(block.module),
+                            {fn}});
+        else
+          kept.push_back(fn);
+      block.children = std::move(kept);
+    }
+    for (auto &check : checks) {
+      items.push_back(merged.nodes.size());
+      merged.nodes.push_back(std::move(check));
+    }
+    for (auto &[name, id] : definitions)
+      if (auto it = merged.unavailable.find(name);
+          it != merged.unavailable.end() && cMissing.contains(it->first))
+        diag.error(merged.nodes[id].value, "cannot check " + std::string(name) +
+                                               " against its C prototype. " +
+                                               it->second);
+  }
+  // Typedef names of imported structs, which must not name anything else.
+  void alias() {
+    std::map<std::string_view, Id> declared;
+    for (Id item : items) {
+      auto &n = merged.nodes[item];
+      if (n.kind == "foreign" || n.kind == "unsafe")
+        for (Id fn : n.children)
+          declared.emplace(merged.nodes[fn].value, fn);
+      else if (n.kind != "prototype-check")
+        declared.emplace(n.value, item);
+    }
+    for (auto &[alias, name] : aliases) {
+      if (auto it = declared.find(alias); it != declared.end()) {
+        diag.error(merged.nodes[it->second].span,
+                   "duplicate declaration of '" + alias +
+                       "', which a C typedef gives struct " + name);
+        continue;
+      }
+      auto record = declared.find(name);
+      if (record != declared.end())
+        merged.aliases.emplace(alias, merged.nodes[record->second].value);
+    }
+  }
+
 public:
-  Loader(Diagnostics &diag, Target target) : diag(diag), target(target) {}
+  Loader(Diagnostics &diag, Target target,
+         const std::vector<std::string> &cOptions)
+      : diag(diag), target(target), cOptions(cOptions) {}
   Tree load(Tree tree, Text path) {
     auto span = tree.nodes[tree.root].span;
     std::error_code ec;
@@ -316,13 +727,19 @@ public:
       merged.consulted.push_back(fs::absolute(path, ec).string());
     }
     visit(std::move(tree), file);
+    if (!diag.errors) {
+      pair();
+      alias();
+    }
     merged.root = merged.nodes.size();
     merged.nodes.push_back({"module", {}, span, std::move(items)});
+    resolveAliases(merged);
     return std::move(merged);
   }
 };
 } // namespace
-Tree loadImports(Tree tree, Text path, Target target, Diagnostics &diag) {
-  return Loader(diag, target).load(std::move(tree), path);
+Tree loadImports(Tree tree, Text path, Target target, Diagnostics &diag,
+                 const std::vector<std::string> &cOptions) {
+  return Loader(diag, target, cOptions).load(std::move(tree), path);
 }
 } // namespace alloy

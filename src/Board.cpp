@@ -535,6 +535,10 @@ int testOnBoard(const Analysis &analysis, const std::vector<Text> &names,
       objects.back() =
           work.file("input" + std::to_string(objects.size()) + ".o");
       command.front() = clang;
+      // The -I and -D of #c_import, before -c FILE -o.
+      if (StringRef(input).ends_with(".c"))
+        command.insert(command.end() - 3, analysis.cOptions.begin(),
+                       analysis.cOptions.end());
       command.push_back(objects.back());
       if (runTool(command))
         return 1;

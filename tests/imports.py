@@ -1,4 +1,5 @@
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -6,6 +7,31 @@ import unittest
 
 compiler = sys.argv.pop(1)
 example = Path(__file__).resolve().parents[1] / "examples/interop"
+shared = Path(__file__).resolve().parents[1] / "examples/shared-state"
+targets = ("thumbv6m-none-eabi", "thumbv7em-none-eabi", "thumbv7m-none-eabi", "thumbv8m.base-none-eabi",
+           "thumbv8m.main-none-eabi", "riscv32-unknown-elf")
+# Structs of the kinds that C headers share, beside those of the example.
+LAYOUTS = """
+#include <stdbool.h>
+#include <stdint.h>
+struct node;
+typedef void (*handler_t)(struct node *, uint32_t);
+struct node {
+    bool ready;
+    uint64_t stamp;
+    int8_t level;
+    double gain;
+    struct node *next;
+    const uint16_t *table;
+    handler_t handler;
+    float scale;
+};
+typedef struct grid {
+    uint8_t cells[3][5];
+    struct node nodes[2];
+    int16_t tail;
+} grid_t;
+"""
 
 
 class Imports(unittest.TestCase):
@@ -25,6 +51,157 @@ class Imports(unittest.TestCase):
                 self.assertIn(b"calibrate", out.read_bytes())
             self.assertIn("i16 signext", self.invoke("ir", main))
             self.assertIn("PASS computed", self.invoke("test", main))
+
+    def test_shared_state(self):
+        """C code owns structs from a header, and calls Alloy definitions that take them."""
+        headers = ["-I", str(shared / "include"), "-D", "HISTORY_LENGTH=8"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            obj, program, deps = root / "filters.o", root / "meter", root / "filters.d"
+            self.invoke("object", *headers, f"--depfile={deps}", shared / "filters.alloy", obj)
+            dependencies = deps.read_text()
+            self.assertIn("filters.h", dependencies)
+            self.assertIn("sample.h", dependencies)
+            subprocess.run(["clang", "-I", shared / "include", "-DHISTORY_LENGTH=8", shared / "meter.c", obj,
+                            "-o", program], check=True, timeout=30)
+            self.assertEqual(subprocess.run([program], capture_output=True, text=True, timeout=5).stdout, "ok\n")
+            # build compiles C drivers with the same options.
+            (root / "main.alloy").write_text('#c_import "filters.h";\n'
+                                             'main :: () -> i32 { mut h: history_t = history_t.{0, [0; 8]};\n'
+                                             '#unsafe history_push(&mut h, 3); return h.values[0]; }\n')
+            (root / "filters.h").write_text((shared / "filters.h").read_text())
+            (root / "push.c").write_text('#include "filters.h"\n'
+                                         "void history_push(history_t *h, int32_t v) { h->values[HISTORY_LENGTH - 8] = v; }\n")
+            self.invoke("build", *headers, root / "main.alloy", program, root / "push.c")
+            self.assertEqual(subprocess.run([program], timeout=5).returncode, 3)
+            for target in targets:
+                self.invoke("object", "--target=" + target, *headers, shared / "filters.alloy", obj)
+                self.assertIn(b"channel_update", obj.read_bytes())
+            self.assertIn("'sample.h' file not found", self.invoke("check", shared / "filters.alloy", status=1))
+            self.assertIn("HISTORY_LENGTH is not defined",
+                          self.invoke("check", "-I", shared / "include", shared / "filters.alloy", status=1))
+            result = subprocess.run([compiler, "check", "-I"], capture_output=True, text=True, timeout=15)
+            self.assertIn("expected -I DIRECTORY", result.stderr)
+
+    def test_struct_layouts(self):
+        """Every imported struct has the size, alignment and offsets that C gives it, on every target."""
+        structs = {
+            "halfband_state_t": ["eighth_shifts", "shift_phase", "t", "re_im"],
+            "history_t": ["count", "values"],
+            "tally_t": ["flag", "total"],
+            "channel_t": ["last", "tally", "history"],
+            "sample_t": ["re", "im"],
+            "node": ["ready", "stamp", "level", "gain", "next", "table", "handler", "scale"],
+            "grid_t": ["cells", "nodes", "tail"],
+        }
+        queries = []
+        for name, fields in structs.items():
+            queries += [f"size_of({name})", f"align_of({name})"]
+            queries += [f"offset_of({name}, {field})" for field in fields]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "filters.h").write_text((shared / "filters.h").read_text())
+            (root / "layouts.h").write_text('#include "filters.h"\n' + LAYOUTS)
+            c = "#include <stddef.h>\n#include \"layouts.h\"\n#define size_of sizeof\n#define align_of _Alignof\n"
+            c += "#define offset_of offsetof\ntypedef struct node node;\n"
+            c += "unsigned long long layout[] = {" + ", ".join(queries) + "};\n"
+            (root / "layout.c").write_text(c)
+            options = ["-I", str(shared / "include"), "-D", "HISTORY_LENGTH=5"]
+            for target in (None, *targets):
+                chosen = [f"--target={target}"] if target else []
+                ir = subprocess.run(["clang", *chosen, "-ffreestanding", *options, "-S", "-emit-llvm", "-o", "-",
+                                     root / "layout.c"], check=True, capture_output=True, text=True, timeout=30).stdout
+                values = re.findall(r"i64 (\d+)", re.search(r"@layout = .*", ir).group(0))
+                self.assertEqual(len(values), len(queries))
+                program = '#c_import "filters.h";\n#c_import "layouts.h";\n' + "".join(
+                    f"#assert({q} == {v});\n" for q, v in zip(queries, values))
+                (root / "main.alloy").write_text(program)
+                self.invoke("check", *chosen, *options, root / "main.alloy")
+            # The numbers do differ between targets.
+            self.assertNotEqual(values, re.findall(r"i64 (\d+)", re.search(r"@layout = .*", subprocess.run(
+                ["clang", "-ffreestanding", *options, "-S", "-emit-llvm", "-o", "-", root / "layout.c"],
+                check=True, capture_output=True, text=True, timeout=30).stdout).group(0)))
+
+    def test_struct_errors(self):
+        """What Alloy cannot lay out as C does is an error where it is used, and definitions match prototypes."""
+        header = """
+#include <stdint.h>
+struct bits { uint8_t flag : 1; };
+struct flexible { uint32_t count; int32_t data[]; };
+struct packed { uint8_t a; uint32_t b; } __attribute__((packed));
+struct aligned { uint32_t a __attribute__((aligned(8))); };
+#pragma pack(push, 2)
+struct pushed { uint8_t a; uint32_t b; };
+#pragma pack(pop)
+union either { int32_t i; float f; };
+struct holder { union either value; };
+enum mode { OFF, ON };
+struct moded { enum mode mode; };
+struct shaky { volatile uint32_t status; };
+struct outer { struct bits inner; };
+struct pointing { struct bits *inner; };
+struct incomplete;
+typedef struct { int32_t v; } fine_t;
+void take_value(fine_t value);
+void take_incomplete(struct incomplete *p);
+void take_bits(struct bits *p);
+int32_t scale(fine_t *state, int16_t sample, const int16_t *table);
+"""
+        uses = {
+            "bits": "field 'flag' is a bitfield",
+            "flexible": "field 'data' is a flexible array member",
+            "packed": "it is packed or aligned by an attribute",
+            "aligned": "field 'a' is packed or aligned by an attribute",
+            "pushed": "field 'b' is not where natural alignment puts it",
+            "either": "C union either cannot be imported",
+            "holder": "field 'value' is a union",
+            "moded": "field 'mode' is an enum",
+            "shaky": "field 'status' is a volatile value",
+            "outer": "C struct outer cannot be imported, since struct bits cannot: field 'flag' is a bitfield",
+            "pointing": "since struct bits cannot",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "api.h").write_text(header)
+            main = root / "main.alloy"
+            main.write_text('#c_import "api.h";\nf :: (p: *mut fine_t) -> i32 { return #unsafe (*p).v; }\n')
+            self.invoke("check", main)
+            for name, message in uses.items():
+                main.write_text(f'#c_import "api.h";\nf :: (p: *{name}) {{}}\n')
+                error = self.invoke("check", main, status=1)
+                self.assertIn("main.alloy:2:", error)
+                self.assertIn(message, error)
+            for call, message in (("take_value", "parameter 1 is a struct by value"),
+                                  ("take_incomplete", "since struct incomplete cannot: it has no definition here"),
+                                  ("take_bits", "since struct bits cannot")):
+                main.write_text(f'#c_import "api.h";\nf :: () {{ #unsafe {call}(null); }}\n')
+                self.assertIn(f"C function {call} cannot be imported", self.invoke("check", main, status=1))
+                self.assertIn(message, self.invoke("check", main, status=1))
+            # A definition replaces the prototype if they agree.
+            good = "(state: *mut fine_t, sample: i16, table: *i16) -> i32 { return widen(i32, sample); }"
+            main.write_text(f'#c_import "api.h";\n#export #unsafe scale :: {good}\n')
+            self.invoke("check", main)
+            self.assertIn("define i32 @scale(", self.invoke("ir", main))
+            for definition, message in (
+                    (f"scale :: {good}", "scale needs #export, since a C header declares it"),
+                    ("#export scale :: (state: *mut fine_t, sample: i16) -> i32 { return 0; }",
+                     "scale takes 2 parameters, but its C prototype 3"),
+                    ("#export scale :: (state: *mut fine_t, sample: i32, table: *i16) -> i32 { return 0; }",
+                     "parameter 2 of scale is i32, but in its C prototype i16"),
+                    ("#export scale :: (state: *fine_t, sample: i16, table: *i16) -> i32 { return 0; }",
+                     "parameter 1 of scale is *fine_t, but in its C prototype *mut fine_t"),
+                    ("#export scale :: (state: *mut fine_t, sample: i16, table: *mut i16) -> i32 { return 0; }",
+                     "parameter 3 of scale is *mut i16, but in its C prototype *i16"),
+                    ("#export scale :: (state: *mut fine_t, sample: i16, table: *i16) -> i16 { return 0; }",
+                     "scale returns i16, but its C prototype i32"),
+                    ("#export scale :: (state: *mut fine_t, sample: i16, table: *i16) { }",
+                     "scale returns void, but its C prototype i32"),
+                    ("#export take_bits :: (p: *mut void) {}", "cannot check take_bits against its C prototype"),
+                    ("fine_t :: struct { v: i32; }", "duplicate declaration of 'fine_t'")):
+                main.write_text(f'#c_import "api.h";\n{definition}\n')
+                error = self.invoke("check", main, status=1)
+                self.assertIn(message, error)
+                self.assertIn("main.alloy:2:", error)
 
     def test_pointer_arguments(self):
         """Alloy functions pass raw pointers on, and unsafe ones take references as pointers."""
@@ -177,7 +354,7 @@ view :: (p: *mut u8) -> *u8 { return p; }
             header.write_text("int bump(int);")
             self.assertIn("requires #unsafe", self.invoke("check", main, status=1))
             header.write_text("int bump(int, ...);")
-            self.assertIn("unsupported C prototype", self.invoke("check", main, status=1))
+            self.assertIn("C function bump cannot be imported: it is variadic", self.invoke("check", main, status=1))
             header.write_text("void bump(int *p);")
             main.write_text('#c_import "api.h"; f :: () { x:=1; #unsafe bump(&x); }')
             self.assertIn("expected *mut", self.invoke("check", main, status=1))
@@ -198,8 +375,13 @@ view :: (p: *mut u8) -> *u8 { return p; }
             self.assertIn("@start(ptr @run, ptr @alloy.data.TABLE)", ir)
             main.write_text('#c_import "api.h";\nrun :: (_a: *void) {}\nf :: () { _ := #unsafe start(&run, null); }')
             self.assertIn("expected *(*mut void), found *(*void)", self.invoke("check", main, status=1))
-            header.write_text("void log(int (*print)(const char *, ...));")
-            self.assertIn("unsupported C parameter for log", self.invoke("check", main, status=1))
+            # Only a use of what cannot be imported is an error.
+            header.write_text("void log(int (*print)(const char *, ...));\nvoid start(void);")
+            main.write_text('#c_import "api.h";\nf :: () { #unsafe start(); }')
+            self.invoke("check", main)
+            main.write_text('#c_import "api.h";\nf :: () { #unsafe log(null); }')
+            self.assertIn("C function log cannot be imported: parameter 1 points to a variadic function",
+                          self.invoke("check", main, status=1))
 
     def test_standard_library(self):
         with tempfile.TemporaryDirectory() as tmp:

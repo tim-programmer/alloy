@@ -150,8 +150,10 @@ build/alloyc test --board=frdm-mcxn947 --cpu=cortex-m33+nodsp \
 
 ## C and Alloy together
 
-Alloy functions are exported under their own names, and C declares them like
-other C functions. In the other direction use `#foreign "C"` or
+Functions marked `#export` are global symbols under their own names, and C
+declares them like other C functions. An Alloy module can also define the
+functions of a C header that it imports, and share the structs of that header
+with C. In the other direction use `#foreign "C"` or
 [`#c_import`](language.md#imports). The
 [FreeRTOS example](../examples/freertos/README.md) goes both ways.
 

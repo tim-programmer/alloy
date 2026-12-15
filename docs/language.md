@@ -146,9 +146,16 @@ the FPU.
 
 ## Limits of checking
 
-The checker does not establish full reference safety,
-thread safety or interrupt safety. C ABI layouts are not validated. The LLVM backend checks fixed-array indices at runtime. Passing `check` is insufficient to establish memory
-safety or compatibility with a particular C library.
+The checker does not establish full reference safety, thread safety or
+interrupt safety. The LLVM backend checks fixed-array indices at runtime.
+Passing `check` is insufficient to establish memory safety or compatibility
+with a particular C library.
+
+Structs from [`#c_import`](#imports) have C's layout, and an Alloy definition
+of a function that the header declares must match the prototype. Structs and
+`#foreign` prototypes written by hand are not compared with C. The checker
+cannot tell whether a pointer from C is valid, or whether C code uses the same
+memory at the same time.
 
 ## Lexical rules
 
@@ -534,14 +541,49 @@ The compiler looks for it in `share/alloy/std` of its
 [installation](../README.md#install), and then in the `std` folder of the
 source it was built from. `#import "@name";` imports a
 [package](packages.md).
-`#c_import "driver.h";` reads external, non-variadic prototypes declared
-directly in that header. Included headers can supply typedefs. Parameter
-names are generated. Supported C types are fixed-width scalar equivalents,
-void, raw pointers with pointee constness and pointers to non-variadic
-functions of these types, which become
-[function pointers](#function-pointers). Unsupported prototypes are
-diagnosed. Macros, C data declarations, inline implementations and aggregate
-ABI bindings are outside this subset.
+`#c_import "driver.h";` reads the external prototypes and the structs that the
+header itself declares, and the structs that these use from headers it
+includes. Included headers can supply typedefs. Parameter names are generated.
+Supported C types are fixed-width scalar equivalents, void, raw pointers with
+pointee constness, pointers to non-variadic functions of these types, which
+become [function pointers](#function-pointers), and pointers to imported
+structs.
+
+A C struct comes in under its tag and under each typedef that names it, as
+`halfband_state` and `halfband_state_t` for `typedef struct halfband_state
+{...} halfband_state_t;`. Both names mean the same Alloy struct. Its fields can
+be fixed-width integers, `bool`, floats, raw pointers, fixed arrays of these,
+sized by a literal or a macro, and other imported structs. The struct keeps C's
+layout for the target, CPU and float ABI: `size_of`, `align_of` and `offset_of`
+give what `sizeof`, `_Alignof` and `offsetof` give in C. Alloy code can create,
+read and write it like its own structs.
+
+What Alloy cannot lay out as C does, it leaves out: a struct with a bitfield, a
+flexible array member, a union, an enum, a volatile field or an anonymous
+member, or one that an attribute or `#pragma pack` packs or aligns. Unions are
+left out too, as are prototypes that are variadic, have no parameter list or
+pass a struct by value, and pointers to a struct that the headers only declare,
+such as an opaque handle. Using one of these, or a struct or prototype that
+uses one, is an error that gives the reason. Macros, enums, C data
+declarations, inline implementations and structs by value across the C ABI are
+outside this subset.
+
+A module ported from C defines the functions of its header in Alloy and imports
+that header, as the C file included it. A definition with the name of a
+prototype in the header replaces the prototype. It needs `#export`, and the
+checker compares the two: the number of parameters, their types including the
+constness of pointers, and the result. C code that includes the header then
+calls the Alloy function as declared. The [shared state
+example](../examples/shared-state/filters.alloy) defines filters whose state C
+owns, as a global and as a member of a larger struct.
+
+The header of `#c_import` is found relative to the importing file. For the
+headers that it includes, `object`, `build`, `check`, `test`, `ir`, `expand`,
+`lint` and `doc` take `-I DIRECTORY` and `-D NAME[=VALUE]`, as Clang does, so a
+build can pass the options that it gives the C compiler. `build` and `test
+--board` give them to their C files too. Every header read counts for
+`--cache-dir` and appears in `--depfile`. The language server reads headers
+without them.
 
 In a call to an unsafe function, whether C or Alloy, a shared reference can be
 passed to a matching const pointer and an exclusive reference to a matching

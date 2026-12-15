@@ -303,8 +303,10 @@ alloyc build app.alloy app scale.c
 C files given after the output name are compiled and linked with the program.
 C can also call Alloy functions back: by name if they are marked
 [`#export`](language.md#names-and-control-flow), or through
-[function pointers](language.md#function-pointers). See
-[imports](language.md#imports) for the C types that Alloy understands.
+[function pointers](language.md#function-pointers). Structs in the header come
+in too, with their C layout, and Alloy can define a function that the header
+declares. See [imports](language.md#imports) for the C types that Alloy
+understands.
 
 ## Code for a microcontroller
 
