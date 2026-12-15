@@ -6,6 +6,7 @@
 #include <llvm/Support/FormatVariadic.h>
 #include <llvm/Support/JSON.h>
 #include <llvm/Support/MemoryBuffer.h>
+#include <llvm/Support/Path.h>
 #include <llvm/Support/Program.h>
 #ifndef _WIN32
 #include <sys/stat.h>
@@ -535,7 +536,8 @@ int Cache::manage(Text command, const std::string &path) {
 
 bool includeProbes(const std::string &file, std::vector<std::string> &paths,
                    const std::vector<std::string> &folders) {
-  StringRef name = file;
+  auto plain = llvm::sys::path::convert_to_slash(file);
+  StringRef name = plain;
   bool system = name.starts_with("/usr/") || name.contains("/lib/clang/");
   auto input = llvm::MemoryBuffer::getFile(file);
   if (!input)

@@ -120,7 +120,8 @@ class Format(Base):
         self.run_tool("fmt", "good.alloy")
         self.assertEqual(good.stat().st_mtime_ns, before)
         self.run_tool("fmt", "--check", "-", text="X::1;", code=1)
-        self.run_tool("fmt", "--check", "-", text="X :: 1;\n")
+        # Python would write CR LF into the pipe on Windows.
+        subprocess.run([compiler, "fmt", "--check", "-"], input=b"X :: 1;\n", check=True, timeout=60)
         for args in ([], ["--check"], ["--wrong", "x"], ["missing.alloy"]):
             self.run_tool("fmt", *args, code=2)
         self.assertEqual(self.fmt("X :: ;", code=1), "")

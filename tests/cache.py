@@ -106,10 +106,10 @@ class Cache(unittest.TestCase):
         self.compile(main)
         self.assertIn("cache hit", self.compile(main))
         svd = main.with_name("demo.svd")
-        text = svd.read_text()
-        svd.write_text(re.sub(r"0x4[0-9A-Fa-f]{7}", "0x50010000", text, count=1))
+        text = svd.read_bytes()
+        svd.write_bytes(re.sub(rb"0x4[0-9A-Fa-f]{7}", b"0x50010000", text, count=1))
         self.assertIn("demo.svd changed", self.compile(main))
-        svd.write_text(text)
+        svd.write_bytes(text)
         self.assertIn("cache hit", self.compile(main))
         # Messages from generators appear every time.
         noisy = self.write("noisy.alloy", '#run { #print("hello"); }\n#export firmware :: () {}\n')
@@ -172,7 +172,7 @@ class Cache(unittest.TestCase):
         self.assertIn("cache hit", self.compile(main, "-I", "../inc", "-DCOUNT=3", cwd=nested))
         self.write("inc/size.h", "#define EXTRA 2\n")
         self.assertIn("size.h changed", self.compile(main, "-I", "inc", "-DCOUNT=3"))
-        self.assertIn("inc/size.h", (self.root / "a.d").read_text())
+        self.assertIn(str(Path("inc/size.h")), (self.root / "a.d").read_text())
         # A header that would come first from a folder searched earlier.
         options = ["-I", "first", "-I", "inc", "-DCOUNT=3"]
         self.compile(main, *options)
