@@ -27,8 +27,13 @@ read :: (p: &Point) -> i32 {
     local := p.value;
     return local;
 }
+scale :: (x: i32, factor: *i32) -> i32 { return x; }
+// Function pointers, as C callbacks have them.
+pick :: () -> *(i32, *i32) -> i32 { return &scale; }
 main :: () -> i32 {
     point := Point.{3, 0};
+    callback := pick();
+    if (callback == null) { return 1; }
     return read(&point);
 }
 """)
@@ -37,6 +42,9 @@ main :: () -> i32 {
     run(compiler, "build", "-g", source, root / "app")
     run(root / "app")
     verify(root / "app", "main.alloy", "Point", "tag", "value", "p", "local")
+    assert "DW_TAG_subroutine_type" in run("llvm-dwarfdump", "--debug-info", root / "app")
+    run(compiler, "object", "-g", source, root / "host.o")
+    verify(root / "host.o", "callback", "pick")
     board = examples / "frdm-mcxn947"
     for target in ("thumbv7em-none-eabi", "thumbv6m-none-eabi", "riscv32-unknown-elf"):
         run(compiler, "object", "-g", "--target=" + target,

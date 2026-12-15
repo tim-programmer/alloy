@@ -2304,6 +2304,14 @@ class Backend {
       return debugTypes.at(index);
     auto shape = a.shapes[index];
     auto name = shape.name;
+    // The target of a function pointer, with the result first.
+    if (auto found = a.signatures.find(name); found != a.signatures.end()) {
+      SmallVector<Metadata *> types{debugType(id, found->second.back())};
+      for (size_t i = 0; i + 1 < found->second.size(); ++i)
+        types.push_back(debugType(id, found->second[i]));
+      return debugTypes[index] =
+                 di->createSubroutineType(di->getOrCreateTypeArray(types));
+    }
     auto ty = lowerType(id, index);
     if (ty->isVoidTy())
       return nullptr;
