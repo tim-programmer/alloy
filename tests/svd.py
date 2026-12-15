@@ -9,7 +9,7 @@ import unittest
 compiler = Path(sys.argv.pop(1)).resolve()
 repo = Path(__file__).resolve().parents[1]
 m33 = "thumbv8m.main-none-eabi"
-library = f'#import "{repo}/std/svd.alloy";\n'
+library = f'#import "{repo.as_posix()}/std/svd.alloy";\n'
 
 
 def declarations(tree):

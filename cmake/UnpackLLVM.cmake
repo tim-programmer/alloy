@@ -22,7 +22,7 @@ if(PACKAGE MATCHES "windows")
   string(REGEX REPLACE "\\.tar\\.xz$" "" top ${name})
   set(patterns)
   foreach(program clang clang-cl lld ld.lld lld-link lli llvm-ar llvm-dwarfdump
-          llvm-nm llvm-objcopy llvm-objdump)
+          llvm-nm llvm-objcopy llvm-objdump llvm-readelf)
     list(APPEND patterns ${top}/bin/${program}.exe)
   endforeach()
   list(APPEND patterns ${top}/bin/libclang.dll ${top}/include/llvm

@@ -60,7 +60,7 @@ class Hal(unittest.TestCase):
 
     def test_misuse(self):
         entry = self.root / "misuse.alloy"
-        head = f'#import "{board}/hal.alloy";\n'
+        head = f'#import "{board.as_posix()}/hal.alloy";\n'
         entry.write_text(head + "f :: (led: RedLed) { mut l := led; led_high(&mut l); led_close(l); }")
         self.run_compiler("check", target, entry)
         for name, (code, error) in misuse.items():

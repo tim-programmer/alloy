@@ -36,5 +36,8 @@ jobs:
       - name: Build
         # Keep going, so that one run shows every file that fails.
         run: cmake --build --preset fetch -- -k 0
+      - name: Put the programs of the downloaded LLVM first
+        shell: pwsh
+        run: Add-Content $env:GITHUB_PATH "$pwd\build-fetch\_deps\llvm-src\bin"
       - name: Test
         run: ctest --preset fetch

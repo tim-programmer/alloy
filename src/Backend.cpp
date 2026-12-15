@@ -303,6 +303,26 @@ class Backend {
       messages.push_back(std::move(text));
       return;
     }
+    // Windows programs, and lli there, may have the C library linked in
+    // without exporting it, while every process has kernel32.
+    if (module.getTargetTriple().isOSWindows()) {
+      auto handle = module.getOrInsertFunction("GetStdHandle", b.getPtrTy(),
+                                               b.getInt32Ty());
+      auto write = module.getOrInsertFunction(
+          "WriteFile", b.getInt32Ty(), b.getPtrTy(), b.getPtrTy(),
+          b.getInt32Ty(), b.getPtrTy(), b.getPtrTy());
+      auto written = b.CreateAlloca(b.getInt32Ty());
+      // STD_ERROR_HANDLE
+      auto error = b.CreateCall(handle, {b.getInt32(-12)});
+      b.CreateCall(write,
+                   {error, b.CreateGlobalString(text), b.getInt32(text.size()),
+                    written, ConstantPointerNull::get(b.getPtrTy())});
+      auto stop = module.getOrInsertFunction("ExitProcess", b.getVoidTy(),
+                                             b.getInt32Ty());
+      b.CreateCall(stop, {b.getInt32(1)});
+      b.CreateUnreachable();
+      return;
+    }
     auto write = module.getOrInsertFunction(
         "write", b.getInt64Ty(), b.getInt32Ty(), b.getPtrTy(), b.getInt64Ty());
     b.CreateCall(write, {b.getInt32(2), b.CreateGlobalString(text),

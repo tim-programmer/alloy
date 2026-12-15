@@ -48,11 +48,13 @@ if(ALLOY_FETCH AND WIN32)
     $<TARGET_FILE_DIR:alloyc>)
 elseif(ALLOY_FETCH)
   set(ALLOY_CLANG ${ALLOY_LLVM_ROOT}/lib/libclang.so)
+else()
+  find_library(ALLOY_CLANG NAMES clang HINTS ${LLVM_LIBRARY_DIRS} REQUIRED)
+endif()
+if(ALLOY_FETCH)
   # Programs that belong to the same version of LLVM.
   set_property(SOURCE src/Run.cpp APPEND PROPERTY COMPILE_DEFINITIONS
     ALLOY_TOOLS="${ALLOY_LLVM_ROOT}/bin")
-else()
-  find_library(ALLOY_CLANG NAMES clang HINTS ${LLVM_LIBRARY_DIRS} REQUIRED)
 endif()
 # For #import "@std/..." and the runtime, when the compiler runs from its build
 # directory.

@@ -72,7 +72,7 @@ class Embedded(unittest.TestCase):
         ]:
             with self.subTest(source=source):
                 result = subprocess.run([compiler, "check", "--target=" + m33, "-"], text=True, timeout=15,
-                                        input=f'#import "{module}";\n' + source, capture_output=True)
+                                        input=f'#import "{module.as_posix()}";\n' + source, capture_output=True)
                 self.assertEqual(result.returncode != 0, error is not None, result.stderr)
                 self.assertIn(error or "", result.stderr)
 

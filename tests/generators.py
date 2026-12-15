@@ -133,7 +133,7 @@ read :: (h: &Header) -> u16 { return h.bytes[0]; }
             data.unlink()
             data.symlink_to(entry)
             self.invoke(entry, error="inside the source directory")
-            for path in ["../main.alloy", str(entry), "missing"]:
+            for path in ["../main.alloy", entry.as_posix(), "missing"]:
                 mod.write_text('#run { x := read_file("' + path + '"); }')
                 self.invoke(entry, error="file")
 

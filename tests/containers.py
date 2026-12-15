@@ -33,7 +33,7 @@ class Base(unittest.TestCase):
     module = ""
 
     def run_tool(self, *args, text=None, code=0):
-        head = f'#import "{repo}/std/{self.module}.alloy";\n'
+        head = f'#import "{repo.as_posix()}/std/{self.module}.alloy";\n'
         result = subprocess.run([compiler, *args], input=text and head + text, text=True, capture_output=True, timeout=60)
         self.assertEqual(result.returncode, code, (text, result))
         return result
