@@ -85,10 +85,10 @@ options. Code size in bytes as HAL/direct with LLVM 23:
 
 | Operation | `-O2` | `-Os` | `-Oz` | Volatile accesses |
 |---|---|---|---|---|
-| Set, clear and toggle the pin | 20/20 | 20/20 | 20/16 | 3 writes |
+| Set, clear and toggle the pin | 20/20 | 20/20 | 16/16 | 3 writes |
 | Receive a byte | 24/24 | 24/24 | 20/20 | 1 or 2 reads |
 | Take faults | 26/26 | 26/26 | 20/20 | 1 read, up to 1 write |
-| `serial_write` | 96/96 | 66/66 | 50/44 | 1 read per poll, 1 write per byte |
+| `serial_write` | 96/96 | 66/66 | 44/40 | 1 read per poll, 1 write per byte |
 | `echo_step` | 66/70 | 66/66 | 60/56 | up to 3 reads and 2 writes |
 
 All accesses are 32 bits wide, with the same addresses and order on both
@@ -101,12 +101,10 @@ There is no heap, no vtable and no indirect call. The device handles are empty,
 but a reference to one still occupies an argument register in functions that are
 not inlined.
 
-Opening devices does cost something. The complete echo firmware has 837 bytes
-of code at `-Oz` and 477 without the HAL. The difference is the three atomic
-claims, which also use 12 bytes of RAM, the reports of failures, and waiting
-functions shared with the fast clock. This code runs once. At `-O2` the HAL has
-845 bytes and the direct version 1,127, because LLVM unrolls the waiting loops
-of the direct one.
+Opening devices does cost something: three atomic claims, which also use 12
+bytes of RAM, and the reports of failures. This code runs once. The complete
+echo firmware has 805 bytes of code at `-O2` and 737 without the HAL. At `-Oz`
+it has 457 bytes, and 465 without.
 
 ## Add a device
 

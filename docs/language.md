@@ -956,6 +956,22 @@ are limited to primitive numbers and booleans. A method can also return
 operations and cannot be deferred directly. Trait objects cannot be passed
 directly across the C ABI.
 
+### What checks cost
+
+A check that cannot fail costs nothing if the optimizer sees why. It knows what
+the conditions before it say about a value, so this has no check:
+
+```alloy
+if (bin == 0) { bin = 3; }
+bin -= 1;
+```
+
+On Cortex-M, most other checks of 32-bit and 64-bit additions and subtractions
+are one branch on the overflow flag. Cortex-M0, M0+ and M23 can branch only 256
+bytes with one instruction, so long functions have several traps between their
+checks. This needs `-O1` or above, and an installed Clang whose output this
+compiler can read. With another Clang the code is also correct, but slower.
+
 ## Wrapping and saturating arithmetic
 
 Where overflow is expected, such as in checksums, counters and signal

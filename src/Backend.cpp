@@ -355,6 +355,31 @@ class Backend {
     }
     b.SetInsertPoint(next);
   }
+  // Whether an addition or subtraction overflows, as a comparison if there is
+  // a single one. The optimizer can tell from earlier conditions that it never
+  // holds, which it cannot for an overflow flag. See tune().
+  Value *overflow(Text op, Value *x, Value *y, bool sign) {
+    if (op != "+" && op != "-")
+      return nullptr;
+    if (op == "-" && !sign)
+      return b.CreateICmpULT(x, y);
+    if (op == "+" && isa<ConstantInt>(x))
+      std::swap(x, y);
+    auto constant = dyn_cast<ConstantInt>(y);
+    if (!constant || isa<Constant>(x))
+      return nullptr;
+    auto step = constant->getValue();
+    auto bits = step.getBitWidth();
+    if (!sign)
+      return b.CreateICmpUGT(x, b.getInt(~step));
+    auto least = APInt::getSignedMinValue(bits);
+    auto most = APInt::getSignedMaxValue(bits);
+    if ((op == "+") != step.isNegative())
+      return b.CreateICmpSGT(x,
+                             b.getInt(op == "+" ? most - step : most + step));
+    return b.CreateICmpSLT(x,
+                           b.getInt(op == "+" ? least - step : least + step));
+  }
   Value *binary(Id id, Text op, Value *x, Value *y, bool sign) {
     if (x->getType()->isFloatingPointTy()) {
       if (op == "+")
@@ -411,6 +436,11 @@ class Backend {
       return b.CreateIntrinsic(sign ? Intrinsic::smul_fix_sat
                                     : Intrinsic::umul_fix_sat,
                                {x->getType()}, {x, y, b.getInt32(0)});
+    if (auto bad = cortexM(a.target) ? overflow(op, x, y, sign) : nullptr) {
+      auto result = op == "+" ? b.CreateAdd(x, y) : b.CreateSub(x, y);
+      guard(id, bad, "integer overflow");
+      return result;
+    }
     if (op == "+" || op == "-" || op == "*") {
       auto intr = op == "+"   ? (sign ? Intrinsic::sadd_with_overflow
                                       : Intrinsic::uadd_with_overflow)

@@ -481,6 +481,8 @@ int documentFiles(const std::vector<std::string> &paths, Target target,
 // Produces a verified LLVM module for the program, or for one of its tests.
 bool lower(const Tree &tree, const Analysis &analysis, Diagnostics &diag,
            Id test, std::string &code);
+// Improves the checks in optimized code. False if the module is not valid.
+bool tune(llvm::Module &module, const Target &target);
 // Compiles a module with Clang, or runs it as a test with lli.
 int execute(llvm::Module &module, const Analysis &analysis, bool testing,
             Text output);

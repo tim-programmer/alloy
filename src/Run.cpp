@@ -2,7 +2,10 @@
 // targets leave this file out, so they cannot run what they generate.
 #include "Cache.h"
 #include "Frontend.h"
+#include <llvm/Bitcode/BitcodeWriter.h>
+#include <llvm/IR/LLVMContext.h>
 #include <llvm/IR/Module.h>
+#include <llvm/IRReader/IRReader.h>
 #include <llvm/ObjCopy/ConfigManager.h>
 #include <llvm/ObjCopy/ObjCopy.h>
 #include <llvm/Object/Binary.h>
@@ -10,6 +13,7 @@
 #include <llvm/Support/FileUtilities.h>
 #include <llvm/Support/Path.h>
 #include <llvm/Support/Program.h>
+#include <llvm/Support/SourceMgr.h>
 
 namespace alloy {
 using namespace llvm;
@@ -23,6 +27,51 @@ int finishObject(Target target, Text output) {
   }
   return 0;
 }
+// Whether Clang optimizes first, and generates code from what tune() leaves.
+bool tuned(const Analysis &a) {
+  return cortexM(a.target) && a.optimization != "-O0" &&
+         (!a.debug || !a.optimization.empty());
+}
+// Compiles the generated code at `path` to an object.
+int compileObject(const Analysis &a, std::vector<std::string> args,
+                  StringRef path, Text output, bool *quiet = nullptr) {
+  SmallString<128> code;
+  if (tuned(a) && !sys::fs::createTemporaryFile("alloy", "bc", code)) {
+    FileRemover cleanup(code);
+    auto first = args;
+    first.insert(first.end(), {"-emit-llvm", "-c", path.str(), "-o",
+                               std::string(StringRef(code))});
+    if (auto status = runTool(first, quiet))
+      return status;
+    LLVMContext context;
+    SMDiagnostic error;
+    auto module = parseIRFile(code, error, context);
+    std::error_code ec;
+    // Another version of Clang may write what this one cannot read. The code
+    // is right without this, too.
+    if (module && tune(*module, a.target)) {
+      raw_fd_ostream stream(code, ec);
+      if (!ec)
+        WriteBitcodeToFile(*module, stream);
+      stream.close();
+      if (ec || stream.has_error()) {
+        errs() << "cannot write " << code << "\n";
+        stream.clear_error();
+        return 2;
+      }
+      args.insert(args.end(),
+                  {"-Xclang", "-disable-llvm-passes", "-c",
+                   std::string(StringRef(code)), "-o", std::string(output)});
+      bool silent = true;
+      auto status = runTool(args, quiet ? &silent : nullptr);
+      if (quiet)
+        *quiet &= silent;
+      return status;
+    }
+  }
+  args.insert(args.end(), {"-c", path.str(), "-o", std::string(output)});
+  return runTool(args, quiet);
+}
 // The object depends only on the generated code, Clang and its options.
 int compileCached(const Analysis &a, std::vector<std::string> args,
                   StringRef path, Text output) {
@@ -30,10 +79,16 @@ int compileCached(const Analysis &a, std::vector<std::string> args,
   auto code = MemoryBuffer::getFile(path);
   if (!code)
     return 2;
-  Facts facts{{"clang", cache.tool("clang")},
-              {"environment", Cache::environment()},
-              {"code", (*code)->getBuffer().str()},
-              {"stack note", a.target == Target::Host ? "kept" : "removed"}};
+  Facts facts{
+      {"clang", cache.tool("clang")},
+      {"environment", Cache::environment()},
+      {"code", (*code)->getBuffer().str()},
+      // Another version of the compiler may have another tune().
+      {"compiler", tuned(a)
+                       ? cache.tool(sys::fs::getMainExecutable(
+                             nullptr, reinterpret_cast<void *>(&compileObject)))
+                       : ""},
+      {"stack note", a.target == Target::Host ? "kept" : "removed"}};
   for (size_t i = 1; i < args.size(); ++i)
     facts.emplace_back("option", args[i]);
   auto key = Cache::hash(facts);
@@ -47,9 +102,8 @@ int compileCached(const Analysis &a, std::vector<std::string> args,
     errs() << error.what() << "\n";
     return 2;
   }
-  args.insert(args.end(), {"-c", path.str(), "-o", std::string(output)});
   bool quiet = false;
-  auto status = runTool(args, &quiet);
+  auto status = compileObject(a, std::move(args), path, output, &quiet);
   if (!status)
     status = finishObject(a.target, output);
   // Messages from Clang have to appear in every build.
@@ -91,17 +145,20 @@ int execute(Module &module, const Analysis &a, bool testing, Text output) {
 #endif
     if (a.cache)
       return compileCached(a, args, path, output);
-    if (a.target != Target::Host || a.object)
+    if (a.target != Target::Host) {
+      if (auto status = compileObject(a, std::move(args), path, output))
+        return status;
+      return finishObject(a.target, output);
+    }
+    if (a.object)
       args.push_back("-c");
     args.push_back(path.str().str());
     // A test on a board is linked with them later.
-    if (a.target == Target::Host) {
-      if (std::ranges::any_of(a.linkInputs, [](auto &input) {
-            return StringRef(input).ends_with(".c");
-          }))
-        args.insert(args.end(), a.cOptions.begin(), a.cOptions.end());
-      args.insert(args.end(), a.linkInputs.begin(), a.linkInputs.end());
-    }
+    if (std::ranges::any_of(a.linkInputs, [](auto &input) {
+          return StringRef(input).ends_with(".c");
+        }))
+      args.insert(args.end(), a.cOptions.begin(), a.cOptions.end());
+    args.insert(args.end(), a.linkInputs.begin(), a.linkInputs.end());
     args.insert(args.end(), {"-o", std::string(output)});
     if (auto status = runTool(args))
       return status;
