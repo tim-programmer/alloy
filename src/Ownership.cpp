@@ -40,6 +40,8 @@ class Ownership {
     }
     if (a.dynamicCalls.contains(id))
       use(s, nodes[c[0]].children.front(), Read);
+    if (a.pointerCalls.contains(id))
+      use(s, c[0], Read);
     if (n.kind == "query")
       return;
     if (n.kind == "name") {

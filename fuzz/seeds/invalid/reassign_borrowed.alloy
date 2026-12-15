@@ -1,0 +1,7 @@
+// error: access conflicts with an active borrow
+f :: (x: []i16) -> i16 {
+    mut t := x[..];
+    u := t[..];
+    t = x[1..];
+    return u[0];
+}

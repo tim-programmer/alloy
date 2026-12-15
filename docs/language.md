@@ -70,12 +70,13 @@ linker input can call:
 A function named `main`, [interrupt handlers](#cortex-m-interrupts-and-shared-words)
 and C prototypes are global without it. `#export` takes neither generic nor
 async functions. C can also reach a private function through a
-[function pointer](#function-pointers).
+[function pointer](#function-pointers). On a constant, `#export` compares it
+with a [C macro](#imports).
 The name `_` discards a value, as in `_ := next();` or for a parameter. It can
 be used repeatedly and cannot be read.
 The checker currently requires function and structure definitions at module
-scope. Alloy code calls functions by name or through
-[trait objects](#borrowed-trait-objects). Only C calls
+scope. Alloy code calls functions by name, through
+[trait objects](#borrowed-trait-objects) or, with `#unsafe`, through
 [function pointers](#function-pointers).
 
 A missing result annotation means `void`. Calls must match the declared arity
@@ -183,7 +184,7 @@ denote literal tokens. The C ABI string token includes both double quotes.
 
 ```ebnf
 module      = { declaration | foreign | "#unsafe" function | "#test" function
-            | "#export" ["#unsafe"] function
+            | "#export" (["#unsafe"] function | constant)
             | "#interrupt" "(" integer ")" function
             | "#shared" name ":" "u32" "=" integer ";"
             | "#protected" name ":" type "=" expr ";"
@@ -234,7 +235,7 @@ unary       = await | ("#run" | "~" | "-" | "-%" | "!" | "*" | "&" ["mut"] | "#u
 await       = "await" (name "(" [expr {"," expr}] ")" | "until" "(" name "," expr ")"
             | "yield" "(" ")") {postfix} ;
 primary     = name | integer | float | string | "true" | "false" | "null"
-            | "#exchange" "(" expr "," expr ")" | ("widen" | "narrow") "(" type "," expr ")" | "dyn" "(" name "," expr ")"
+            | "#exchange" "(" expr "," expr ")" | ("widen" | "narrow") "(" type "," expr ")" | "trunc" "(" expr ")" | "dyn" "(" name "," expr ")"
             | "." name ["(" expr ")"]
             | name ["(" argument {"," argument} ")"] "." "{" [expr {"," expr} [","]] "}"
             | [layout] "[" [expr {"," expr} [","]] "]"
@@ -500,8 +501,31 @@ recent :: () -> []i16 {
   else is up to the code: the memory must hold `count` elements, stay valid
   while the slice is used, and not change behind an exclusive slice.
 - The slice borrows nothing, so a function without reference inputs can
-  return it, as above. Such a function can return nothing else that is a
-  reference or slice.
+  return it, as above.
+
+Immutable module data and string literals never go away, so any function can
+return a shared slice or reference to them. A `mut` variable that holds one can
+also change to another:
+
+```alloy
+SHORT: [3]i16 = [1, 2, 3];
+LONG: [4]i16 = [4, 5, 6, 7];
+
+window :: (long: bool) -> []i16 { if (long) { return LONG[..]; } return SHORT[..]; }
+sum :: (values: []i16) -> i16 {
+    mut rest := values;
+    mut total: i16 = 0;
+    while (rest.len > 0) { total += rest[0]; rest = rest[1..]; }
+    return total;
+}
+```
+
+A variable that is assigned a new slice or reference can take immutable module
+data and parts of what it borrowed at first, and it keeps borrowing that for as
+long as it is used. Exclusive references and slices, fields and globals cannot
+be reassigned. A function without reference inputs can return nothing else that
+is a reference or slice. One with several that only returns module data needs an
+[explicit contract](#strings-and-slices).
 
 When a function returns a reference or slice, Alloy infers possible input
 origins from its returns, including forwarded calls and reborrows. It
@@ -577,13 +601,24 @@ calls the Alloy function as declared. The [shared state
 example](../examples/shared-state/filters.alloy) defines filters whose state C
 owns, as a global and as a member of a larger struct.
 
+`#export` also keeps a copy of a C macro right. The constant must equal the
+macro of the same name in a header that its module imports, or the build stops:
+
+```alloy
+#c_import "filter.h";             // has #define SHIFT_BITS 24
+#export SHIFT_BITS: i32 : 24;
+```
+
+It must be an integer, of any type that holds the value. The program gets no
+symbol for it. Generators can read [macros](generators.md#c-macros) directly.
+
 The header of `#c_import` is found relative to the importing file. For the
 headers that it includes, `object`, `build`, `check`, `test`, `ir`, `expand`,
 `lint` and `doc` take `-I DIRECTORY` and `-D NAME[=VALUE]`, as Clang does, so a
 build can pass the options that it gives the C compiler. `build` and `test
 --board` give them to their C files too. Every header read counts for
-`--cache-dir` and appears in `--depfile`. The language server reads headers
-without them.
+`--cache-dir` and appears in `--depfile`. The [language server](editor.md) takes
+the same options.
 
 In a call to an unsafe function, whether C or Alloy, a shared reference can be
 passed to a matching const pointer and an exclusive reference to a matching
@@ -612,8 +647,16 @@ sort :: (values: &mut [5]i32) {
 ```
 
 - Function pointers are raw pointers. They can be `null`, copied, compared,
-  stored in structs and arrays and passed to C. Only C calls them, so the
-  checker and the stack report know every call made in Alloy.
+  stored in structs and arrays and passed to C.
+- `#unsafe f.result_cb(value)` calls the function that a field, local, array
+  element or other expression points to, like a C function: the argument rules
+  are the same, and the code has to make sure that the pointer is valid. A null
+  pointer traps. `defer` and `#run` cannot make such calls.
+- The [stack report](projects.md#unknown-bounds) cannot follow a call through a
+  pointer and needs a bound for the function that makes it. The rules for
+  interrupts, tasks and protected state assume that it reaches every Alloy
+  function of that type that is exported or has its address taken. They do not
+  see what C functions do, or a pointer that was cast to another type.
 - Parameters and results must be numbers, `bool` or raw pointers, including
   other function pointers. C sees references, aggregates and enums
   differently, so they are left out. The types must match exactly.
@@ -1082,6 +1125,7 @@ low := narrow(u8, word & 0xFF);
 total: i32 = widen(i32, sample) * gain;    // sample: i16 or u16
 volts: f32 = widen(f32, sample) * 0.1;
 count := narrow(u32, total);               // traps if negative
+code := narrow(i16, trunc(volts * 1000.0)); // like (int16_t) in C, but checked
 ```
 
 Both keep the value. `widen` cannot fail. `narrow` traps if the value does not
@@ -1091,9 +1135,21 @@ fit, and in `#run` it fails compilation.
 selected target: a wider integer, an unsigned integer in a wider signed one, an
 integer of up to 16 bits in `f32` or up to 32 bits in `f64`, and `f32` in `f64`.
 `narrow` works between integers, signed or not, and its destination is at most
-as wide as the source. To go from `i8` to `u32`, widen to `i32` first. There are
-no conversions that round. The optimizer removes the check if it can see that
-the value fits, as above. `low_byte(word)` is short for the second line.
+as wide as the source. To go from `i8` to `u32`, widen to `i32` first.
+
+`narrow` also takes `f32` and `f64` to any integer type. It traps if the value
+has a fraction, is out of range or is not a number, and a test or `#run` says
+which. Negative zero gives 0. `trunc(x)` drops the fraction of a float towards
+zero and gives a float of the same type. It never traps: infinity and NaN stay
+as they are. A function named `trunc` that the program or a C header declares
+comes before this one. There are no conversions to a float that round.
+
+On an FPU, narrowing an `f32` to 32 bits or less takes a few instructions.
+Without one, and for `f64` on all supported cores, the comparisons and
+conversions are library calls from the runtime. `narrow(T, trunc(x))` is cheaper
+than `narrow(T, x)`, since it has no fraction to look for.
+
+The optimizer removes the checks if it can see that the value fits, as above. `low_byte(word)` is short for the second line.
 
 ### Parts of integers
 

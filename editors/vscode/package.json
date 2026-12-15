@@ -56,6 +56,12 @@
           "default": "soft",
           "enum": ["soft", "hard"],
           "markdownDescription": "`hard` passes floating-point values in FPU registers, as `--float-abi=hard` does."
+        },
+        "alloy.headerOptions": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": [],
+          "markdownDescription": "Options for the headers of `#c_import`, as the build gives them, such as `-Iinclude` and `-DFW_UNIT_TEST=1`. Folders are relative to the first open folder, which `${workspaceFolder}` also stands for."
         }
       }
     }

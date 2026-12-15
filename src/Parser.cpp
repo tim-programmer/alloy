@@ -276,6 +276,18 @@ class Parser {
       auto arg = expression();
       expect(")");
       left = node(start, conversion, {}, {target, arg});
+    } else if (!generating && layout.empty() && at() == "trunc" &&
+               at(1) == "(") {
+      auto name = at();
+      pos += 2;
+      std::vector<Id> args;
+      while (at() != ")") {
+        args.push_back(expression());
+        if (!eat(","))
+          break;
+      }
+      expect(")");
+      left = node(start, "trunc", name, std::move(args));
     } else if (layout.empty() && at(1) == "(" &&
                (at() == "size_of" || at() == "align_of" ||
                 at() == "offset_of" || at() == "field_count")) {
@@ -493,13 +505,19 @@ class Parser {
       return node(start, "shared", key, {t, value});
     }
     if (eat("#export")) {
-      if (at() != "#unsafe" && (current().kind != Kind::Name || at(1) != "::"))
-        fail("#export requires a function");
+      auto first = pos;
+      constexpr const char *expected =
+          "#export requires a function or a constant";
+      if (at() != "#unsafe" &&
+          (current().kind != Kind::Name || (at(1) != "::" && at(1) != ":")))
+        fail(expected);
       auto item = declaration();
       auto &def = tree.nodes[item];
       Id fn = def.kind == "unsafe" ? def.children.front() : item;
-      if (tree.nodes[fn].kind != "function")
-        fail("#export requires a function");
+      if (tree.nodes[fn].kind != "function" && def.kind != "constant") {
+        pos = first;
+        fail(expected);
+      }
       tree.nodes[fn].exported = true;
       return item;
     }

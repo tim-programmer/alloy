@@ -90,6 +90,7 @@ Alloy functions at compile time.
 | `target()`, `pointer_bits()` | CLI target triple or `"host"`, and target pointer width |
 | `float_abi()` | `"hard"` with `--float-abi=hard`, otherwise `"soft"` |
 | `cpu()` | The [core](projects.md#cores-and-extensions), such as `"cortex-m33+nodsp"`, or `""` on the host and RV32IM |
+| `c_macro("NAME")`, `c_defined("NAME")` | Value of an integer [C macro](#c-macros), and whether a macro is defined |
 | `declarations()`, `decl("Packet")` | Original named module declarations in source order, or a single declaration |
 | `fields(Packet)`, `params(read)`, `variants(Mode)` | Struct fields, function parameters or enum/union variants in declaration order. A name string also works, and so does a [C typedef](language.md#imports) of a struct. |
 | `read_file(path)` | Binary contents of a regular file relative to the file containing this call |
@@ -205,6 +206,33 @@ Up to 1,024 syntax parses, 200,000 generated tokens and 200,000 inserted
 nodes are allowed. Neighbouring structured declarations in one inserted list
 share a parse. A generator can issue up to 32 warnings. Diagnostic
 messages may contain up to 4,096 bytes and cannot contain a zero byte.
+
+## C macros
+
+A C build often configures a module with macros. `c_macro("NAME")` gives the
+value of a macro, and `c_defined("NAME")` tells whether there is one, as
+`defined` does in C.
+
+```alloy
+#c_import "meter.h";
+#run {
+    mut gains := "GAINS_LPC55";
+    if (c_defined("METER_TYPE_A") && c_macro("METER_TYPE_A") == 1) { gains = "GAINS_A"; }
+    #insert syntax("gain :: (i: usize) -> u32 { return " + gains + "[i]; }");
+}
+```
+
+- The macros come from the headers that the module itself imports with
+  `#c_import`, what they include, and `-D`. A module without such an import
+  cannot ask. Each header counts as it is at its end, and if two of them
+  disagree, `c_macro` is an error.
+- Clang evaluates the macro for the selected target, so it can use `sizeof`,
+  casts, enum members and other macros. The result must be an integer constant
+  that is not negative. Other macros, and those that take arguments, only work
+  with `c_defined`.
+- `c_macro` of an undefined macro is an error, while `#if` in C takes it as 0.
+- Macros are not names in Alloy. To check a constant against one, see
+  [`#export`](language.md#imports).
 
 ## Target type descriptors
 

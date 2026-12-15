@@ -2108,6 +2108,105 @@ class Backend {
         call->addParamAttr(i, extension(a.types[args[i]]));
     return call;
   }
+  // Whether the FPU has an instruction that truncates an f32. LLVM would
+  // otherwise call a function of the C library.
+  bool truncates(Type *t) const {
+    return t->isFloatTy() && hardFloat(a.target) &&
+           (a.target == Target::CortexM33 ||
+            StringRef(a.target.cpu).starts_with("cortex-m7"));
+  }
+  Value *truncate(Value *x) {
+    auto t = x->getType();
+    if (truncates(t))
+      return b.CreateUnaryIntrinsic(Intrinsic::trunc, x);
+    // Clears the bits after the point. How many there are depends on the
+    // exponent. Infinity and NaN have none.
+    auto &format = t->getFltSemantics();
+    unsigned width = t->getScalarSizeInBits(),
+             fraction = APFloat::semanticsPrecision(format) - 1;
+    int bias = APFloat::semanticsMaxExponent(format);
+    auto word = b.getIntNTy(width);
+    auto number = [&](uint64_t value) { return ConstantInt::get(word, value); };
+    auto bits = b.CreateBitCast(x, word);
+    auto exponent =
+        b.CreateAnd(b.CreateLShr(bits, fraction),
+                    number((uint64_t(1) << (width - fraction - 1)) - 1));
+    auto whole = b.CreateSub(exponent, number(bias));
+    auto sign =
+        b.CreateAnd(bits, ConstantInt::get(context, APInt::getSignMask(width)));
+    // The count is masked, as both sides of a select are evaluated.
+    auto after = b.CreateLShr(number((uint64_t(1) << fraction) - 1),
+                              b.CreateAnd(whole, number(width - 1)));
+    auto cut = b.CreateAnd(bits, b.CreateNot(after));
+    auto small = b.CreateICmpULT(exponent, number(bias));
+    auto integral = b.CreateICmpUGE(exponent, number(bias + fraction));
+    return b.CreateBitCast(
+        b.CreateSelect(small, sign, b.CreateSelect(integral, bits, cut)), t);
+  }
+  // Both limits of the range are powers of two, or one less, so they are exact
+  // in floating point. A comparison with NaN is false.
+  Value *narrowFloat(Id id) {
+    Id arg = nodes[id].children[1];
+    // Conversion drops the fraction by itself.
+    bool cut = nodes[arg].kind == "trunc";
+    auto x = expr(cut ? nodes[arg].children[0] : arg);
+    auto t = x->getType();
+    auto to = cast<IntegerType>(type(id));
+    bool sign = a.types[id].starts_with('i');
+    unsigned bits = to->getBitWidth();
+    auto &format = t->getFltSemantics();
+    auto end = APFloat(format, 1);
+    end = scalbn(end, bits - sign, APFloat::rmNearestTiesToEven);
+    auto low = sign ? neg(end) : APFloat::getZero(format);
+    // Anything above one less than the lowest value fits without its fraction.
+    // If that is not exact, no number lies in between.
+    auto below = low;
+    bool open = below.subtract(APFloat(format, 1),
+                               APFloat::rmNearestTiesToEven) == APFloat::opOK;
+    if (open)
+      low = below;
+    auto first = ConstantFP::get(context, low);
+    auto above = open ? b.CreateFCmpOGT(x, first) : b.CreateFCmpOGE(x, first);
+    auto fits =
+        b.CreateAnd(above, b.CreateFCmpOLT(x, ConstantFP::get(context, end)));
+    if (testing)
+      guard(id, b.CreateFCmpUNO(x, x), "cannot narrow NaN to an integer");
+    guard(id, b.CreateNot(fits),
+          "value is out of range for " + std::string(a.types[id]));
+    auto result = sign ? b.CreateFPToSI(x, to) : b.CreateFPToUI(x, to);
+    if (!cut) {
+      auto back = sign ? b.CreateSIToFP(result, t) : b.CreateUIToFP(result, t);
+      guard(id, b.CreateFCmpUNE(back, x),
+            "value has a fraction, which trunc can drop");
+    }
+    return result;
+  }
+  Value *pointerCall(Id id) {
+    auto &args = nodes[id].children;
+    auto callee = expr(args[0]);
+    guard(id, b.CreateIsNull(callee), "call of a null function pointer");
+    auto &types =
+        a.signatures.find(a.shapes[a.shapes[a.typeIds[args[0]]].element].name)
+            ->second;
+    SmallVector<Value *> values;
+    SmallVector<Type *> params;
+    for (size_t i = 1; i < args.size(); ++i) {
+      values.push_back(expr(args[i]));
+      params.push_back(lowerType(id, types[i - 1]));
+    }
+    auto ret = type(id);
+    auto call =
+        b.CreateCall(FunctionType::get(ret, params, false), callee, values);
+    if (a.target != Target::Host)
+      call->setDoesNotThrow();
+    // As in a direct call of C, small integers are extended.
+    if (ret->isIntegerTy() && ret->getIntegerBitWidth() < 32)
+      call->addRetAttr(extension(a.types[id]));
+    for (unsigned i = 0; i < params.size(); ++i)
+      if (params[i]->isIntegerTy() && params[i]->getIntegerBitWidth() < 32)
+        call->addParamAttr(i, extension(a.shapes[types[i]].name));
+    return call;
+  }
   Value *expr(Id id) {
     if (a.objects.contains(id))
       return object(id);
@@ -2115,6 +2214,8 @@ class Backend {
       return folded(id, a.typeIds[id], value->second);
     if (a.dynamicCalls.contains(id))
       return dynamicCall(id);
+    if (a.pointerCalls.contains(id))
+      return pointerCall(id);
     if (nodes[id].kind == "metadata")
       return readMetadata(id);
     if (auto it = a.propagatedErrors.find(id); it != a.propagatedErrors.end()) {
@@ -2290,6 +2391,10 @@ class Backend {
         return sign ? b.CreateSIToFP(x, to) : b.CreateUIToFP(x, to);
       return sign ? b.CreateSExtOrTrunc(x, to) : b.CreateZExtOrTrunc(x, to);
     }
+    if (n.kind == "trunc")
+      return truncate(expr(c[0]));
+    if (n.kind == "narrow" && type(c[1])->isFloatingPointTy())
+      return narrowFloat(id);
     if (n.kind == "narrow") {
       auto x = expr(c[1]);
       auto from = a.types[c[1]], to = a.types[id];

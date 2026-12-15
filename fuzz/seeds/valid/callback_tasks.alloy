@@ -1,0 +1,16 @@
+// A task calls a function pointer with a value that it waited for.
+#executor(1);
+Adder :: struct { run: *(u32, u32) -> u32; }
+add :: (a: u32, b: u32) -> u32 { return a + b; }
+#protected sum: u32 = 0;
+#async later :: (n: u32) -> u32 { await yield(); return n; }
+#async total :: (p: *(u32, u32) -> u32) {
+    adder := Adder.{p};
+    n := #unsafe adder.run(await later(3), 4);
+    critical { sum = n; }
+}
+#test waits :: () {
+    _ := task_spawn(total(&add));
+    while (task_poll()) {}
+    critical { #assert(sum == 7); }
+}

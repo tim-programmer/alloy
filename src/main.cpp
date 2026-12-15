@@ -397,7 +397,7 @@ int main(int argc, char **argv) {
       continue;
     }
     bool imports = compiles || mode == "check" || mode == "test" ||
-                   mode == "ir" || mode == "expand";
+                   mode == "ir" || mode == "expand" || mode == "lsp";
     if (imports && isHeaderOption(option)) {
       if (!headerOption(argc, argv, first, cOptions))
         return 2;
@@ -489,7 +489,7 @@ int main(int argc, char **argv) {
                : 1;
   }
   if (mode == "lsp" && argc == first && !debug && options.optimization.empty())
-    return languageServer(target);
+    return languageServer(target, cOptions);
   bool writes = mode == "build" || mode == "object";
   bool cross = target != Target::Host;
   bool valid = false;
@@ -521,7 +521,7 @@ int main(int argc, char **argv) {
            "       alloyc doc [--target=TRIPLE] [headers] "
            "[--output=DIRECTORY] "
            "<file or directory>...\n"
-           "       alloyc lsp [--target=TRIPLE]\n"
+           "       alloyc lsp [--target=TRIPLE] [headers]\n"
            "       alloyc size [budgets] <firmware.elf>\n"
            "       alloyc stack [--max-stack=N] [--max-tasks=N] [assumptions] "
            "[--json=PATH] <firmware.elf>\n"

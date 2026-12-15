@@ -1,0 +1,3 @@
+// error: reference escapes function outside its declared origins
+T: [3]i16 = [1, 2, 3];
+f :: (x: []i16) -> []i16 { y: [2]i16 = [1, 2]; mut t := y[..]; t = T[..]; return t; }

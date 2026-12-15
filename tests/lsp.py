@@ -6,7 +6,7 @@ import sys
 import tempfile
 import time
 
-server = subprocess.Popen([sys.argv[1], "lsp", "--target=thumbv8m.main-none-eabi"],
+server = subprocess.Popen([sys.argv[1], "lsp", "--target=thumbv8m.main-none-eabi", "-D", "LEVEL=3"],
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE)
 
 
@@ -283,6 +283,12 @@ Inner :: struct { deep: u32; }
         assert marked('f :: () { }\n#import "shared.alloy";') == ['#import "shared.alloy";']
         assert marked('f :: () { }\n#run { #insert "a :: () { b(); }"; }') == [
             '#insert "a :: () { b(); }"; }', "#insert"]
+        # Headers see the options of the command line.
+        (Path(tmp) / "api.h").write_text("struct state { int values[LEVEL]; };\n")
+        macro = '#c_import "api.h";\n#run { #assert(c_macro("LEVEL") == 3); }\n#export LEVEL :: %d;\nf :: (s: &state) { s.| }'
+        assert at("completion", macro % 3, False)[0]["label"] == "values"
+        assert change((macro % 3).replace("s.|", "")) == []
+        assert "its C macro is 3" in change((macro % 4).replace("s.|", ""))[0]["message"]
         assert not send("textDocument/didClose", {"textDocument": doc})
     send("shutdown", {}, True)
     send("exit", {})

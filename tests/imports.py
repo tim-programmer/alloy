@@ -263,6 +263,178 @@ make :: () { a := Spelled.{&ready}; b := Typed.{a.ready}; }
                 self.assertIn(message, error)
                 self.assertIn("main.alloy:2:", error)
 
+    def test_macros(self):
+        """Generators and exported constants see macros as Clang does, with the options of the build."""
+        header = """
+#include <stdint.h>
+#include "limits_of_meter.h"
+#define DECIMATION 15
+#define SHIFT_BITS 24
+#define OFFSET (-5)
+#define GAIN 1.5
+#define NAME "meter"
+#define EMPTY
+#define SCALE(x) ((x) * 2)
+#define PAIR(x, y) x
+#define NOTHING() 1
+#define SELF SELF
+#define ALLOY_TEXT 5
+#define HIGH 0xFFFFFFFFFFFFFFFFull
+#define BYTE ((uint8_t)300)
+#define STATE_SIZE sizeof(struct filter_state)
+#define GONE 1
+#undef GONE
+enum { FIRST = 7 };
+#define FIRST FIRST
+struct filter_state { void *next; int16_t input[DECIMATION]; };
+"""
+        checks = """#c_import "filter.h";
+#run {
+    #assert(c_macro("DECIMATION") == 15 && c_macro("SLOTS") == 3 && c_macro("FIRST") == 7 && c_macro("ALLOY_TEXT") == 5);
+    #assert(c_macro("HIGH") == 0xFFFFFFFFFFFFFFFF && c_macro("BYTE") == 44);
+    #assert(c_macro("STATE_SIZE") == type_info("filter_state").size);
+    #assert(c_defined("SCALE") && c_defined("GAIN") && !c_defined("GONE") && !c_defined("METER_B"));
+    mut table := "SLOW";
+    if (c_defined("METER_A") && c_macro("METER_A") == 1) { table = "FAST"; }
+    #insert syntax("limit :: () -> u32 { return " + table + "; }");
+    #insert syntax("#export SLOTS: u8 : 3;");
+}
+SLOW: u32 : 10;
+FAST: u32 : 20;
+PER_SLOT: usize : 5;
+#export DECIMATION: usize : PER_SLOT * 3;
+#export SHIFT_BITS: i32 : 24;
+#export OFFSET: i8 : -5;
+#export HIGH: u64 : 0xFFFFFFFFFFFFFFFF;
+#test chosen :: () { #assert(limit() == LIMIT); }
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "filter.h").write_text(header)
+            (root / "limits_of_meter.h").write_text("#define SLOTS 3\n")
+            main = root / "main.alloy"
+            for limit, options in ((10, []), (10, ["-DMETER_A=0"]), (20, ["-D", "METER_A"])):
+                main.write_text(checks.replace("LIMIT", str(limit)))
+                self.assertIn("PASS chosen", self.invoke("test", *options, main))
+            for target in targets:
+                self.invoke("object", "--target=" + target, main, root / "main.o")
+                self.assertNotIn(b"SHIFT_BITS", (root / "main.o").read_bytes())
+            main.write_text('#c_import "filter.h";\n#run { #print(str(c_macro("__ARM_ARCH"))); }\n')
+            for target, arch in (("thumbv6m-none-eabi", "6"), ("thumbv8m.main-none-eabi", "8")):
+                result = subprocess.run([compiler, "check", "--target=" + target, main], text=True, capture_output=True)
+                self.assertEqual((result.stdout + result.stderr).strip(), arch)
+
+            (root / "other.h").write_text("#define DECIMATION 10\n#define GAIN 2\n#define SHIFT_BITS 24\n")
+            (root / "user.alloy").write_text('#c_import "filter.h";\n')
+            one, two = '#c_import "filter.h";', '#c_import "filter.h"; #c_import "other.h";'
+            main.write_text(two + '\n#export SHIFT_BITS :: 24;\n#run { #assert(c_macro("SHIFT_BITS") == 24); }\n')
+            self.invoke("check", main)
+            for imports, code, message in (
+                    (one, '#run { x := c_macro("MISSING"); }', "C macro MISSING is not defined here. Test it with c_defined"),
+                    (one, '#run { x := c_macro("GONE"); }', "C macro GONE is not defined here"),
+                    (one, '#run { x := c_macro("SCALE"); }', "C macro SCALE takes arguments"),
+                    (one, '#run { x := c_macro("PAIR"); }', "C macro PAIR takes arguments"),
+                    (one, '#run { x := c_macro("NOTHING"); }', "C macro NOTHING takes arguments"),
+                    (one, '#run { x := c_macro("SELF"); }', "C macro SELF is not an integer constant"),
+                    (one, '#run { x := c_macro("GAIN"); }', "C macro GAIN is not an integer constant"),
+                    (one, '#run { x := c_macro("NAME"); }', "C macro NAME is not an integer constant"),
+                    (one, '#run { x := c_macro("EMPTY"); }', "C macro EMPTY is not an integer constant"),
+                    (one, '#run { x := c_macro("OFFSET"); }', "C macro OFFSET is -5, and generator integers cannot be negative"),
+                    (one, '#run { x := c_macro("A) + (1"); }', "expected the name of a C macro"),
+                    (two, '#run { x := c_macro("DECIMATION"); }', "C macro DECIMATION is 15 in filter.h but 10 in other.h"),
+                    (two, '#run { x := c_macro("GAIN"); }', "C macro GAIN is no integer constant in filter.h but 2 in other.h"),
+                    ("", '#run { x := c_macro("SLOTS"); }', "c_macro needs a #c_import in this module"),
+                    # The headers of an imported module are its own.
+                    ('#import "user.alloy";', '#run { x := c_defined("SLOTS"); }', "c_defined needs a #c_import in this module"),
+                    (one, "#export SHIFT_BITS: i32 : 16;", "SHIFT_BITS is 16, but its C macro is 24"),
+                    (one, "#export OFFSET: u8 : 251;", "OFFSET is 251, but its C macro is -5"),
+                    (one, "#export HIGH: i64 : -1;", "HIGH is -1, but its C macro is 18446744073709551615"),
+                    (one, "#export MISSING :: 1;", "no imported header defines a macro MISSING"),
+                    ("", "#export SHIFT_BITS :: 24;", "no imported header defines a macro SHIFT_BITS"),
+                    (one, "#export SCALE :: 2;", "C macro SCALE takes arguments"),
+                    (one, "#export GAIN :: 1;", "C macro GAIN is not an integer constant"),
+                    (one, "#export GAIN: f32 : 1.5;", "#export compares integer constants only"),
+                    (one, "#export SHIFT_BITS: bool : true;", "#export compares integer constants only"),
+                    (two, "#export DECIMATION :: 15;", "C macro DECIMATION is 15 in filter.h but 10 in other.h"),
+                    (one, "#export SHIFT_BITS: i32 = 24;", "#export requires a function or a constant"),
+                    (one, "#export State :: struct { x: u8; }", "#export requires a function or a constant")):
+                with self.subTest(code=code):
+                    main.write_text(f"{imports}\n{code}\n")
+                    error = self.invoke("check", main, status=1)
+                    self.assertIn(message, error)
+                    self.assertIn("main.alloy:2:", error)
+
+    def test_pointer_calls(self):
+        """Alloy calls the functions that C stores in structs."""
+        header = """
+#include <stdbool.h>
+#include <stdint.h>
+typedef void (*result_fn)(uint32_t value);
+struct filter { uint8_t bandwidth; result_fn result_cb; int8_t (*scale)(int8_t, uint16_t, const int32_t *); };
+typedef struct filter filter_t;
+void filter_init(filter_t *f);
+uint32_t filter_seen(void);
+"""
+        driver = """
+#include "filter.h"
+static uint32_t seen;
+static void result(uint32_t value) { seen = value; }
+static int8_t scale(int8_t x, uint16_t n, const int32_t *by) { return (int8_t)(x * *by + (n == 65535)); }
+void filter_init(filter_t *f) { f->result_cb = result; f->scale = scale; }
+uint32_t filter_seen(void) { return seen; }
+"""
+        emit = """#c_import "filter.h";
+#export emit :: (f: *filter_t, value: u32) { #unsafe (*f).result_cb(value); }
+#export scaled :: (f: *filter_t, x: i8, n: u16) -> i8 { by: i32 = -3; return #unsafe (*f).scale(x, n, &by); }
+"""
+        body = """
+call :: (f: &filter_t, value: u32) { #unsafe f.result_cb(value); }
+main :: () -> i32 {
+    mut f := filter_t.{0, null, null};
+    #unsafe filter_init(&mut f);
+    if (f.result_cb != null) { call(&f, 77); }
+    by: i32 = -3;
+    if (#unsafe f.scale(-4, 65535, &by) != 13) { return 1; }
+    if (#unsafe filter_seen() != 77) { return 2; }
+    BREAK
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "filter.h").write_text(header)
+            (root / "driver.c").write_text(driver)
+            main = root / "main.alloy"
+            main.write_text(emit + body.replace("BREAK", ""))
+            for level in ("-O0", "-O2"):
+                self.invoke("build", level, main, root / "main", root / "driver.c")
+                self.assertEqual(subprocess.run([root / "main"], timeout=5).returncode, 0)
+            main.write_text(emit + body.replace("BREAK", "f.result_cb = null; call(&f, 1);"))
+            self.invoke("build", main, root / "main", root / "driver.c")
+            self.assertTrue(trapped(subprocess.run([root / "main"], timeout=5, capture_output=True).returncode))
+            main.write_text(emit)
+            self.assertRegex(self.invoke("ir", main), r"call signext i8 %\d+\(i8 signext %\w+, i16 zeroext %\w+, ptr %\w+\)")
+            for target in targets:
+                self.invoke("object", "--target=" + target, main, root / "main.o")
+            for code, message in (
+                    ("f.result_cb(1);", "call requires #unsafe"),
+                    ("#unsafe f.result_cb();", "expected 1 argument, found 0"),
+                    ("#unsafe f.result_cb(true);", "expected u32, found bool"),
+                    ("#unsafe f.bandwidth(1);", "value is not callable"),
+                    ("#unsafe f.missing(1);", "unknown field 'missing'"),
+                    ("x: u32 = 1; x(1);", "value is not callable"),
+                    ("defer #unsafe f.result_cb(1);", "defer requires")):
+                with self.subTest(code=code):
+                    main.write_text(f'#c_import "filter.h";\nuse :: (f: &filter_t) {{\n{code} }}\n')
+                    error = self.invoke("check", main, status=1)
+                    self.assertIn(message, error)
+                    self.assertIn("main.alloy:3:", error)
+            main.write_text("f :: (x: u32) -> u32 { return x; }\nP: *(u32) -> u32 : &f;\ng :: () -> u32 { return #unsafe P(1); }\n"
+                            "X: u32 : #run g();\n")
+            self.assertIn("unsupported or unsafe #run expression", self.invoke("check", main, status=1))
+            main.write_text("#test null_call :: () { p: *(u32) = null; #unsafe p(1); }\n")
+            self.assertIn("call of a null function pointer", self.invoke("test", main, status=1))
+
     def test_pointer_arguments(self):
         """Alloy functions pass raw pointers on, and unsafe ones take references as pointers."""
         program = """
@@ -360,7 +532,7 @@ view :: (p: *mut u8) -> *u8 { return p; }
                             "main :: () -> i32 { a := all(); b := all(); return widen(i32, a[0] + b[1]); }\n")
             self.invoke("check", main)
             main.write_text("local :: () -> []u8 { a: [2]u8 = [1, 2]; return a[0..1]; }\n")
-            self.assertIn("reference return needs a reference input, or memory from a raw pointer",
+            self.assertIn("reference return needs a reference input, immutable module data or memory from a raw pointer",
                           self.invoke("check", main, status=1))
 
     def test_host_object(self):

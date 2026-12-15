@@ -41,6 +41,8 @@ sources = {
     "narrow to wider": ("f :: (x: u32) -> u64 { return narrow(u64, x); }", "without widening"),
     "narrow to wider unsigned": ("f :: (x: i8) -> u32 { return narrow(u32, x); }", "without widening"),
     "narrow to float": ("f :: (x: f64) -> f32 { return narrow(f32, x); }", "requires integers"),
+    "trunc of two": ("f :: (x: f32) -> f32 { return trunc(x, x); }", "trunc takes one argument"),
+    "trunc of an integer": ("f :: (x: i32) -> i32 { return trunc(x); }", "trunc requires f32 or f64"),
     "narrow signed to wider": ("f :: (x: i32) -> i64 { return narrow(i64, x); }", "without widening"),
     "widen signed to narrower": ("f :: (x: i32) -> i16 { return widen(i16, x); }", "without narrowing"),
     "widen to unsigned": ("f :: (x: i8) -> u32 { return widen(u32, x); }", "cannot keep negative values"),
@@ -127,6 +129,140 @@ class Syntax(unittest.TestCase):
         for name, (source, error) in cases.items():
             with self.subTest(name):
                 self.assertIn(error, self.run_tool("check", "-", text=source, code=1))
+
+    def test_float_conversions(self):
+        """Float conversions agree with C, trap for the reason they give, and link with the runtime."""
+        names = {f"{s}{b}": (f"{'u' * (s == 'u')}int{b}_t", -(1 << b - 1) if s == "i" else 0, 1 << b - (s == "i"))
+                 for s in "iu" for b in (8, 16, 32, 64)}
+        alloy, c = [], ["""#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <stdlib.h>
+static uint64_t state = 1;
+static uint64_t next(void) { state ^= state << 13; state ^= state >> 7; state ^= state << 17; return state; }
+"""]
+        checks = []
+        for f, ctype, word, cut in (("f32", "float", "uint32_t", "truncf"), ("f64", "double", "uint64_t", "trunc")):
+            alloy.append(f"#export cut_{f} :: (x: {f}) -> {f} {{ return trunc(x); }}")
+            c.append(f"{ctype} cut_{f}({ctype});")
+            checks.append(f"{{ {ctype} a = cut_{f}(x{f}), b = {cut}(x{f}); if (memcmp(&a, &b, sizeof a) && x{f} == x{f}) "
+                          f'{{ printf("trunc {f} %a %a\\n", x{f}, a); return 1; }} }}')
+            for to, (cto, low, end) in names.items():
+                alloy.append(f"#export {to}_{f} :: (x: {f}) -> {to} {{ return narrow({to}, trunc(x)); }}")
+                alloy.append(f"#export whole_{to}_{f} :: (x: {f}) -> {to} {{ return narrow({to}, x); }}")
+                c.append(f"{cto} {to}_{f}({ctype}); {cto} whole_{to}_{f}({ctype});")
+                checks.append(f"{{ {ctype} t = {cut}(x{f}); if (t >= {float(low)!r} && t < {float(end)!r}) {{"
+                              f" if ({to}_{f}(x{f}) != ({cto})x{f} || whole_{to}_{f}(t) != ({cto})t)"
+                              f' {{ printf("{to} {f} %a\\n", x{f}); return 2; }} }} }}')
+        c.append("""int main(void) {
+    for (int i = 0; i < 400000; ++i) {
+        uint64_t bits = next();
+        uint32_t low = (uint32_t)bits;
+        float xf32;
+        double xf64;
+        /* Every other value has an exponent near the range of the integers. */
+        if (i & 1) {
+            low = (low & 0x807FFFFF) | (uint32_t)(120 + next() % 76) << 23;
+            bits = (bits & 0x800FFFFFFFFFFFFF) | (1015 + next() % 76) << 52;
+        }
+        memcpy(&xf32, &low, 4);
+        memcpy(&xf64, &bits, 8);
+        """ + "\n        ".join(checks) + "\n    }\n    return 0;\n}\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "a.alloy"
+            source.write_text("\n".join(alloy))
+            (root / "main.c").write_text("\n".join(c))
+            for level in ("-O0", "-O2"):
+                self.run_tool("object", level, source, root / "a.o")
+                subprocess.run(["clang", "-O1", root / "main.c", root / "a.o", "-lm", "-o", root / "a"], check=True, timeout=60)
+                result = subprocess.run([root / "a"], capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stdout)
+            for flags in (["--target=thumbv6m-none-eabi"], ["--target=thumbv7em-none-eabi", "--float-abi=hard"],
+                          ["--target=thumbv8m.main-none-eabi"], ["--target=thumbv8m.main-none-eabi", "--float-abi=hard"],
+                          ["--target=riscv32-unknown-elf"]):
+                with self.subTest(flags=flags):
+                    self.run_tool("object", *flags, source, root / "a.o")
+                    self.run_tool("runtime", *flags, root / "rt.a")
+                    used = subprocess.run(["llvm-nm", "-u", root / "a.o"], capture_output=True, text=True, check=True).stdout
+                    given = subprocess.run(["llvm-nm", "--defined-only", root / "rt.a"], capture_output=True, text=True, check=True).stdout
+                    missing = {line.split()[-1] for line in used.splitlines()} - {
+                        line.split()[-1] for line in given.splitlines() if line.strip()}
+                    self.assertEqual(missing, set())
+        fraction, nan = "value has a fraction, which trunc can drop", "cannot narrow NaN to an integer"
+        for to, f, value, error in (
+                ("i32", "f32", "1.5f", fraction), ("u8", "f64", "-0.5", fraction), ("i8", "f32", "127.5f", fraction),
+                ("i8", "f32", "128.0f", "value is out of range for i8"), ("u8", "f32", "-1.0f", "value is out of range for u8"),
+                ("i32", "f32", "2147483648.0f", "value is out of range for i32"),
+                ("i32", "f64", "-2147483649.0", "value is out of range for i32"),
+                ("u64", "f32", "18446744073709551616.0f", "value is out of range for u64"),
+                ("i64", "f64", "1.0e300 * 1.0e300", "value is out of range for i64"),
+                ("i16", "f64", "0.0 / 0.0", nan)):
+            for wrap in ("{}", "trunc({})"):
+                want = None if wrap != "{}" and error == fraction else error
+                with self.subTest(to=to, value=value, wrap=wrap):
+                    cast = f"f :: () -> {to} {{ x: {f} = {value}; return narrow({to}, {wrap.format('x')}); }}\n"
+                    for use, mode in (("#test t :: () { _ := f(); }", "test"), (f"X: {to} : #run f();", "check")):
+                        output = self.run_tool(mode, "-", text=cast + use, code=int(want is not None))
+                        if want:
+                            self.assertIn(want, output)
+
+    def test_own_trunc(self):
+        """A function that the program declares comes before the builtin."""
+        for source in (
+                "trunc :: (x: i32) -> i32 { return x * 3; } #test t :: () { #assert(trunc(2) == 6); }",
+                "trunc :: (x: f64) -> f64 { return x; } #test t :: () { #assert(trunc(-1.5) == -1.5); }",
+                "trunc :: (x: i32, n: i32) -> i32 { return x / n; } #test t :: () { #assert(trunc(7, 2) == 3); }",
+                "trunc :: (x: f64) -> i32 { return 9; } X: i32 : #run trunc(1.5); #test t :: () { #assert(X == 9); }",
+                "#generic(T: type) trunc :: (x: T) -> T { return x; } #test t :: () { #assert(trunc(5) == 5); }",
+                'trunc :: (x: i32) -> i32 { return x * 3; } #run { #insert syntax("f :: () -> i32 { return trunc(2); }"); }\n'
+                "#test t :: () { #assert(f() == 6); }",
+                "S :: struct { trunc: i32; } #test t :: () { s := S.{4}; #assert(s.trunc == 4 && trunc(1.5) == 1.0); }"):
+            with self.subTest(source=source):
+                self.assertIn("PASS t", self.run_tool("test", "-", text=source))
+
+    def test_compile_time_table(self):
+        """A window computed by #run has the integers that C computes."""
+        source = """
+PI: f64 : 3.14159265358979323846;
+cosine :: (angle: f64) -> f64 {
+    mut sum := 1.0;
+    mut term := 1.0;
+    for (i in 1..20) {
+        n := widen(f64, i * 2);
+        term = -term * angle * angle / (n * (n - 1.0));
+        sum += term;
+    }
+    return sum;
+}
+hann :: () -> [64]i16 {
+    mut out: [64]i16 = [0; 64];
+    for (i in 0..64) {
+        x := 0.5 * (1.0 - cosine(2.0 * PI * widen(f64, i) / 63.0));
+        out[i] = narrow(i16, trunc(x * 32767.0 + 0.5));
+    }
+    return out;
+}
+HANN :: #run hann();
+#export window :: (i: u32) -> i16 { return HANN[i]; }
+"""
+        driver = """#include <math.h>
+#include <stdint.h>
+int16_t window(uint32_t);
+int main(void) {
+    for (int i = 0; i < 64; ++i)
+        if (window(i) != (int16_t)(0.5 * (1.0 - cos(2.0 * 3.14159265358979323846 * i / 63.0)) * 32767.0 + 0.5)) return i + 1;
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "a.alloy").write_text(source)
+            (root / "main.c").write_text(driver)
+            self.run_tool("object", root / "a.alloy", root / "a.o")
+            subprocess.run(["clang", root / "main.c", root / "a.o", "-lm", "-o", root / "a"], check=True, timeout=30)
+            self.assertEqual(subprocess.run([root / "a"], timeout=5).returncode, 0)
 
     def test_narrow_traps(self):
         for value, code in ((255, 0), (256, 1), (0xFFFFFFFF, 1)):

@@ -1,0 +1,37 @@
+// narrow from floats and trunc, at run time and at compile time.
+same32 :: (x: f32, y: f32) -> bool { return x == y || (x != x && y != y); }
+low :: () -> f64 { return 0.0 - 2147483648.0; }
+cast :: (x: f64) -> i16 { return narrow(i16, trunc(x)); }
+infinity :: () -> f32 { x: f32 = 1.0e38f; return x * 10.0f; }
+square :: (x: f32) -> i32 { return narrow(i32, trunc(x * x + 0.5f)); }
+SQUARES: i32 : #run square(2.5f);
+EDGE: u64 : #run narrow(u64, 9223372036854775808.0);
+MOST: i16 : #run cast(32767.9);
+LEAST: i16 : #run cast(-32768.9);
+CUT: f32 : #run trunc(-2.75f);
+
+#test integral :: () {
+    x: f32 = 100.0f;
+    #assert(narrow(i8, x) == 100 && narrow(u8, x) == 100 && narrow(i64, x) == 100);
+    zero: f32 = -0.0f;
+    #assert(narrow(i32, zero) == 0 && narrow(u8, zero) == 0);
+    #assert(narrow(i32, low()) == -2147483647 - 1);
+    y: f64 = 4294967295.0;
+    #assert(narrow(u32, y) == 4294967295 && narrow(usize, y) == 4294967295);
+    top: f32 = 9223372036854775808.0f;
+    #assert(narrow(u64, top) == 9223372036854775808 && EDGE == narrow(u64, top));
+}
+#test truncated :: () {
+    x: f32 = 2.5f;
+    #assert(square(x) == 6 && SQUARES == 6);
+    #assert(cast(32767.9) == MOST && cast(-32768.9) == LEAST && MOST == 32767 && LEAST == -32767 - 1);
+    y: f32 = -0.9f;
+    #assert(narrow(u8, trunc(y)) == 0);
+    #assert(same32(trunc(-2.75f), CUT) && CUT == -2.0f);
+    #assert(same32(trunc(infinity()), infinity()));
+    #assert(same32(trunc(infinity() - infinity()), infinity() - infinity()));
+    big: f64 = 4503599627370495.5;
+    #assert(trunc(big) == 4503599627370495.0 && trunc(-big) == -4503599627370495.0);
+    tiny: f64 = 1.0e-300;
+    #assert(trunc(tiny) == 0.0 && trunc(0.99999999999) == 0.0 && trunc(1.0) == 1.0);
+}

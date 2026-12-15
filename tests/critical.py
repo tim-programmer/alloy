@@ -19,7 +19,7 @@ rejected = {
     "returned reference": ("f :: (x: &u32) -> &u32 { critical { return &n; } }", "reference escapes function"),
     "returned slice": ("f :: (x: []u32) -> []u32 { critical { return s.b[..]; } }", "reference escapes function"),
     "stored reference": ("f :: () { mut x: u32 = 0; mut r := &x; critical { r = &n; } }",
-                         "reference reassignment is unsupported"),
+                         "a reassigned reference can only borrow"),
     "used after the section": ("f :: () -> u32 { critical { r := &n; } return *r; }", "unknown name 'r'"),
     "moved out": ("take :: (x: S) {} f :: () { critical { take(s); } }", "cannot move out of protected state"),
     "nested conflict": ("f :: () { critical { r := &mut s; critical { s.a = 1; } r.a = 2; } }",
@@ -38,6 +38,13 @@ rejected = {
                         "run :: (t: &A) { critical { n = 1; } }\n"
                         "f :: (t: &dyn T) { critical { r := &mut n; t.go(); *r = 1; } }",
                         "call can reach protected state that is still borrowed"),
+    "pointer conflict": ("bump :: (by: u32) { critical { n += by; } } P: *(u32) : &bump;\n"
+                         "f :: (p: *(u32)) { critical { r := &mut n; #unsafe p(1); *r = 1; } }",
+                         "call can reach protected state that is still borrowed"),
+    # C code can take the address of an exported function.
+    "pointer from C conflict": ("#export bump :: (by: u32) { critical { n += by; } }\n"
+                                "f :: (p: *(u32)) { critical { r := &mut n; #unsafe p(1); *r = 1; } }",
+                                "call can reach protected state that is still borrowed"),
     "destructor conflict": ("O :: struct { x: u32; } #impl Drop for O { drop = gone; }\n"
                             "gone :: (o: &mut O) { critical { n = 1; } }\n"
                             "f :: (c: bool) { critical { r := &mut n; if (c) { o := O.{1}; } *r = 2; } }",
@@ -54,6 +61,11 @@ rejected = {
                      "unsupported or unsafe #run statement"),
 }
 accepted = [
+    # Only functions of the type of the pointer count.
+    "bump :: (by: u32) { critical { n += by; } } P: *(u32) : &bump;\n"
+    "f :: (p: *(i32)) { critical { r := &mut n; #unsafe p(1); *r = 1; } }",
+    "#export bump :: (by: u32, x: u8) { critical { n += by; } } #export get :: (by: u32) -> u32 { critical { return n; } }\n"
+    "f :: (p: *(u32)) { critical { r := &mut n; #unsafe p(1); *r = 1; } }",
     "f :: () { critical { r := &mut s; r.a = 1; s.a = 2; } }",
     "f :: () { critical { x := &mut s.a; y := s.b[mut ..]; *x = 1; } }",
     "bump :: () { critical { n += 1; } } f :: () { critical { r := &mut s; bump(); r.a = 1; } }",

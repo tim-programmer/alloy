@@ -878,8 +878,39 @@ class Generator {
         {"xml", 1},           {"xml_children", 2},  {"xml_child", 2},
         {"xml_text", 2},      {"board", 0},         {"read_xml", 1},
         {"xml_attribute", 2}, {"constant_decl", 3}, {"table_decl", 3},
-        {"register_decl", 4}, {"struct_decl", 2},   {"enum_decl", 3}};
+        {"register_decl", 4}, {"struct_decl", 2},   {"enum_decl", 3},
+        {"c_macro", 1},       {"c_defined", 1}};
     return arities;
+  }
+  // Asks Clang, which takes far longer than other steps.
+  Value macro(Id id, Text op, const Blob &name) {
+    constexpr size_t cost = 500;
+    if (steps < cost)
+      fail(id, "generator evaluation limit exceeded");
+    steps -= cost;
+    if (!isCName(name))
+      fail(id,
+           "expected the name of a C macro, found '" + printable(name) + "'",
+           {&name});
+    auto found = input.macro ? input.macro(nodes[id].module, name)
+                             : Macro{Macro::Unimported};
+    if (found.kind == Macro::Unimported)
+      fail(id, std::string(op) + " needs a #c_import in this module");
+    if (op == "c_defined")
+      return found.kind != Macro::Undefined;
+    if (!found.conflict.empty())
+      fail(id, found.conflict);
+    auto label = "C macro " + name;
+    if (found.kind == Macro::Undefined)
+      fail(id, label + " is not defined here. Test it with c_defined");
+    if (found.kind == Macro::Function)
+      fail(id, label + " takes arguments");
+    if (found.kind != Macro::Integer)
+      fail(id, label + " is not an integer constant");
+    if (found.negative)
+      fail(id, label + " is " + found.text() +
+                   ", and generator integers cannot be negative");
+    return found.bits;
   }
   Value call(Id id) {
     auto &c = nodes[id].children;
@@ -958,6 +989,8 @@ class Generator {
     }
     auto &s = text(id, arg);
     charge(id, s.size());
+    if (op == "c_macro" || op == "c_defined")
+      return macro(id, op, s);
     if (op == "xml")
       return xml(id, s);
     if (op == "read_xml")

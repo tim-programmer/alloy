@@ -1,0 +1,9 @@
+// error: access conflicts with an active borrow
+T: [3]i16 = [1, 2, 3];
+f :: () -> i16 {
+    mut x: [1]i16 = [1];
+    mut t := x[..];
+    t = T[..];
+    x[0] = 2;
+    return t[0];
+}

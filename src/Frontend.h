@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <functional>
 #include <llvm/ADT/APInt.h>
 #include <llvm/ADT/STLFunctionalExtras.h>
 #include <llvm/Support/SourceMgr.h>
@@ -66,6 +67,8 @@ struct Token {
   Text text;
 };
 bool isIdentifier(Text text);
+// Whether the text has the form of a name in C, which may be a keyword.
+bool isCName(Text text);
 std::string decodeString(Text literal);
 // Comments become tokens only on request, since the parser has no use for them.
 std::vector<Token> lex(Text input, Diagnostics &diag, bool comments = false);
@@ -92,6 +95,20 @@ struct Node {
   // Source file the code was written in, numbered while merging imports.
   unsigned module = 0;
 };
+// What the C headers of a module make of a name.
+struct Macro {
+  enum Kind { Unimported, Undefined, Function, Other, Integer } kind;
+  // The value of an integer. Negative ones are sign-extended to 64 bits.
+  uint64_t bits = 0;
+  bool negative = false;
+  // Why it has no single meaning, if two headers disagree.
+  std::string conflict = {};
+  std::string text() const {
+    return negative ? std::to_string(static_cast<int64_t>(bits))
+                    : std::to_string(bits);
+  }
+  bool operator==(const Macro &) const = default;
+};
 struct Tree {
   std::vector<Node> nodes;
   Id root;
@@ -114,6 +131,9 @@ struct Tree {
   // Names that C headers declare but Alloy cannot import, and why. Using one
   // is an error.
   std::map<std::string, std::string, std::less<>> unavailable = {};
+  // Looks up a macro in the headers that a module imports itself. Empty if
+  // the program imports none.
+  std::function<Macro(unsigned module, Text name)> macro = {};
   void addInput(const std::string &path);
   void dump() const;
 };
@@ -167,7 +187,7 @@ std::string defaultCpu(Target::Kind kind, llvm::StringRef board = {});
 // Checks a --cpu value against the family of the target, and stores it. The
 // error says what is wrong, or is empty.
 std::string selectCpu(Target &target, llvm::StringRef cpu);
-int languageServer(Target target);
+int languageServer(Target target, std::vector<std::string> cOptions);
 struct Variant {
   uint64_t tag;
   Id payload = 0;
@@ -228,6 +248,8 @@ struct Analysis {
   std::map<Table, std::vector<Id>> vtables;
   std::map<Id, Table> objects;
   std::map<Id, unsigned> dynamicCalls;
+  // Calls through a function pointer, which is their first child.
+  std::set<Id> pointerCalls;
   Target target = Target::Host;
   unsigned pointerBits() const {
     return target == Target::Host ? sizeof(void *) * 8 : 32;
@@ -370,6 +392,8 @@ Tree loadImports(Tree tree, Text path, Target target, Diagnostics &diag,
                  const std::vector<std::string> &cOptions = {});
 // Makes uses of a C typedef name the name of its struct.
 void resolveAliases(Tree &tree);
+// Makes trunc(x) a call again if the program declares a trunc of its own.
+void preferDeclared(Tree &tree);
 Analysis check(const Tree &tree, Diagnostics &diag, Target target);
 // Rules have stable names. Only code written in the file itself is examined,
 // and only if the program instantiates it.

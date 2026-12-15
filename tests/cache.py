@@ -180,6 +180,24 @@ class Cache(unittest.TestCase):
         self.write("first/size.h", "#define EXTRA 3\n")
         self.assertIn("size.h appeared", self.compile(main, *options))
 
+    def test_macros(self):
+        """Macros that a generator reads follow options and headers."""
+        self.write("level.h", "#define LEVEL 1\n")
+        self.write("api.h", '#include "level.h"\n')
+        main = self.write("main.alloy", '#c_import "api.h";\n#run {\n    mut n := c_macro("LEVEL");\n'
+                          '    if (c_defined("EXTRA")) { n += c_macro("EXTRA"); }\n    #insert constant_decl("N", "u32", n);\n}\n'
+                          "#export firmware :: () -> u32 { return N; }\n")
+        self.compile(main)
+        self.assertIn("cache hit", self.compile(main))
+        self.assertIn("level.h", (self.root / "a.d").read_text())
+        self.assertNotIn("alloy-macro", (self.root / "a.d").read_text())
+        one = (self.root / "a.o").read_bytes()
+        self.assertIn("C import options changed", self.compile(main, "-DEXTRA=2"))
+        self.assertNotEqual((self.root / "a.o").read_bytes(), one)
+        self.write("level.h", "#define LEVEL 5\n")
+        self.assertIn("level.h changed", self.compile(main))
+        self.assertNotEqual((self.root / "a.o").read_bytes(), one)
+
     def test_option_boundaries(self):
         """One option with a space in its value differs from two options."""
         self.write("api.h", "#ifndef COUNT\n#define COUNT 1\n#endif\nstruct state { int v[COUNT]; };\n")

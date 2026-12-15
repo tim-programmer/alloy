@@ -1,0 +1,8 @@
+// error: a reassigned reference can only borrow immutable module data or what it borrowed at first
+T: [3]i16 = [1, 2, 3];
+f :: (x: []mut i16) -> i16 {
+    y := x[mut ..];
+    mut t := T[..];
+    t = y[..];
+    return t[0];
+}

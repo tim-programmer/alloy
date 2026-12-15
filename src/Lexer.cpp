@@ -20,6 +20,10 @@ bool isIdentifier(Text text) {
          std::ranges::all_of(text, word) &&
          std::ranges::find(keywords, text) == std::end(keywords);
 }
+bool isCName(Text text) {
+  return !text.empty() && letter(text.front()) &&
+         std::ranges::all_of(text, word);
+}
 
 // Only called for string tokens whose escapes the lexer has checked.
 std::string decodeString(Text text) {

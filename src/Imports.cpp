@@ -1,6 +1,7 @@
 #include "Cache.h"
 #include "Frontend.h"
 #include "Packages.h"
+#include <algorithm>
 #include <clang-c/Index.h>
 #include <filesystem>
 #include <llvm/Support/MemoryBuffer.h>
@@ -422,17 +423,14 @@ public:
     return code;
   }
 };
-std::unique_ptr<llvm::MemoryBuffer>
-header(const fs::path &path, Target target,
-       const std::vector<std::string> &cOptions, Text site, Diagnostics &diag,
-       Tree &tree, Shared &shared, Imported &imported) {
+// The command that reads headers.
+std::vector<std::string>
+headerCommand(Target target, const std::vector<std::string> &cOptions) {
   // Clang finds headers of its own, such as stdbool.h, relative to itself.
   auto clang = findTool("clang");
-  auto program = clang ? *clang : "clang";
-  std::vector<const char *> args{program.c_str(), "-x", "c", "-std=c17",
-                                 "-ffreestanding"};
+  std::vector<std::string> options{clang ? *clang : "clang", "-x", "c",
+                                   "-std=c17", "-ffreestanding"};
   // As Clang compiles C for the target, so that headers see the same core.
-  std::vector<std::string> options;
   if (target != Target::Host) {
     auto all = compilerOptions("clang", {}, false, target);
     for (auto &option : all)
@@ -443,14 +441,181 @@ header(const fs::path &path, Target target,
           llvm::StringRef(option).starts_with("-mfloat-abi="))
         options.push_back(option);
   }
-  for (auto &option : options)
+  options.insert(options.end(), cOptions.begin(), cOptions.end());
+  return options;
+}
+std::vector<const char *> pointers(const std::vector<std::string> &command) {
+  std::vector<const char *> args;
+  for (auto &option : command)
     args.push_back(option.c_str());
+  return args;
+}
+
+// Evaluates macros as they are at the end of a header. Clang does so in a file
+// that exists only in memory. It keeps the header compiled for the next macro.
+class MacroReader {
+  struct Header {
+    fs::path path;
+    CXTranslationUnit unit = nullptr;
+    std::map<std::string, Macro, std::less<>> known = {};
+  };
+  std::vector<std::string> command;
+  CXIndex index = clang_createIndex(0, 0);
+  std::map<fs::path, Header> headers;
+
+  Macro evaluate(Header &header, const std::string &name) {
+    auto path = header.path.string();
+    bool quoted = !path.contains('"');
+    // Without arguments, a macro that takes them stays as it is. One that only
+    // names itself does so even with arguments.
+    std::string code =
+        "#include " + (quoted ? "\"" + path + "\"" : "<" + path + ">") +
+        "\n#ifdef " + name + "\nstatic const __typeof__((" + name +
+        ")) alloyc_value = (" + name +
+        ");\n#define alloyc_quote(...) #__VA_ARGS__\n"
+        "#define alloyc_expand(...) alloyc_quote(__VA_ARGS__)\n"
+        "static const char alloyc_text[] = alloyc_expand(" +
+        name + ");\nstatic const char alloyc_call[] = alloyc_expand(" + name +
+        " ());\n#endif\n";
+    auto file = (header.path.parent_path() / "alloy-macro.c").string();
+    CXUnsavedFile source{file.c_str(), code.c_str(),
+                         static_cast<unsigned long>(code.size())};
+    if (header.unit &&
+        clang_reparseTranslationUnit(header.unit, 1, &source, CXReparse_None)) {
+      clang_disposeTranslationUnit(header.unit);
+      header.unit = nullptr;
+    }
+    if (!header.unit) {
+      auto args = pointers(command);
+      clang_parseTranslationUnit2FullArgv(
+          index, file.c_str(), args.data(), args.size(), &source, 1,
+          CXTranslationUnit_SkipFunctionBodies |
+              CXTranslationUnit_PrecompiledPreamble |
+              CXTranslationUnit_CreatePreambleOnFirstParse,
+          &header.unit);
+    }
+    if (!header.unit)
+      return {Macro::Other};
+    bool failed = false;
+    for (unsigned i = 0; i < clang_getNumDiagnostics(header.unit); ++i) {
+      auto d = clang_getDiagnostic(header.unit, i);
+      failed |= clang_getDiagnosticSeverity(d) >= CXDiagnostic_Error;
+      clang_disposeDiagnostic(d);
+    }
+    struct Found {
+      CXCursor text = clang_getNullCursor(), value = clang_getNullCursor(),
+               call = clang_getNullCursor();
+    } found;
+    clang_visitChildren(
+        clang_getTranslationUnitCursor(header.unit),
+        [](CXCursor c, CXCursor, CXClientData data) {
+          if (clang_getCursorKind(c) == CXCursor_VarDecl &&
+              clang_Location_isFromMainFile(clang_getCursorLocation(c))) {
+            auto &found = *static_cast<Found *>(data);
+            auto name = str(clang_getCursorSpelling(c));
+            if (name == "alloyc_text")
+              found.text = c;
+            if (name == "alloyc_value")
+              found.value = c;
+            if (name == "alloyc_call")
+              found.call = c;
+          }
+          return CXChildVisit_Continue;
+        },
+        &found);
+    if (clang_Cursor_isNull(found.text))
+      return {Macro::Undefined};
+    Macro out{Macro::Other};
+    auto type = clang_getCanonicalType(clang_getCursorType(found.value));
+    bool integer = type.kind == CXType_Enum ||
+                   (type.kind >= CXType_Bool && type.kind <= CXType_LongLong);
+    if (!failed && !clang_Cursor_isNull(found.value) && integer &&
+        clang_Type_getSizeOf(type) <= 8)
+      if (auto result = clang_Cursor_Evaluate(found.value)) {
+        if (clang_EvalResult_getKind(result) == CXEval_Int) {
+          out.kind = Macro::Integer;
+          if (clang_EvalResult_isUnsignedInt(result))
+            out.bits = clang_EvalResult_getAsUnsigned(result);
+          else {
+            auto value = clang_EvalResult_getAsLongLong(result);
+            out.bits = static_cast<uint64_t>(value);
+            out.negative = value < 0;
+          }
+        }
+        clang_EvalResult_dispose(result);
+      }
+    auto text = [](CXCursor c) {
+      std::string out;
+      if (auto result =
+              clang_Cursor_isNull(c) ? nullptr : clang_Cursor_Evaluate(c)) {
+        if (clang_EvalResult_getKind(result) == CXEval_StrLiteral)
+          out = clang_EvalResult_getAsStr(result);
+        clang_EvalResult_dispose(result);
+      }
+      return out;
+    };
+    if (out.kind == Macro::Other && text(found.text) == name &&
+        text(found.call) != name + " ()")
+      out.kind = Macro::Function;
+    return out;
+  }
+
+public:
+  // The headers that each module imports itself.
+  std::map<unsigned, std::vector<fs::path>> imports;
+
+  MacroReader(Target target, const std::vector<std::string> &cOptions)
+      : command(headerCommand(target, cOptions)) {}
+  MacroReader(const MacroReader &) = delete;
+  ~MacroReader() {
+    for (auto &[path, header] : headers)
+      if (header.unit)
+        clang_disposeTranslationUnit(header.unit);
+    clang_disposeIndex(index);
+  }
+  Macro find(unsigned module, Text name) {
+    auto list = imports.find(module);
+    if (list == imports.end())
+      return {Macro::Unimported};
+    Macro out{Macro::Undefined};
+    fs::path first;
+    if (!isCName(name))
+      return out;
+    for (auto &path : list->second) {
+      auto &header = headers.try_emplace(path, path).first->second;
+      auto known = header.known.find(name);
+      if (known == header.known.end())
+        known = header.known.emplace(name, evaluate(header, std::string(name)))
+                    .first;
+      auto &macro = known->second;
+      if (macro.kind == Macro::Undefined)
+        continue;
+      if (out.kind == Macro::Undefined) {
+        out = macro;
+        first = path;
+      } else if (macro != out && out.conflict.empty()) {
+        auto describe = [](const Macro &m, const fs::path &path) {
+          return (m.kind == Macro::Integer ? m.text() : "no integer constant") +
+                 " in " + path.filename().string();
+        };
+        out.conflict = "C macro " + std::string(name) + " is " +
+                       describe(out, first) + " but " + describe(macro, path);
+      }
+    }
+    return out;
+  }
+};
+
+std::unique_ptr<llvm::MemoryBuffer>
+header(const fs::path &path, Target target,
+       const std::vector<std::string> &cOptions, Text site, Diagnostics &diag,
+       Tree &tree, Shared &shared, Imported &imported) {
+  auto command = headerCommand(target, cOptions);
+  auto args = pointers(command);
   std::vector<std::string> folders;
-  for (auto &option : cOptions) {
-    args.push_back(option.c_str());
+  for (auto &option : cOptions)
     if (llvm::StringRef(option).starts_with("-I"))
       folders.push_back(option.substr(2));
-  }
   auto index = clang_createIndex(0, 0);
   CXTranslationUnit unit = nullptr;
   clang_parseTranslationUnit2FullArgv(
@@ -517,6 +682,7 @@ class Loader {
   std::map<unsigned, Text> cSites;
   std::map<std::string, std::string> aliases;
   std::set<std::string> cMissing;
+  std::shared_ptr<MacroReader> macros;
   Tree merged;
   fs::path entryDir;
   PackageImports packages;
@@ -542,6 +708,7 @@ class Loader {
   unsigned modules = 0;
   void visit(Tree tree, fs::path path) {
     active.insert(path);
+    std::vector<fs::path> headers;
     for (Id id : tree.nodes[tree.root].children) {
       auto &n = tree.nodes[id];
       if (n.kind != "import" && n.kind != "c-import")
@@ -588,6 +755,8 @@ class Loader {
         diag.error(n.span, "cyclic import");
         return;
       }
+      if (n.kind == "c-import" && !std::ranges::contains(headers, file))
+        headers.push_back(file);
       if (loaded.contains(file))
         continue;
       if (active.size() >= 64) {
@@ -638,6 +807,11 @@ class Loader {
     // its own SourceMgr buffer, so diagnostics point at the imported file.
     Id base = merged.nodes.size();
     ++modules;
+    if (!headers.empty()) {
+      if (!macros)
+        macros = std::make_shared<MacroReader>(target, cOptions);
+      macros->imports.emplace(modules, std::move(headers));
+    }
     for (Id child : tree.nodes[tree.root].children)
       if (tree.nodes[child].kind != "import" &&
           tree.nodes[child].kind != "c-import")
@@ -734,6 +908,11 @@ public:
     merged.root = merged.nodes.size();
     merged.nodes.push_back({"module", {}, span, std::move(items)});
     resolveAliases(merged);
+    preferDeclared(merged);
+    if (macros)
+      merged.macro = [macros = macros](unsigned module, Text name) {
+        return macros->find(module, name);
+      };
     return std::move(merged);
   }
 };

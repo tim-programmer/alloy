@@ -597,7 +597,7 @@ fill :: (items: &mut [N]T, value: T) { for (item in &mut items) { *item = value;
         self.rejects(OWNER + "eat :: (_a: [1]Owner) { } f :: () { a := [Owner.{1}]; for (o in &a) { eat(a); break; } }", active)
         # Nothing outlives the array.
         self.rejects("f :: () -> &u8 { a: [2]u8 = [1, 2]; for (x in &a) { return x; } return &a[0]; }",
-                     "reference return needs a reference input, or memory from a raw pointer", count=2)
+                     "reference return needs a reference input, immutable module data or memory from a raw pointer", count=2)
         self.rejects("f :: (p: &u8) -> &u8 { a: [2]u8 = [1, 2]; for (x in &a) { return x; } return p; }",
                      "reference escapes function")
         self.rejects("f :: (v: []& u8) { for (x in &v) { } }", "nested reference")

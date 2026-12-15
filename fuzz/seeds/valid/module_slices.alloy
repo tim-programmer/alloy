@@ -1,0 +1,74 @@
+// Slices and references of immutable module data, returned and reassigned.
+SHORT: [3]i16 = [1, 2, 3];
+LONG: [4]i16 = [4, 5, 6, 7];
+GRID: [2][2]i16 = [[1, 2], [3, 4]];
+make :: () -> [2]i16 { return [8, 9]; }
+MADE :: #run make();
+NAME: []u8 = "name";
+Pair :: struct { left: i16; right: [2]i16; }
+PAIR := Pair.{5, [6, 7]};
+View :: struct { data: []i16; }
+
+table :: (long: bool) -> []i16 { if (long) { return LONG[..]; } return SHORT[..]; }
+row :: (i: usize) -> []i16 { return GRID[i][..]; }
+made :: () -> []i16 { return MADE[1..]; }
+first :: () -> &i16 { return &SHORT[0]; }
+pair :: () -> &Pair { return &PAIR; }
+label :: (known: bool) -> []u8 { if (known) { return NAME; } return "none"; }
+local :: () -> []i16 { t := LONG[1..]; u := t[1..]; return u; }
+either :: (x: []i16) -> []i16 { if (x.len > 2) { return x; } return SHORT[..]; }
+longer :: (x: []i16, y: []i16) -> []i16 {
+    if (x.len > y.len) { return x; }
+    if (x.len < y.len) { return y; }
+    return LONG[..];
+}
+choose :: (long: bool) -> i16 {
+    mut t := SHORT[..];
+    if (long) { t = LONG[..]; }
+    return t[0];
+}
+sum :: (values: []i16) -> i16 {
+    mut rest := values;
+    mut total: i16 = 0;
+    while (rest.len > 0) {
+        total += rest[0];
+        rest = rest[1..];
+    }
+    return total;
+}
+skip :: (mut rest: []i16, zero: i16) -> []i16 {
+    while (rest.len > 0 && rest[0] == zero) { rest = rest[1..]; }
+    if (rest.len == 0) { rest = SHORT[..]; }
+    return rest;
+}
+
+#test returned :: () {
+    #assert(table(true).len == 4 && table(false)[2] == 3);
+    #assert(row(1)[0] == 3 && made()[0] == 9 && *first() == 1);
+    #assert(pair().right[1] == 7 && label(true)[0] == 110 && label(false).len == 4);
+    #assert(local()[0] == 6);
+    data: [1]i16 = [9];
+    #assert(either(data[..]).len == 3 && longer(data[..], SHORT[..])[0] == 1);
+    #assert(longer(data[..], data[..])[0] == 4);
+    view := View.{table(true)};
+    #assert(view.data[3] == 7);
+}
+#test reassigned :: () {
+    #assert(choose(true) == 4 && choose(false) == 1);
+    mut data: [4]i16 = [0, 0, 3, 4];
+    #assert(sum(data[..]) == 7 && sum(table(true)) == 22);
+    #assert(skip(data[..], 0).len == 2 && skip(data[..2], 0).len == 3);
+    mut t := &data[1];
+    other := &data[1];
+    t = other;
+    t = &SHORT[2];
+    #assert(*t == 3);
+    mut part := data[..];
+    left := part[..2];
+    again := left[1..];
+    #assert(again.len == 1);
+    part = data[2..];
+    part = LONG[..];
+    data[0] = 5;
+    #assert(data[0] == 5);
+}

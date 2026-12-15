@@ -24,6 +24,7 @@ async function start() {
     const cpu = settings.get("cpu");
     if (target !== "host" && cpu) args.push(`--cpu=${cpu}`);
     if (target !== "host" && settings.get("floatAbi") === "hard") args.push("--float-abi=hard");
+    args.push(...settings.get("headerOptions").map((option) => option.replaceAll("${workspaceFolder}", folder)));
     const next = new LanguageClient(
         "alloy",
         "Alloy",

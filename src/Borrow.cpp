@@ -18,6 +18,17 @@ struct Place {
   std::vector<Projection> path;
   Place(Id root) : root(root) {}
   auto operator<=>(const Place &) const = default;
+  // Whether all of the other place is part of this one.
+  bool covers(const Place &other) const {
+    if (root != other.root || path.size() > other.path.size())
+      return false;
+    for (size_t i = 0; i < path.size(); ++i)
+      if (path[i].field != other.path[i].field ||
+          path[i].begin > other.path[i].begin ||
+          path[i].end < other.path[i].end)
+        return false;
+    return true;
+  }
   bool overlaps(const Place &other) const {
     if (root != other.root)
       return false;
@@ -48,12 +59,45 @@ class BorrowChecker {
   Diagnostics &diag;
 
   std::map<Id, std::set<Id>> sources;
+  std::set<Id> globals;
   Id function = 0;
 
   bool ref(Id id) const {
     return dynamicRef(a.types[id]) || a.types[id] == "&" ||
            a.types[id] == "&mut" || a.types[id] == "[]" ||
            a.types[id] == "[]mut";
+  }
+  // Data that nothing can change or release: immutable module values and
+  // string literals. Borrows of it are always valid.
+  bool permanent(Id root) const {
+    auto kind = nodes[root].kind;
+    return kind == "literal" || ((kind == "binding" || kind == "constant") &&
+                                 globals.contains(root));
+  }
+  // Whether a reference that borrowed `home` at first may hold `loan` as well.
+  // What it borrows never grows, so it is the same on every path and in every
+  // round of a loop.
+  bool returns(const Loans &loans, Id holder, const Loan &loan) const {
+    if (loan.exclusive)
+      return false;
+    auto home = loans.find(holder);
+    auto pending = loan.roots;
+    while (!pending.empty()) {
+      auto place = *std::prev(pending.end());
+      pending.erase(std::prev(pending.end()));
+      if (permanent(place.root) || place.root == holder)
+        continue;
+      if (home != loans.end() &&
+          std::ranges::any_of(home->second.roots,
+                              [&](auto &p) { return p.covers(place); }))
+        continue;
+      // Through another shared reference, it borrows what that one does.
+      auto via = loans.find(place.root);
+      if (!ref(place.root) || via == loans.end() || via->second.exclusive)
+        return false;
+      pending.insert(via->second.roots.begin(), via->second.roots.end());
+    }
+    return true;
   }
   void error(Id id, Text msg) {
     if (!inferring)
@@ -77,7 +121,8 @@ class BorrowChecker {
       if (ref(decl) || a.records.contains(a.types[decl]))
         live[statement].insert(decl);
     }
-    if (n.kind == "call" && !a.cases.contains(id))
+    if (n.kind == "call" && !a.cases.contains(id) &&
+        !a.pointerCalls.contains(id))
       callers[a.declarations[n.children.front()]].insert(function);
     for (auto child : n.children)
       uses(child, statement);
@@ -304,6 +349,14 @@ class BorrowChecker {
       checkCall(live, id);
       return {};
     }
+    if (a.pointerCalls.contains(id)) {
+      Loans live = loans;
+      for (auto child : c)
+        if (auto loan = visit(live, child))
+          live[child] = *loan;
+      checkCall(live, id);
+      return {};
+    }
     if (n.kind == "metadata") {
       visit(loans, c[1]);
       if (ref(id))
@@ -489,9 +542,17 @@ class BorrowChecker {
           }
         }
       } else if (n.kind == "assign") {
-        if (ref(c[0]))
-          error(child, "reference reassignment is unsupported");
-        if (visit(loans, c[1]) && !ref(c[1]))
+        auto value = visit(loans, c[1]);
+        if (ref(c[0])) {
+          auto holder = nodes[c[0]].kind == "name" ? a.declarations[c[0]] : 0;
+          auto type = a.types[c[0]];
+          if ((type != "&" && type != "[]") || !holder ||
+              globals.contains(holder))
+            error(child, "reference reassignment is unsupported");
+          else if (value && !returns(loans, holder, *value))
+            error(child, "a reassigned reference can only borrow immutable "
+                         "module data or what it borrowed at first");
+        } else if (value && !ref(c[1]))
           error(child, "cannot assign a struct containing references");
         visit(loans, c[0], true);
       } else if (!c.empty()) {
@@ -507,6 +568,8 @@ class BorrowChecker {
             auto newest = std::prev(pending.end());
             auto root = newest->root;
             pending.erase(newest);
+            if (permanent(root))
+              continue;
             if (ref(root) && loans.contains(root)) {
               const auto &parents = loans.at(root).roots;
               pending.insert(parents.begin(), parents.end());
@@ -517,8 +580,8 @@ class BorrowChecker {
             } else if (!sources[function].contains(root)) {
               error(child,
                     unborrowed.contains(function)
-                        ? "reference return needs a reference input, or memory "
-                          "from a raw pointer"
+                        ? "reference return needs a reference input, immutable "
+                          "module data or memory from a raw pointer"
                         : "reference escapes function outside its declared "
                           "origins");
               break;
@@ -557,6 +620,7 @@ public:
   BorrowChecker(const Tree &tree, const Analysis &a, Diagnostics &diag)
       : tree(tree), nodes(tree.nodes), a(a), diag(diag) {}
   void run(Id root) {
+    globals.insert(nodes[root].children.begin(), nodes[root].children.end());
     for (auto id : nodes[root].children)
       if (ref(id) && (nodes[id].kind == "binding" || nodes[id].kind == "mut") &&
           nodes[nodes[id].children.back()].kind != "literal")
@@ -593,7 +657,7 @@ public:
       }
       if (ref(id) && !explicitOrigins) {
         // Such a function can only return what borrows nothing, which is
-        // memory from a raw pointer.
+        // module data or memory from a raw pointer.
         if (inputs.empty() && n.kind == "function")
           unborrowed.insert(id);
         else if (inputs.empty())

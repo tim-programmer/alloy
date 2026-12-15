@@ -213,7 +213,7 @@ class Resolver {
       return typeOf(c[0]);
     if (n.kind == "exchange")
       return typeOf(c[0]);
-    if (n.kind == "await")
+    if (n.kind == "await" || n.kind == "trunc")
       return typeOf(c[0]);
     if (n.kind == "widen" || n.kind == "narrow")
       return c[0];

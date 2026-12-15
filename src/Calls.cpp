@@ -31,6 +31,33 @@ void callTargets(const Tree &tree, const Analysis &a, Id id,
     for (auto &[key, methods] : a.vtables)
       if (key.first == trait)
         out.insert(methods[it->second]);
+  } else if (a.pointerCalls.contains(id)) {
+    // Any function of this type whose address Alloy code takes, or that C code
+    // can name.
+    auto type = a.shapes[a.typeIds[n.children.front()]].element;
+    for (auto &[site, target] : a.addresses)
+      if (a.shapes[a.typeIds[site]].element == type)
+        out.insert(target);
+    auto &types = a.signatures.find(a.shapes[type].name)->second;
+    for (Id item : tree.nodes[tree.root].children) {
+      Id fn = tree.nodes[item].kind == "unsafe"
+                  ? tree.nodes[item].children.front()
+                  : item;
+      auto &def = tree.nodes[fn];
+      if (def.kind != "function" || !def.exported ||
+          a.typeIds[fn] != types.back())
+        continue;
+      size_t count = 0;
+      bool same = true;
+      for (Id param : def.children)
+        if (tree.nodes[param].kind == "param" ||
+            tree.nodes[param].kind == "mut-param") {
+          same &= count + 1 < types.size() && a.typeIds[param] == types[count];
+          ++count;
+        }
+      if (same && count + 1 == types.size())
+        out.insert(fn);
+    }
   } else if (n.kind == "call" && !a.cases.contains(id))
     out.insert(a.declarations[n.children.front()]);
   else if (n.kind == "task-op" &&

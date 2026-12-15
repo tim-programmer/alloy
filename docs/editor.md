@@ -3,7 +3,8 @@
 Run `alloyc lsp` over standard input and output. Pass a target such as
 `--target=thumbv8m.main-none-eabi` for target-dependent layout and checks,
 and `--cpu` and `--float-abi` as for a build, since C headers can depend on
-them.
+them. Pass the `-I` and `-D` options of the build as well if its headers need
+them, or if generators read [C macros](generators.md#c-macros).
 The server uses full document synchronization and UTF-16 positions.
 Open trusted projects only. Analysis expands generators and reads their
 inputs. Opening a build.alloy script collects its plan without executing
@@ -30,7 +31,8 @@ nvim --cmd "let g:alloyc='$PWD/build/alloyc'" --cmd 'luafile editors/neovim.lua'
 Alternatively source [the setup file](../editors/neovim.lua) from your
 configuration. Set `vim.g.alloy_target` before loading it to cross-check
 embedded sources, and `vim.g.alloy_cpu` and `vim.g.alloy_float_abi` for the
-exact core. Use K for hover, gd for definition and Ctrl-X Ctrl-O in
+exact core. `vim.g.alloy_header_options` is a list of `-I` and `-D` options.
+Use K for hover, gd for definition and Ctrl-X Ctrl-O in
 insert mode for completion, and grr and grn to find references and rename.
 Use `:lua vim.lsp.buf.document_symbol()` for
 a list of declarations and `:lua vim.lsp.buf.format()` to format the file.
@@ -51,7 +53,8 @@ code --install-extension alloy.vsix
 
 Set `alloy.compiler` to the compiler unless `alloyc` is on `PATH`, for example
 `${workspaceFolder}/build-release/alloyc`, and `alloy.target` to check embedded
-sources, with `alloy.cpu` and `alloy.floatAbi` for the exact core. Changing a
+sources, with `alloy.cpu` and `alloy.floatAbi` for the exact core.
+`alloy.headerOptions` is a list of `-I` and `-D` options. Changing a
 setting restarts the server, as does the command *Alloy:
 Restart Language Server*. In a folder that is not trusted the server does not
 start, and only highlighting works.

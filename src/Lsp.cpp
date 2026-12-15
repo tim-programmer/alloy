@@ -165,6 +165,12 @@ constexpr const char *semanticTypes[] = {
     "interface", "parameter", "variable", "property", "typeParameter"};
 constexpr const char *semanticModifiers[] = {"declaration", "readonly"};
 
+// What the command line says about the project.
+struct Setup {
+  Target target = Target::Host;
+  std::vector<std::string> cOptions = {};
+};
+
 struct Session {
   SourceMgr source;
   Diagnostics diag{source};
@@ -173,6 +179,7 @@ struct Session {
   Analysis analysis;
   std::vector<Token> tokens;
   std::string path;
+  const Setup &setup;
   // Names in the source and the nodes that declare them. Copies of generic
   // code share the positions of their template.
   std::map<const char *, Id, std::less<>> targets, declarations;
@@ -254,8 +261,8 @@ struct Session {
              return stampOf(s.path) == s;
            });
   }
-  Session(const Documents &docs, std::string file, Target target)
-      : path(std::move(file)) {
+  Session(const Documents &docs, std::string file, const Setup &setup)
+      : path(std::move(file)), setup(setup) {
     source.setDiagHandler(diagnostic, this);
     diag.documents = &docs;
     auto buffer = MemoryBuffer::getMemBufferCopy(docs.at(path), path);
@@ -274,7 +281,8 @@ struct Session {
     auto written = tree;
     // A failed import or generator does not say which files it looked at.
     reusable = false;
-    tree = loadImports(std::move(tree), path, target, diag);
+    tree =
+        loadImports(std::move(tree), path, setup.target, diag, setup.cOptions);
     if (diag.errors) {
       tree = {};
       link(written);
@@ -283,19 +291,19 @@ struct Session {
     written = tree;
     if (isBuildScript(path)) {
       BuildPlan plan{};
-      runGenerators(tree, diag, target, &plan);
+      runGenerators(tree, diag, setup.target, &plan);
       reusable = !diag.errors;
       track(tree);
       tree = {};
       link(written);
       return;
     }
-    tree = expand(std::move(tree), diag, target);
+    tree = expand(std::move(tree), diag, setup.target);
     if (!diag.errors) {
       reusable = true;
       track(written);
       track(tree);
-      analysis = check(tree, diag, target);
+      analysis = check(tree, diag, setup.target);
     }
     if (!diag.errors)
       for (auto &f : lint(tokens, tree, analysis)) {
@@ -320,7 +328,8 @@ struct Session {
       parsed = parse(tokens, diag);
     diag.errors = 0;
     auto written = parsed;
-    auto merged = loadImports(std::move(parsed), path, Target::Host, diag);
+    auto merged = loadImports(std::move(parsed), path, Target::Host, diag,
+                              setup.cOptions);
     reusable = !diag.errors;
     if (reusable) {
       track(merged);
@@ -331,8 +340,9 @@ struct Session {
   }
   // Analyzes unfinished code for completion. Statements with syntax errors are
   // left out, and nothing is reported.
-  Session(const Documents &docs, std::string file, Text text)
-      : path(std::move(file)) {
+  Session(const Documents &docs, std::string file, const Setup &setup,
+          Text text)
+      : path(std::move(file)), setup(setup) {
     diag.documents = &docs;
     diag.silent = true;
     source.setDiagHandler([](const SMDiagnostic &, void *) {});
@@ -348,17 +358,18 @@ struct Session {
   unsigned syntaxErrors = 0;
   // Whether the placeholder is part of the code that could be parsed.
   bool complete = false;
-  void analyze(Target target) {
+  void analyze() {
     if (isBuildScript(path))
       return;
     auto written = tree;
-    tree = loadImports(std::move(tree), path, target, diag);
+    tree =
+        loadImports(std::move(tree), path, setup.target, diag, setup.cOptions);
     if (!diag.errors) {
       written = tree;
-      tree = expand(std::move(tree), diag, target);
+      tree = expand(std::move(tree), diag, setup.target);
     }
     if (!diag.errors)
-      analysis = check(tree, diag, target);
+      analysis = check(tree, diag, setup.target);
     link(written);
   }
 
@@ -795,7 +806,8 @@ struct Session {
             "break",  "continue", "for",     "struct",   "defer",   "bool",
             "i32",    "u32",      "usize",   "#test",    "#unsafe", "#import",
             "#trait", "#impl",    "Drop",    "#generic", "#insert", "#exchange",
-            "#trap",  "#run",     "#assert", "widen",    "narrow",  "#export"})
+            "#trap",  "#run",     "#assert", "widen",    "narrow",  "trunc",
+            "#export"})
         add(key, 14, "Alloy");
       return list;
     }
@@ -868,7 +880,7 @@ struct Session {
 
 // Completes the name after a dot. Returns nothing if there is no dot.
 std::optional<Array> completeMember(const Documents &docs,
-                                    const std::string &path, Target target,
+                                    const std::string &path, const Setup &setup,
                                     size_t offset) {
   Text text = docs.at(path);
   auto begin = offset - trailingWord(text.substr(0, offset)).size();
@@ -939,12 +951,13 @@ std::optional<Array> completeMember(const Documents &docs,
   }
   std::vector<std::unique_ptr<Session>> sessions;
   for (auto &attempt : attempts)
-    if (auto s = std::make_unique<Session>(docs, path, attempt); s->complete)
+    if (auto s = std::make_unique<Session>(docs, path, setup, attempt);
+        s->complete)
       sessions.push_back(std::move(s));
   std::ranges::stable_sort(sessions, {},
                            [](auto &s) { return s->syntaxErrors; });
   for (auto &s : sessions) {
-    s->analyze(target);
+    s->analyze();
     if (auto list = s->members(); !list.empty())
       return list;
   }
@@ -1080,7 +1093,7 @@ public:
 
 struct Server {
   Documents docs;
-  Target target = Target::Host;
+  Setup setup;
   Input input;
   bool stopped = false;
   std::map<std::string, std::unique_ptr<Session>> sessions;
@@ -1088,7 +1101,7 @@ struct Server {
   Session &session(const std::string &path) {
     auto &s = sessions[path];
     if (!s || !s->current())
-      s = std::make_unique<Session>(docs, path, target);
+      s = std::make_unique<Session>(docs, path, setup);
     return *s;
   }
   void forget(const std::string &path) {
@@ -1154,7 +1167,7 @@ struct Server {
       if (docs.contains(file))
         add(session(file));
       else {
-        Session other(view, file, target);
+        Session other(view, file, setup);
         add(other);
       }
     return list;
@@ -1212,7 +1225,7 @@ struct Server {
     };
     std::map<std::string, File> before;
     for (auto &[file, text] : files) {
-      Session s(view, file, target);
+      Session s(view, file, setup);
       if (auto at = s.doubtful(old); at && here.exported(id))
         return "cannot tell what '" + old + "' means at " + describe(s, *at);
       auto &state = before[file];
@@ -1239,7 +1252,7 @@ struct Server {
     };
     decl.offset = moved(decl.file, decl.offset);
     for (auto &[file, state] : before) {
-      Session s(edited, file, target);
+      Session s(edited, file, setup);
       if (s.diag.errors > state.errors) {
         for (auto &d : s.diagnostics)
           if (d.getAsObject()->getInteger("severity") == 1)
@@ -1378,7 +1391,7 @@ struct Server {
         method == "textDocument/documentSymbol") {
       if (method == "textDocument/completion")
         if (auto at = offsetOf(docs.at(path), params->getObject("position")))
-          if (auto list = completeMember(docs, path, target, *at))
+          if (auto list = completeMember(docs, path, setup, *at))
             return reply(std::move(*list));
       return reply(session(path).query(method, *params));
     }
@@ -1409,7 +1422,7 @@ struct Server {
           docs.at(path), *at, [&](Text name, size_t at, bool member) {
             std::string label;
             if (member) {
-              if (auto list = completeMember(docs, path, target, at))
+              if (auto list = completeMember(docs, path, setup, at))
                 for (auto &item : *list)
                   if (item.getAsObject()->getString("label") == StringRef(name))
                     label = item.getAsObject()->getString("detail")->str();
@@ -1434,10 +1447,10 @@ struct Server {
   }
 };
 } // namespace
-int languageServer(Target target) {
+int languageServer(Target target, std::vector<std::string> cOptions) {
   platform::binaryStandardStreams();
   Server server;
-  server.target = target;
+  server.setup = {target, std::move(cOptions)};
   while (auto message = server.input.take())
     if (auto request = message->getAsObject()) {
       if (request->getString("method") == "exit")

@@ -1,0 +1,24 @@
+// Calls through function pointers in locals, fields, arrays and results.
+Handler :: struct { run: *(i8, u32) -> i8; next: *mut Handler; }
+low :: (x: i8, n: u32) -> i8 { return x; }
+high :: (x: i8, n: u32) -> i8 { return -x; }
+TABLE: [2]*(i8, u32) -> i8 = [&low, &high];
+pick :: (i: usize) -> *(i8, u32) -> i8 { return TABLE[i]; }
+Getter :: struct { get: *(usize) -> *(i8, u32) -> i8; }
+fill :: (to: *mut u32, value: u32) { #unsafe { *to = value; } }
+#test calls :: () {
+    mut first := Handler.{&low, null};
+    h := Handler.{&high, null};
+    g := Getter.{&pick};
+    p := h.run;
+    mut x: u32 = 0;
+    set := &fill;
+    #unsafe {
+        #assert(h.run(5, 1) == -5 && p(-5, 1) == 5 && (p)(1, 2) == -1);
+        #assert(TABLE[0](7, 1) == 7 && TABLE[1](7, 1) == -7);
+        #assert(pick(1)(3, 0) == -3 && g.get(0)(3, 0) == 3);
+        set(&mut x, 9);
+        first.run = p;
+    }
+    #assert(x == 9 && #unsafe first.run(2, 0) == -2);
+}

@@ -58,7 +58,7 @@ class Targets(unittest.TestCase):
                         self.assertNotIn("helper", symbols)
         for code, message in [("#export Point :: struct { x: u32; }", "#export requires a function"),
                               ("#export #async run :: () {}", "#export requires a function"),
-                              ("#export LIMIT :: 3;", "#export requires a function"),
+                              ("#export LIMIT :: 3;", "no imported header defines a macro LIMIT"),
                               ("#export #generic(T: type) f :: (x: T) {}", "#export requires a function")]:
             with self.subTest(code=code):
                 self.assertIn(message, self.compile("check", "thumbv8m.main-none-eabi", code, status=1).stderr)

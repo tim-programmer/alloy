@@ -244,7 +244,7 @@ first_byte :: () -> u8 {
 it, or finish with the reference first. Different elements or fields, such as
 `data[1]` here, can be used freely.
 
-<!-- error: reference return needs a reference input, or memory from a raw pointer -->
+<!-- error: reference return needs a reference input, immutable module data or memory from a raw pointer -->
 ```alloy
 dangling :: () -> &u32 {
     x: u32 = 1;
@@ -253,7 +253,8 @@ dangling :: () -> &u32 {
 ```
 
 `x` ends with the function. A function can return a reference only into
-something that a reference parameter points to, or a slice of memory from C.
+something that a reference parameter points to, into immutable module data, or
+a slice of memory from C.
 Return the value instead.
 
 <!-- error: expected u32, found u8 -->

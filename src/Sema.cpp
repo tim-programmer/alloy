@@ -776,7 +776,8 @@ class Checker {
     auto call = n.children.front();
     auto result = startCall(call);
     auto target = analysis.declarations[nodes[call].children.front()];
-    if (target && !nodes[target].async)
+    if (analysis.pointerCalls.contains(call) ||
+        (target && !nodes[target].async))
       return error(call, "await requires an async function");
     return result;
   }
@@ -818,9 +819,9 @@ class Checker {
       return error(c[0], "task_spawn requires a call of an async function");
     auto result = startCall(c[0]);
     auto target = analysis.declarations[nodes[c[0]].children.front()];
-    if (!target)
+    if (!target && !analysis.pointerCalls.contains(c[0]))
       return {};
-    if (!nodes[target].async)
+    if (!target || !nodes[target].async)
       return error(c[0], "task_spawn requires a call of an async function");
     if (shapes[result.type].name != "void")
       error(c[0], "a spawned task cannot return a value");
@@ -877,12 +878,19 @@ class Checker {
     match(c[1], t, expr(c[1], t).type);
     return {intern("void")};
   }
-  Value dynamicCall(Id id) {
+  // A receiver that was checked to find out what its member means.
+  std::optional<std::pair<Id, Value>> receiver;
+  Value memberCall(Id id) {
     auto &args = nodes[id].children;
     auto &member = nodes[args[0]];
-    auto obj = shapes[expr(member.children[0]).type];
-    if (!dynamicRef(obj.name))
-      return error(id, "expected a named function or trait object");
+    auto base = expr(member.children[0]);
+    if (!base.type)
+      return {};
+    auto obj = shapes[base.type];
+    if (!dynamicRef(obj.name)) {
+      receiver.emplace(member.children[0], base);
+      return pointerCall(id);
+    }
     unsigned index = 0;
     for (auto slot : nodes[interfaces.at(obj.trait)].children) {
       auto &method = nodes[slot];
@@ -921,47 +929,8 @@ class Checker {
     exchanged.push_back(id);
     return {place.element};
   }
-  Value call(Id id) {
+  void arguments(Id id, const Signature &sig) {
     auto &args = nodes[id].children;
-    auto &callee = nodes[args[0]];
-    if (callee.kind == "member")
-      return dynamicCall(id);
-    if (callee.kind != "name" && callee.kind != "trait-target")
-      return error(args[0], "expected a named function");
-    // Trait mappings are module declarations. A same-named local in the
-    // generic body must not change the selected function.
-    std::optional<Id> decl;
-    if (callee.kind == "trait-target") {
-      auto &globals = scopes.front();
-      if (globals.contains(callee.value))
-        decl = globals.at(callee.value);
-    } else
-      decl = lookup(callee.value);
-    if (!decl && diag.silent)
-      for (size_t i = 1; i < args.size(); ++i)
-        expr(args[i]);
-    if (!decl)
-      return unknown(args[0], "function", callee.value);
-    if (!functions.contains(*decl)) {
-      auto t = shapes[values[*decl].type];
-      if (pointer(t.name) &&
-          analysis.signatures.contains(shapes[t.element].name))
-        return error(args[0], "only C code can call a function pointer");
-      return error(args[0], "value is not callable");
-    }
-    analysis.declarations[args[0]] = *decl;
-    if (dropFunctions.contains(*decl))
-      return error(id, "drop functions are called automatically");
-    if (std::ranges::binary_search(analysis.tests, *decl))
-      return error(args[0], "test functions cannot be called directly");
-    if (analysis.interrupts.contains(*decl))
-      return error(id, "cannot call an interrupt handler");
-    if (nodes[*decl].async && started != id)
-      return error(id, "async function must be awaited or passed to "
-                       "task_spawn");
-    auto &sig = functions.at(*decl);
-    if (sig.unsafe && !unsafe)
-      error(args[0], "call requires #unsafe");
     if (sig.params.size() != args.size() - 1)
       error(id, "expected " + std::to_string(sig.params.size()) +
                     (sig.params.size() == 1 ? " argument, found "
@@ -982,6 +951,67 @@ class Checker {
       }
       convert(args[i], param, actual);
     }
+  }
+  // Calls what C code stored or passed. Nothing is known about the function
+  // beyond its type, so only the caller can vouch for it.
+  Value pointerCall(Id id) {
+    auto callee = nodes[id].children[0];
+    auto t = shapes[expr(callee).type];
+    receiver.reset();
+    if (t.name.empty() || t.name == "<error>")
+      return {};
+    auto found = pointer(t.name)
+                     ? analysis.signatures.find(shapes[t.element].name)
+                     : analysis.signatures.end();
+    if (found == analysis.signatures.end())
+      return error(callee, "value is not callable");
+    if (!unsafe)
+      error(callee, "call requires #unsafe");
+    analysis.pointerCalls.insert(id);
+    Signature sig;
+    sig.params.assign(found->second.begin(), found->second.end() - 1);
+    sig.result = found->second.back();
+    sig.unsafe = true;
+    arguments(id, sig);
+    return {sig.result};
+  }
+  Value call(Id id) {
+    auto &args = nodes[id].children;
+    auto &callee = nodes[args[0]];
+    if (callee.kind == "member")
+      return memberCall(id);
+    if (callee.kind != "name" && callee.kind != "trait-target")
+      return pointerCall(id);
+    // Trait mappings are module declarations. A same-named local in the
+    // generic body must not change the selected function.
+    std::optional<Id> decl;
+    if (callee.kind == "trait-target") {
+      auto &globals = scopes.front();
+      if (globals.contains(callee.value))
+        decl = globals.at(callee.value);
+    } else
+      decl = lookup(callee.value);
+    if (!decl && diag.silent)
+      for (size_t i = 1; i < args.size(); ++i)
+        expr(args[i]);
+    if (!decl)
+      return unknown(args[0], "function", callee.value);
+    if (!functions.contains(*decl))
+      return pointerCall(id);
+    analysis.declarations[args[0]] = *decl;
+    if (dropFunctions.contains(*decl))
+      return error(id, "drop functions are called automatically");
+    if (std::ranges::binary_search(analysis.tests, *decl))
+      return error(args[0], "test functions cannot be called directly");
+    if (analysis.interrupts.contains(*decl))
+      return error(id, "cannot call an interrupt handler");
+    if (nodes[*decl].async && started != id)
+      return error(id, "async function must be awaited or passed to "
+                       "task_spawn");
+    auto &sig = functions.at(*decl);
+    if (sig.unsafe && !unsafe)
+      error(args[0], "call requires #unsafe");
+    arguments(id, sig);
     return {sig.result};
   }
   // The part of an integer that an expression selects, if any.
@@ -1274,7 +1304,10 @@ class Checker {
     if ((n.kind == "index" || n.kind == "slice") && baseNode.kind == "member" &&
         baseNode.children.size() == 1 && partName(baseNode.value))
       selected.insert(n.children[0]);
-    Value base = expr(n.children[0]);
+    Value base = receiver && receiver->first == n.children[0]
+                     ? receiver->second
+                     : expr(n.children[0]);
+    receiver.reset();
     if (!base.type)
       return {};
     if (views.contains(n.children[0]))
@@ -1429,6 +1462,8 @@ class Checker {
                                std::string(from) + " exactly");
         return {dst, false, false, src.constant};
       }
+      if (narrow && integer(to) && floating(from))
+        return {dst, false, false, src.constant};
       if (!integer(to) || !integer(from))
         return error(id, op + " requires integers");
       if (narrow && bits(to) > bits(from))
@@ -1439,6 +1474,14 @@ class Checker {
       if (!narrow && bits(to) < bits(from) + (to.front() != from.front()))
         return error(id, "widen requires a type without narrowing");
       return {dst, false, false, src.constant};
+    }
+    if (n.kind == "trunc") {
+      if (n.children.size() != 1)
+        return error(id, "trunc takes one argument");
+      auto v = expr(n.children[0], hint);
+      if (v.type && !floating(shapes[v.type].name))
+        return error(id, "trunc requires f32 or f64");
+      return {v.type, false, false, v.constant};
     }
     if (n.kind == "propagate") {
       auto operand = shapes[expr(n.children.front()).type].name;
@@ -1813,7 +1856,8 @@ class Checker {
       return true;
     if (n.kind == "defer") {
       auto v = expr(c[0]);
-      if (analysis.dynamicCalls.contains(c[0]) || nodes[c[0]].kind != "call" ||
+      if (analysis.dynamicCalls.contains(c[0]) ||
+          analysis.pointerCalls.contains(c[0]) || nodes[c[0]].kind != "call" ||
           shapes[v.type].name != "void")
         error(id, "defer requires a direct call returning void");
       return false;

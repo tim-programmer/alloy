@@ -21,7 +21,9 @@ vim.api.nvim_create_autocmd("FileType", {
     if vim.g.alloy_float_abi then
       table.insert(cmd, "--float-abi=" .. vim.g.alloy_float_abi)
     end
-    vim.lsp.start({ name = "alloy", cmd = cmd, root_dir = root }, { bufnr = buf })
+    -- Such as { "-Iinclude", "-DFW_UNIT_TEST=1" }, for the headers of #c_import.
+    vim.list_extend(cmd, vim.g.alloy_header_options or {})
+    vim.lsp.start({ name = "alloy", cmd = cmd, cmd_cwd = root, root_dir = root }, { bufnr = buf })
     vim.bo[buf].omnifunc = "v:lua.vim.lsp.omnifunc"
     vim.keymap.set("n", "gd", vim.lsp.buf.definition, { buffer = buf })
     vim.keymap.set("n", "K", vim.lsp.buf.hover, { buffer = buf })

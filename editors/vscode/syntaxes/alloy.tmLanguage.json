@@ -217,7 +217,7 @@
       "patterns": [
         {
           "name": "support.function.builtin.alloy",
-          "match": "\\b(?:widen|narrow|size_of|align_of|offset_of|field_count|field_name|field_type|field_offset|type_info|wrapping_(?:add|sub|mul|neg)|saturating_(?:add|sub|mul)|atomic_(?:load|store|add|exchange)|volatile_(?:load|store)|reg_(?:load|store)|interrupts_masked|simulate_(?:interrupt|pending|mask)|task_(?:spawn|poll|ready|active|cancel)|event_signal)\\b(?=\\s*\\()"
+          "match": "\\b(?:widen|narrow|trunc|size_of|align_of|offset_of|field_count|field_name|field_type|field_offset|type_info|wrapping_(?:add|sub|mul|neg)|saturating_(?:add|sub|mul)|atomic_(?:load|store|add|exchange)|volatile_(?:load|store)|reg_(?:load|store)|interrupts_masked|simulate_(?:interrupt|pending|mask)|task_(?:spawn|poll|ready|active|cancel)|event_signal)\\b(?=\\s*\\()"
         },
         {
           "name": "entity.name.function.call.alloy",

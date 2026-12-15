@@ -1,2 +1,2 @@
-// error: reference return needs a reference input, or memory from a raw pointer
+// error: reference return needs a reference input, immutable module data or memory from a raw pointer
 f :: () -> &u32 { x: u32 = 1; return &x; }

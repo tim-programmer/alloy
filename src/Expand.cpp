@@ -900,6 +900,25 @@ void resolveAliases(Tree &tree) {
       if (auto it = tree.aliases.find(n.value); it != tree.aliases.end())
         n.value = it->second;
 }
+void preferDeclared(Tree &tree) {
+  static constexpr Text kinds[] = {"function", "prototype", "generic"};
+  if (std::ranges::none_of(tree.nodes, [](auto &n) {
+        return n.value == "trunc" && std::ranges::contains(kinds, n.kind);
+      }))
+    return;
+  for (Id id = 0, end = tree.nodes.size(); id < end; ++id)
+    if (tree.nodes[id].kind == "trunc") {
+      auto callee = tree.nodes[id];
+      callee.kind = "name";
+      callee.span = callee.value;
+      callee.children.clear();
+      auto &call = tree.nodes[id];
+      call.kind = "call";
+      call.value = {};
+      call.children.insert(call.children.begin(), tree.nodes.size());
+      tree.nodes.push_back(std::move(callee));
+    }
+}
 Tree expand(Tree tree, Diagnostics &diag, Target target) {
   auto &items = tree.nodes[tree.root].children;
   auto hasFields = [](const Tree &t) {
@@ -939,8 +958,10 @@ Tree expand(Tree tree, Diagnostics &diag, Target target) {
         out.untracked = std::move(tree.untracked);
         out.aliases = std::move(tree.aliases);
         out.unavailable = std::move(tree.unavailable);
+        out.macro = std::move(tree.macro);
         // Generated code can name a struct by its typedef too.
         resolveAliases(out);
+        preferDeclared(out);
         return out;
       }
     }

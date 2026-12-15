@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <llvm/ADT/APFloat.h>
 #include <llvm/ADT/APInt.h>
+#include <llvm/ADT/APSInt.h>
 #include <llvm/Support/SaveAndRestore.h>
 #include <optional>
 #include <set>
@@ -19,6 +20,7 @@ struct Propagated {
   Value value;
 };
 class Evaluator {
+  const Tree &tree;
   const std::vector<Node> &nodes;
   Analysis &a;
   Diagnostics &diag;
@@ -366,6 +368,25 @@ class Evaluator {
       }
       return scalar(sign ? value.sextOrTrunc(bits) : value.zextOrTrunc(bits));
     }
+    if (n.kind == "trunc") {
+      Float value(format(id), expr(frame, c[0]));
+      value.roundToIntegral(Float::rmTowardZero);
+      return scalar(value.bitcastToAPInt());
+    }
+    if (n.kind == "narrow" && floating(c[1])) {
+      Float value(format(c[1]), expr(frame, c[1]));
+      llvm::APSInt out(width(id, a.types[id]), a.types[id].starts_with('u'));
+      bool exact;
+      if (value.isNaN())
+        fail(id, "cannot narrow NaN to an integer");
+      if (value.convertToInteger(out, Float::rmTowardZero, &exact) ==
+          Float::opInvalidOp)
+        fail(id, "value is out of range for " + std::string(a.types[id]));
+      // Negative zero is zero, although it is not an exact conversion.
+      if (!value.isInteger())
+        fail(id, "value has a fraction, which trunc can drop");
+      return scalar(out);
+    }
     if (n.kind == "narrow") {
       auto value = expr(frame, c[1]);
       auto from = a.types[c[1]], to = a.types[id];
@@ -577,10 +598,44 @@ class Evaluator {
     else
       fail(id, "module storage requires literal or #run initializers");
   }
+  // An exported constant repeats a macro of a C header, so both have to agree.
+  void compareMacro(Id id) {
+    auto &n = nodes[id];
+    std::string name(n.value);
+    auto type = a.types[id];
+    if (type == "bool" || floating(id) || a.shapes[a.typeIds[id]].element ||
+        (!type.starts_with('i') && !type.starts_with('u')) ||
+        a.records.contains(type) || a.sums.contains(type) ||
+        a.enumWidths.contains(type)) {
+      diag.error(n.value, "#export compares integer constants only");
+      return;
+    }
+    auto macro =
+        tree.macro ? tree.macro(n.module, n.value) : Macro{Macro::Unimported};
+    if (!macro.conflict.empty())
+      diag.error(n.value, macro.conflict);
+    else if (macro.kind == Macro::Unimported || macro.kind == Macro::Undefined)
+      diag.error(n.value, "no imported header defines a macro " + name);
+    else if (macro.kind == Macro::Function)
+      diag.error(n.value, "C macro " + name + " takes arguments");
+    else if (macro.kind == Macro::Other)
+      diag.error(n.value, "C macro " + name + " is not an integer constant");
+    else {
+      Frame frame;
+      steps = 0;
+      auto value = expr(frame, n.children.back());
+      Macro own{Macro::Integer};
+      own.negative = type.starts_with('i') && value.isNegative();
+      own.bits = own.negative ? value.getSExtValue() : value.getZExtValue();
+      if (own != macro)
+        diag.error(n.value, name + " is " + own.text() +
+                                ", but its C macro is " + macro.text());
+    }
+  }
 
 public:
   Evaluator(const Tree &tree, Analysis &a, Diagnostics &diag)
-      : nodes(tree.nodes), a(a), diag(diag) {}
+      : tree(tree), nodes(tree.nodes), a(a), diag(diag) {}
   void run() {
     for (auto &n : nodes)
       if (n.kind == "unsafe")
@@ -602,6 +657,8 @@ public:
         else if (!known(init))
           remember(init, eval(frame, init));
       }
+      if (nodes[id].kind == "constant" && nodes[id].exported)
+        compareMacro(id);
       if (nodes[id].kind == "protected") {
         Frame frame;
         steps = 0;
