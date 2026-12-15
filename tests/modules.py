@@ -47,7 +47,7 @@ class Modules(unittest.TestCase):
     def write(self, name, text):
         path = self.root / name
         path.parent.mkdir(exist_ok=True)
-        path.write_text(text)
+        path.write_text(text, newline="\n")
         return path
 
     def invoke(self, source, mode="check", error=None, name="main.alloy", args=()):
