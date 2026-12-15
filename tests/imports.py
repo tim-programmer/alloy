@@ -26,6 +26,55 @@ class Imports(unittest.TestCase):
             self.assertIn("i16 signext", self.invoke("ir", main))
             self.assertIn("PASS computed", self.invoke("test", main))
 
+    def test_pointer_arguments(self):
+        """Alloy functions pass raw pointers on, and unsafe ones take references as pointers."""
+        program = """
+Window :: struct { start: *u8; length: usize; }
+first :: (p: *u8) -> u8 { return #unsafe *p; }
+view :: (p: *mut u8) -> *u8 { return p; }
+#unsafe fill :: (p: *mut u8, n: usize, value: u8) {
+    data := #unsafe p[mut 0..n];
+    for (x in &mut data) { *x = value; }
+}
+#unsafe total :: (p: *u8, n: usize) -> u32 {
+    data := #unsafe p[0..n];
+    mut s: u32 = 0;
+    for (x in &data) { s = s + widen(u32, *x); }
+    return s;
+}
+#unsafe start :: (p: *mut u8) -> u8 {
+    read: *u8 = p;
+    w := Window.{p, 1};
+    return first(read) + first(w.start) + first(view(p)) + first(p);
+}
+#test pointers :: () {
+    mut buf: [4]u8 = [1, 2, 3, 4];
+    #unsafe fill(&mut buf[1], 2, 9);
+    #assert(buf[0] == 1 && buf[1] == 9 && buf[2] == 9 && buf[3] == 4);
+    #assert(#unsafe total(&buf[0], 4) == 23);
+    #assert(#unsafe total(&mut buf[0], 2) == 10);
+    #assert(#unsafe start(&mut buf[3]) == 16);
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            main = Path(tmp) / "main.alloy"
+            main.write_text(program)
+            self.assertIn("PASS pointers", self.invoke("test", main))
+            for target in ("thumbv8m.main-none-eabi", "riscv32-unknown-elf"):
+                self.invoke("object", "--target=" + target, main, Path(tmp) / "main.o")
+            for code, message in [
+                    ("plain :: (p: *mut u8) {}\nf :: () { mut b: u8 = 0; plain(&mut b); }",
+                     "a reference becomes a raw pointer only in a call to an unsafe function"),
+                    ("#unsafe g :: (p: *mut u8) {}\nf :: () { b: u8 = 0; #unsafe g(&b); }",
+                     "expected *mut u8, found &u8"),
+                    ("#unsafe g :: (p: *mut u8) {}\nf :: (q: *u8) { #unsafe g(q); }",
+                     "expected *mut u8, found *u8"),
+                    ("f :: (q: *u8) { w: *mut u8 = q; }", "expected *mut u8, found *u8"),
+                    ("f :: (q: *mut u16) { w: *u8 = q; }", "expected *u8, found *mut u16")]:
+                with self.subTest(code=code):
+                    main.write_text(code)
+                    self.assertIn(message, self.invoke("check", main, status=1))
+
     def test_pointer_slices(self):
         """`#unsafe data[lo..hi]` views memory from C, checked against the length it is given."""
         with tempfile.TemporaryDirectory() as tmp:

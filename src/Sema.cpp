@@ -213,6 +213,15 @@ class Checker {
     if (expected && actual && expected != actual)
       error(id, "expected " + display(expected) + ", found " + display(actual));
   }
+  // Where a value is stored or passed on, a writable pointer can stand in for
+  // a read-only one.
+  void convert(Id id, Type expected, Type actual) {
+    auto &e = shapes[expected], &a = shapes[actual];
+    if (expected && actual && e.name == "*" && a.name == "*mut" &&
+        e.element == a.element)
+      return;
+    match(id, expected, actual);
+  }
   void declare(Scope &scope, Id id) {
     Text key = nodes[id].value;
     auto [it, added] = scope.emplace(key, id);
@@ -838,7 +847,7 @@ class Checker {
         return error(id, "wrong number of method arguments");
       for (size_t i = 1; i < args.size(); ++i) {
         auto param = type(nodes[params[i]].children[0]);
-        match(args[i], param, expr(args[i], param).type);
+        convert(args[i], param, expr(args[i], param).type);
       }
       return {result ? type(nodes[params.back()].children[0], true)
                      : intern("void")};
@@ -908,13 +917,17 @@ class Checker {
     for (size_t i = 1; i < args.size(); ++i) {
       Type param = i <= sig.params.size() ? sig.params[i - 1] : 0;
       auto actual = expr(args[i], param).type;
-      // Only the unsafe C boundary can erase a borrow to a raw pointer.
+      // Only a call to an unsafe function, such as one in C, can erase a
+      // borrow to a raw pointer. Its caller vouches for what the callee does.
       auto p = shapes[param], v = shapes[actual];
-      if (nodes[*decl].kind == "prototype" && pointer(p.name) &&
-          reference(v.name) && (p.name == "*" || v.name == "&mut") &&
-          p.element == v.element)
+      if (pointer(p.name) && reference(v.name) && p.element == v.element &&
+          (p.name == "*" || v.name == "&mut")) {
+        if (!sig.unsafe)
+          error(args[i], "a reference becomes a raw pointer only in a call to "
+                         "an unsafe function");
         continue;
-      match(args[i], param, actual);
+      }
+      convert(args[i], param, actual);
     }
     return {sig.result};
   }
@@ -1400,7 +1413,7 @@ class Checker {
         return error(id, "wrong number of struct fields");
       for (size_t i = 0; i < fields.size(); ++i) {
         auto t = values[fields[i]].type;
-        match(n.children[i], t, expr(n.children[i], t).type);
+        convert(n.children[i], t, expr(n.children[i], t).type);
       }
       return {intern(n.value)};
     }
@@ -1467,7 +1480,7 @@ class Checker {
     Id init = n.children.back();
     Type expected = n.children.size() == 2 ? type(n.children[0]) : 0;
     Value v = expr(init, expected);
-    match(init, expected, v.type);
+    convert(init, expected, v.type);
     if (shapes[v.type].name == "void")
       error(init, "cannot bind a void value");
     bool constant = n.kind == "constant";
@@ -1661,7 +1674,7 @@ class Checker {
         if (shapes[result].name == "void")
           error(id, "void function cannot return a value");
         else
-          match(c[0], result, v.type);
+          convert(c[0], result, v.type);
       }
       return true;
     }
@@ -1699,7 +1712,7 @@ class Checker {
     if (n.kind == "assign") {
       Value lhs = expr(c[0]);
       writable(c[0], lhs);
-      match(c[1], lhs.type, expr(c[1], lhs.type).type);
+      convert(c[1], lhs.type, expr(c[1], lhs.type).type);
       if ((n.value == "%=" || n.value == "&=" || n.value == "|=" ||
            n.value == "^=" || n.value == "<<=" || n.value == ">>=" ||
            n.value == "<<<=" || n.value == ">>>=") &&

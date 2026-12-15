@@ -81,7 +81,8 @@ for `while (true)`.
   types. There is no automatic widening or narrowing. Use
   [`widen` and `narrow`](#convert-numbers).
 - Strings have type `[]u8`. The literal `null` needs a raw pointer context.
-  A pointer to `void` is permitted but cannot be dereferenced.
+  A pointer to `void` is permitted but cannot be dereferenced. A `*mut T`
+  can be passed, returned, assigned or stored where a `*T` is expected.
 - The checker accepts literals, constants and supported unary and binary
   operations on them as constant initializers.
 - An array size or repeat count can be a constant integer expression, such as
@@ -524,13 +525,13 @@ functions of these types, which become
 diagnosed. Macros, C data declarations, inline implementations and aggregate
 ABI bindings are outside this subset.
 
-Inside an unsafe C call a shared reference can be passed to a matching const
-pointer and an exclusive reference to a matching writable or const pointer.
-A pointer and a length from C [make a slice](#strings-and-slices). The
-caller must ensure the C code respects the reference lifetime and access
-rules. The [interop example](../examples/interop/main.alloy) exercises
-signed and unsigned narrow arguments, a writable C pointer and a slice of
-memory from C.
+In a call to an unsafe function, whether C or Alloy, a shared reference can be
+passed to a matching const pointer and an exclusive reference to a matching
+writable or const pointer. Other functions take raw pointers only. A pointer
+and a length from C [make a slice](#strings-and-slices). The caller must
+ensure the callee respects the reference lifetime and access rules. The
+[interop example](../examples/interop/main.alloy) exercises signed and
+unsigned narrow arguments, a writable C pointer and a slice of memory from C.
 
 ## Function pointers
 
