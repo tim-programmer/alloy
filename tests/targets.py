@@ -1,4 +1,5 @@
 """Check target-dependent types, folded values and ELF machine headers."""
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -34,6 +35,44 @@ class Targets(unittest.TestCase):
                     "check", target, "x: usize = 4294967296;", status=1).stderr)
                 self.assertIn("overflow", self.compile(
                     "check", target, "x: usize : #run (4294967295 + 1);", status=1).stderr)
+
+    def test_stack_note(self):
+        """Objects for a microcontroller leave out the note that GNU ld reads as stack permissions."""
+        def sections(path):
+            return subprocess.check_output(["llvm-readelf", "-S", path], text=True)
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            obj = folder / "sample.o"
+            for target in ("thumbv8m.main-none-eabi", "thumbv6m-none-eabi", "riscv32-unknown-elf"):
+                for options in ([], ["-g"], ["--cache-dir=" + str(folder / "cache")]):
+                    with self.subTest(target=target, options=options):
+                        self.compile("object", target, sample, obj, options=options)
+                        text = sections(obj)
+                        self.assertNotIn(".note.GNU-stack", text)
+                        self.assertIn(".stack_sizes", text)
+            # Programs on the computer still ask for a stack that is not executable.
+            result = subprocess.run([compiler, "object", "-", obj], input=sample, text=True,
+                                    capture_output=True, timeout=15)
+            self.assertEqual(result.returncode, 0, result)
+            self.assertIn(".note.GNU-stack", sections(obj))
+            archive = folder / "runtime.a"
+            subprocess.run([compiler, "runtime", "--target=thumbv8m.main-none-eabi", archive],
+                           check=True, timeout=120)
+            self.assertNotIn(".note.GNU-stack", sections(archive))
+            gcc = shutil.which("arm-none-eabi-gcc")
+            if not gcc:
+                return
+            # GCC's own objects have no note, so GNU ld would warn of them.
+            self.compile("object", "thumbv8m.main-none-eabi", sample, obj)
+            main = folder / "main.c"
+            main.write_text("int main(void) { return 0; }\nvoid _exit(int code) { for (;;) {} }\n")
+            image = folder / "image.elf"
+            result = subprocess.run([gcc, "-mcpu=cortex-m33", "-mthumb", "--specs=nosys.specs", main,
+                                     obj, archive, "-o", image], text=True, capture_output=True,
+                                    timeout=60)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn("executable stack", result.stderr)
+            self.assertNotIn("GNU_STACK", subprocess.check_output(["llvm-readelf", "-l", image], text=True))
 
     def test_float_abi(self):
         """--float-abi=hard passes values in FPU registers, and only cores with an FPU have it."""

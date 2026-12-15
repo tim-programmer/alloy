@@ -70,7 +70,10 @@ provides the same ones takes precedence.
 
 To link an object from `alloyc object` with another toolchain, build the
 helpers as an archive with `alloyc runtime --target=TRIPLE helpers.a`, or use
-the library of that toolchain, such as `libgcc.a`.
+the library of that toolchain, such as `libgcc.a`. These objects leave out the
+`.note.GNU-stack` section that Clang adds to every ELF object, as GCC does for
+bare metal, so GNU ld neither warns of objects without it nor makes the stack
+executable. Host objects keep it.
 
 ## Floating point and the FPU
 

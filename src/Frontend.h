@@ -333,6 +333,11 @@ std::string sharedFolder(llvm::StringRef name);
 int buildRuntime(Target target, const std::string &output);
 // Returns 0 or 1. With `quiet`, also tells whether the tool printed nothing.
 int runTool(const std::vector<std::string> &command, bool *quiet = nullptr);
+// Clang marks every ELF object with an empty .note.GNU-stack, which GCC leaves
+// out for bare metal. When objects of both meet, GNU ld warns of each one
+// without it and makes the stack of the image executable. Alloy removes it from
+// what it builds for a microcontroller, whose stack has no such permissions.
+llvm::Error removeStackNote(llvm::StringRef path);
 void runGenerators(Tree &tree, Diagnostics &diag, Target target,
                    BuildPlan *plan = nullptr);
 int project(Tree &tree, Diagnostics &diag, Target target, Text path,

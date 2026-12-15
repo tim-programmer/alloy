@@ -94,6 +94,10 @@ int buildRuntime(Target target, const std::string &output) {
     return status;
   std::vector<NewArchiveMember> members;
   for (auto &object : objects) {
+    if (auto error = removeStackNote(object)) {
+      errs() << object << ": " << toString(std::move(error)) << "\n";
+      return 2;
+    }
     auto member = NewArchiveMember::getFile(object, true);
     if (!member) {
       errs() << toString(member.takeError()) << "\n";

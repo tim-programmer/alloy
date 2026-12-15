@@ -3,6 +3,9 @@
 #include "Cache.h"
 #include "Frontend.h"
 #include <llvm/IR/Module.h>
+#include <llvm/ObjCopy/ConfigManager.h>
+#include <llvm/ObjCopy/ObjCopy.h>
+#include <llvm/Object/Binary.h>
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/FileUtilities.h>
 #include <llvm/Support/Path.h>
@@ -11,6 +14,15 @@
 namespace alloy {
 using namespace llvm;
 namespace {
+int finishObject(Target target, Text output) {
+  if (target == Target::Host)
+    return 0;
+  if (auto error = removeStackNote(output)) {
+    errs() << output << ": " << toString(std::move(error)) << "\n";
+    return 2;
+  }
+  return 0;
+}
 // The object depends only on the generated code, Clang and its options.
 int compileCached(const Analysis &a, std::vector<std::string> args,
                   StringRef path, Text output) {
@@ -20,7 +32,8 @@ int compileCached(const Analysis &a, std::vector<std::string> args,
     return 2;
   Facts facts{{"clang", cache.tool("clang")},
               {"environment", Cache::environment()},
-              {"code", (*code)->getBuffer().str()}};
+              {"code", (*code)->getBuffer().str()},
+              {"stack note", a.target == Target::Host ? "kept" : "removed"}};
   for (size_t i = 1; i < args.size(); ++i)
     facts.emplace_back("option", args[i]);
   auto key = Cache::hash(facts);
@@ -37,6 +50,8 @@ int compileCached(const Analysis &a, std::vector<std::string> args,
   args.insert(args.end(), {"-c", path.str(), "-o", std::string(output)});
   bool quiet = false;
   auto status = runTool(args, &quiet);
+  if (!status)
+    status = finishObject(a.target, output);
   // Messages from Clang have to appear in every build.
   if (!status && quiet) {
     cache.store(key, std::string(output));
@@ -79,7 +94,9 @@ int execute(Module &module, const Analysis &a, bool testing, Text output) {
     if (a.target == Target::Host)
       args.insert(args.end(), a.linkInputs.begin(), a.linkInputs.end());
     args.insert(args.end(), {"-o", std::string(output)});
-    return runTool(args);
+    if (auto status = runTool(args))
+      return status;
+    return finishObject(a.target, output);
   }
   std::string error;
   int status = sys::ExecuteAndWait(*tool, {*tool, path}, std::nullopt, {}, 10,
@@ -179,6 +196,39 @@ std::vector<std::string> inputCommand(const std::string &source,
         args.push_back("-I" + input);
   args.insert(args.end(), {"-c", source, "-o"});
   return args;
+}
+Error removeStackNote(StringRef path) {
+  auto buffer = MemoryBuffer::getFile(path);
+  if (!buffer)
+    return errorCodeToError(buffer.getError());
+  auto binary = object::createBinary(**buffer);
+  if (!binary)
+    return binary.takeError();
+  objcopy::ConfigManager config;
+  config.Common.InputFilename = path;
+  config.Common.OutputFilename = path;
+  auto note = objcopy::NameOrPattern::create(".note.GNU-stack",
+                                             objcopy::MatchStyle::Literal,
+                                             [](Error error) { return error; });
+  if (!note)
+    return note.takeError();
+  if (auto error = config.Common.ToRemove.addMatcher(std::move(*note)))
+    return error;
+  SmallString<0> data;
+  raw_svector_ostream stream(data);
+  if (auto error = objcopy::executeObjcopyOnBinary(config, **binary, stream))
+    return error;
+  // The input is still mapped while the result is written.
+  buffer->reset();
+  std::error_code ec;
+  raw_fd_ostream out(path, ec);
+  if (ec)
+    return errorCodeToError(ec);
+  out << data;
+  out.close();
+  if (out.has_error())
+    return errorCodeToError(out.error());
+  return Error::success();
 }
 int runTool(const std::vector<std::string> &command, bool *quiet) {
   std::vector<StringRef> args(command.begin(), command.end());
