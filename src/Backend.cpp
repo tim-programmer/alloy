@@ -2729,6 +2729,7 @@ public:
       module.setTargetTriple(
           Triple(core == Target::CortexM33  ? "thumbv8m.main-unknown-none-eabi"
                  : core == Target::CortexM4 ? "thumbv7em-unknown-none-eabi"
+                 : core == Target::CortexM3 ? "thumbv7m-unknown-none-eabi"
                                             : "thumbv6m-unknown-none-eabi"));
       module.setDataLayout(
           "e-m:e-p:32:32-Fi8-i64:64-v128:64:128-a:0:32-n32-S64");
@@ -2909,6 +2910,8 @@ Text targetName(const Target &target) {
     return "thumbv8m.main-none-eabi";
   case Target::CortexM4:
     return "thumbv7em-none-eabi";
+  case Target::CortexM3:
+    return "thumbv7m-none-eabi";
   case Target::CortexM0:
     return "thumbv6m-none-eabi";
   case Target::RV32IM:
@@ -2930,6 +2933,7 @@ const std::vector<Core> &cores() {
   static const std::vector<Core> list{
       {"cortex-m0", Target::CortexM0, {}},
       {"cortex-m0plus", Target::CortexM0, {}},
+      {"cortex-m3", Target::CortexM3, {}},
       {"cortex-m4", Target::CortexM4, {"fp"}},
       {"cortex-m33", Target::CortexM33, {"dsp", "fp"}},
       {"cortex-m35p", Target::CortexM33, {"dsp", "fp"}},
@@ -2947,6 +2951,8 @@ std::string defaultCpu(Target::Kind kind, StringRef board) {
     return "cortex-m33+nodsp";
   case Target::CortexM4:
     return "cortex-m4";
+  case Target::CortexM3:
+    return "cortex-m3";
   case Target::CortexM0:
     return "cortex-m0plus";
   case Target::RV32IM:

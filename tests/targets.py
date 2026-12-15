@@ -17,7 +17,7 @@ class Targets(unittest.TestCase):
         return result
 
     def test_targets(self):
-        for target, machine in [("thumbv8m.main-none-eabi", 40), ("thumbv7em-none-eabi", 40), ("thumbv6m-none-eabi", 40), ("riscv32-unknown-elf", 243)]:
+        for target, machine in [("thumbv8m.main-none-eabi", 40), ("thumbv7em-none-eabi", 40), ("thumbv7m-none-eabi", 40), ("thumbv6m-none-eabi", 40), ("riscv32-unknown-elf", 243)]:
             with self.subTest(target=target), tempfile.TemporaryDirectory() as directory:
                 obj = Path(directory) / "sample.o"
                 self.compile("object", target, sample, obj)
@@ -85,6 +85,11 @@ class Targets(unittest.TestCase):
                     subprocess.run([compiler, "runtime", "--target=" + target, *options[1:], archive], check=True,
                                    timeout=120)
                     self.assertEqual(without_dsp(archive) > 0, dsp)
+            # The Cortex-M3 has no DSP extension, unlike the M4.
+            for family, has_dsp in (("thumbv7m-none-eabi", False), ("thumbv7em-none-eabi", True)):
+                self.compile("object", family, source, obj, options=["-O2"])
+                code = subprocess.check_output(["llvm-objdump", "-d", "--mcpu=cortex-m3", obj], text=True)
+                self.assertEqual("<unknown>" in code, has_dsp, family)
         for mode in ("check", "ir", "lint"):
             self.compile(mode, target, source, options=["--cpu=cortex-m35p+nodsp"])
         self.compile("check", "thumbv7em-none-eabi", source, options=["--cpu=cortex-m4+nofp"])

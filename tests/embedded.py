@@ -115,7 +115,7 @@ class Embedded(unittest.TestCase):
     def test_standard_library(self):
         self.example("standard.alloy")
         with tempfile.TemporaryDirectory() as tmp:
-            for target in [m33, "thumbv7em-none-eabi", "thumbv6m-none-eabi", "riscv32-unknown-elf"]:
+            for target in [m33, "thumbv7em-none-eabi", "thumbv7m-none-eabi", "thumbv6m-none-eabi", "riscv32-unknown-elf"]:
                 obj = Path(tmp) / "standard.o"
                 subprocess.run([compiler, "object", "--target=" + target,
                                 root / "examples/standard.alloy", obj], check=True, timeout=15)
@@ -134,7 +134,7 @@ class Embedded(unittest.TestCase):
         self.assertIn("atomicrmw xchg", ir)
         self.assertIn("seq_cst", ir)
         with tempfile.TemporaryDirectory() as tmp:
-            for target in [m33, "thumbv7em-none-eabi", "thumbv6m-none-eabi"]:
+            for target in [m33, "thumbv7em-none-eabi", "thumbv7m-none-eabi", "thumbv6m-none-eabi"]:
                 obj = Path(tmp) / "irq.o"
                 subprocess.run([compiler, "object", "--target=" + target, "-", obj],
                                text=True, input=source, check=True, timeout=15)

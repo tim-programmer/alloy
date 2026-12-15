@@ -250,6 +250,7 @@ llvm-objdump -d build/m4.o build/rv32.o
 | Target | CPU or ISA | ABI |
 |---|---|---|
 | `thumbv6m-none-eabi` | Cortex-M0 and M0+ Thumb | ARM EABI, soft float |
+| `thumbv7m-none-eabi` | Cortex-M3 Thumb | ARM EABI, soft float |
 | `thumbv7em-none-eabi` | Cortex-M4 and M7 Thumb | ARM EABI, soft or hard float |
 | `thumbv8m.main-none-eabi` | Cortex-M33 Thumb, without DSP unless `--cpu` adds it | ARM EABI, soft or hard float |
 | `riscv32-unknown-elf` | RV32IM | ILP32 |

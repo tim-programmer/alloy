@@ -8,7 +8,7 @@ import unittest
 
 compiler = Path(sys.argv.pop(1)).resolve()
 repo = Path(__file__).resolve().parents[1]
-targets = ("thumbv8m.main-none-eabi", "thumbv7em-none-eabi", "thumbv6m-none-eabi")
+targets = ("thumbv8m.main-none-eabi", "thumbv7em-none-eabi", "thumbv7m-none-eabi", "thumbv6m-none-eabi")
 RING = f'#import "{repo}/std/ring.alloy";\n'
 OWNER = "O :: struct { n: u32; } gone :: (_o: &mut O) {} #impl Drop for O { drop = gone; }\n"
 no_owner = "a value with a destructor cannot be created at compile time"

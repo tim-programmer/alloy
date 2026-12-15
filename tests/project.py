@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 compiler = Path(sys.argv.pop(1)).resolve()
@@ -13,6 +14,11 @@ m33 = "thumbv8m.main-none-eabi"
 
 
 class Project(unittest.TestCase):
+    @staticmethod
+    def settle():
+        """The cache keeps no results of inputs that changed just before a build."""
+        time.sleep(0.01)
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(prefix="alloy project ")
         self.addCleanup(tmp.cleanup)
@@ -46,7 +52,7 @@ class Project(unittest.TestCase):
             self.assertEqual(subprocess.check_output(["llvm-nm", "-u", elf]), b"")
             image = elf.with_suffix(".bin").read_bytes()
             self.assertEqual(int.from_bytes(image[:4], "little"), 0x30008000)
-        for target in ["riscv32-unknown-elf", "thumbv7em-none-eabi", "thumbv6m-none-eabi"]:
+        for target in ["riscv32-unknown-elf", "thumbv7em-none-eabi", "thumbv7m-none-eabi", "thumbv6m-none-eabi"]:
             self.invoke(target=target)
             self.assertTrue((self.dest / target / "embedded.o").is_file())
         # Every instruction exists on a Cortex-M0+, helpers included.
@@ -62,6 +68,7 @@ class Project(unittest.TestCase):
             "TABLE: [2]u32 = [3, 4];\nlookup :: (i: u32) -> u32 { return TABLE[i]; }\n")
         self.plan.write_text('#run { build_object("lib.alloy", "lib.o"); }')
         args = [compiler, "project", "--explain-cache", self.plan]
+        self.settle()
         result = subprocess.run(args, text=True, capture_output=True, timeout=60)
         self.assertEqual(result.returncode, 0, result)
         self.assertIn("cache miss object lib.alloy", result.stdout)
@@ -143,6 +150,7 @@ class Project(unittest.TestCase):
         shutil.copy(board / "blink.ld", self.root / "image.ld")
         self.plan.write_text('#run { build_firmware("main.alloy", "image", "start.S", "image.ld"); }')
         args = [compiler, "project", "--target=" + m33, "--stack", "--explain-cache", self.plan]
+        self.settle()
         result = subprocess.run(args, text=True, capture_output=True, timeout=60)
         self.assertEqual(result.returncode, 0, result)
         self.assertIn("cache miss runtime compiler-rt", result.stdout)
@@ -195,6 +203,7 @@ class Project(unittest.TestCase):
         shutil.copy(board / "blink.ld", self.root / "image.ld")
         self.plan.write_text('#run { #print(cpu()); build_firmware("main.alloy", "image", "start.S", "image.ld"); }')
         def build(*options):
+            self.settle()
             result = subprocess.run([compiler, "project", "--explain-cache", *options, self.plan], text=True,
                                     capture_output=True, timeout=120)
             self.assertEqual(result.returncode, 0, result)
@@ -233,50 +242,65 @@ class Project(unittest.TestCase):
         self.assertEqual(result.returncode, 2, result)
         self.assertIn("needs a core with an FPU", result.stderr)
 
-    def test_cortex_m0plus(self):
-        """Division, 64-bit and floating point helpers and atomics on an emulated Cortex-M0."""
+    def test_emulated_cores(self):
+        """Division, 64-bit and floating point and atomics on an emulated Cortex-M0 and M3."""
         try:
             from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_MODE_MCLASS
-            from unicorn.arm_const import UC_ARM_REG_PC, UC_ARM_REG_SP, UC_CPU_ARM_CORTEX_M0
+            from unicorn.arm_const import (UC_ARM_REG_PC, UC_ARM_REG_SP, UC_CPU_ARM_CORTEX_M0,
+                                           UC_CPU_ARM_CORTEX_M3)
         except ImportError:
-            self.skipTest("install unicorn to emulate a Cortex-M0")
+            self.skipTest("install unicorn to emulate Cortex-M cores")
         example = repo / "examples/cortex-m0plus"
         for name in ("start.S", "m0plus.ld"):
             shutil.copy(example / name, self.root / name)
         results = ["quotient", "remainder", "wide", "signed", "float", "atomic", "done"]
+        # Results go to the end of RAM through volatile stores, which the
+        # optimizer keeps.
         (self.root / "main.alloy").write_text(
-            "".join(f"#shared {name}: u32 = 0;\n" for name in results) +
+            "".join(f"#register(rw, {0x20001000 + 4 * i:#x}) {name.upper()}: u32;\n"
+                    for i, name in enumerate(results)) +
+            "#shared counter: u32 = 0;\n"
             "unknown :: (v: u32) -> u32 {\n    x := v;\n    return #unsafe volatile_load(&x);\n}\n"
-            "firmware :: () {\n"
-            "    atomic_store(quotient, unknown(1000003) / unknown(7));\n"
-            "    atomic_store(remainder, unknown(1000003) % unknown(7));\n"
+            "firmware :: () {\n    #unsafe {\n"
+            "    reg_store(QUOTIENT, unknown(1000003) / unknown(7));\n"
+            "    reg_store(REMAINDER, unknown(1000003) % unknown(7));\n"
             "    big := widen(u64, unknown(0xFFFFFFFF)) * 1000003;\n"
-            "    atomic_store(wide, narrow(u32, big / widen(u64, unknown(0xFFFFF))));\n"
+            "    reg_store(WIDE, narrow(u32, big / widen(u64, unknown(0xFFFFF))));\n"
             "    q := -widen(i32, narrow(u16, unknown(50000))) / widen(i32, narrow(u16, unknown(7)));\n"
-            "    atomic_store(signed, narrow(u32, -q));\n"
+            "    reg_store(SIGNED, narrow(u32, -q));\n"
             "    y := widen(f64, widen(f32, narrow(u16, unknown(3)))) * 0.5 + 0.25;\n"
-            "    if (y > 1.74 && y < 1.76) { atomic_store(float, 1); }\n"
-            "    atomic_add(atomic, 40);\n"
-            "    _ := atomic_exchange(atomic, atomic_load(atomic) + 2);\n"
-            "    atomic_store(done, 1);\n}\n")
-        self.invoke('build_firmware("main.alloy", "m0", "start.S", "m0plus.ld");', target="thumbv6m-none-eabi")
-        elf = self.dest / "thumbv6m-none-eabi/m0.elf"
-        symbols = {parts[2]: int(parts[0], 16) for parts in
-                   (line.split() for line in subprocess.check_output(["llvm-nm", elf], text=True).splitlines())
-                   if len(parts) == 3}
+            "    if (y > 1.74 && y < 1.76) { reg_store(FLOAT, 1); }\n"
+            "    atomic_add(counter, unknown(40));\n"
+            "    _ := atomic_exchange(counter, atomic_load(counter) + 2);\n"
+            "    reg_store(ATOMIC, atomic_load(counter));\n"
+            "    reg_store(DONE, 1);\n    }\n}\n")
+        for target, model, cpu in (("thumbv6m-none-eabi", UC_CPU_ARM_CORTEX_M0, "cortex-m0plus"),
+                                   ("thumbv7m-none-eabi", UC_CPU_ARM_CORTEX_M3, "cortex-m3")):
+            with self.subTest(target=target):
+                self.emulate(target, model, cpu, results, Uc, UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS,
+                             UC_ARM_REG_PC, UC_ARM_REG_SP)
+
+    def emulate(self, target, model, core, results, Uc, arch, mode, pc, sp):
+        self.invoke('build_firmware("main.alloy", "image", "start.S", "m0plus.ld");', target=target)
+        elf = self.dest / target / "image.elf"
+        code = subprocess.check_output(["llvm-objdump", "-d", "--mcpu=" + core, elf], text=True)
+        self.assertNotIn("<unknown>", code)
+        # Only the Cortex-M0 lacks a divide instruction.
+        self.assertEqual("<__aeabi_uidiv>:" in code or " T __aeabi_uidiv" in
+                         subprocess.check_output(["llvm-nm", elf], text=True), target == "thumbv6m-none-eabi")
         flash = elf.with_suffix(".bin").read_bytes()
-        cpu = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
-        cpu.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_M0)
+        cpu = Uc(arch, mode)
+        cpu.ctl_set_cpu_model(model)
         cpu.mem_map(0, 64 * 1024)
         cpu.mem_map(0x20000000, 8 * 1024)
         cpu.mem_write(0, flash)
-        cpu.reg_write(UC_ARM_REG_SP, int.from_bytes(flash[:4], "little"))
+        cpu.reg_write(sp, int.from_bytes(flash[:4], "little"))
         def word(name):
-            return int.from_bytes(cpu.mem_read(symbols["alloy.shared." + name], 4), "little")
+            return int.from_bytes(cpu.mem_read(0x20001000 + 4 * results.index(name), 4), "little")
         start = int.from_bytes(flash[4:8], "little")
         for _ in range(100):
             cpu.emu_start(start, 0xFFFFFFFF, count=1000)
-            start = cpu.reg_read(UC_ARM_REG_PC) | 1
+            start = cpu.reg_read(pc) | 1
             if word("done"):
                 break
         self.assertEqual([word(name) for name in results],
