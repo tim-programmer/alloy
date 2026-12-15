@@ -18,7 +18,7 @@ class Guide(unittest.TestCase):
         self.root = Path(tmp.name)
         for kind, name, code in blocks:
             if kind == "file":
-                (self.root / name).write_text(code)
+                (self.root / name).write_text(code, newline="\n")
 
     def run_tool(self, *args, status=0):
         result = subprocess.run([compiler, *args], cwd=self.root, text=True, capture_output=True, timeout=60)

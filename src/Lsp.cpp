@@ -6,6 +6,7 @@
 #include <iostream>
 #include <llvm/ADT/StringExtras.h>
 #include <llvm/Support/JSON.h>
+#include <llvm/Support/Path.h>
 #include <llvm/Support/SaveAndRestore.h>
 #include <set>
 
@@ -55,8 +56,11 @@ std::string pathFromURI(StringRef uri) {
 std::string fileURI(Text path) {
   std::string uri = "file://";
 #ifdef _WIN32
-  if (path.size() >= 2 && path[1] == ':')
+  if (path.size() >= 2 && path[1] == ':') {
     uri += '/';
+    uri += path.substr(0, 2);
+    path.remove_prefix(2);
+  }
 #endif
   for (unsigned char c : path) {
 #ifdef _WIN32
@@ -515,7 +519,7 @@ struct Session {
     if (!id)
       return false;
     auto file = source.getMemoryBuffer(id)->getBufferIdentifier();
-    return file.starts_with("/") && !file.contains(" <generated ") &&
+    return sys::path::is_absolute(file) && !file.contains(" <generated ") &&
            !file.ends_with(" (C imports)");
   }
   // Expansion drops traits and generic code. The declarations as they were
@@ -1194,7 +1198,8 @@ struct Server {
     if (!s.exported(id))
       return {};
     for (auto &root : roots)
-      if (StringRef(decl->file).starts_with(root + "/"))
+      if (StringRef(decl->file)
+              .starts_with(root + sys::path::get_separator().str()))
         return {};
     return "'" + std::string(word) + "' is declared outside the open folder";
   }

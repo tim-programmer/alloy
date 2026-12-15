@@ -45,7 +45,7 @@ class Cache(unittest.TestCase):
         if not kw.get("code"):
             self.assertEqual(out.read_bytes(), clean.read_bytes())
             self.assertEqual(out.stat().st_mode, clean.stat().st_mode)
-            self.assertEqual(depfiles[0].read_text().split(":", 1)[1], depfiles[1].read_text().split(":", 1)[1])
+            self.assertEqual(*(d.read_text().split(": ", 1)[1] for d in depfiles))
         return cached.stdout.strip()
 
     def write(self, name, text):

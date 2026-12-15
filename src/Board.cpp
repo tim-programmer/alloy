@@ -301,6 +301,7 @@ public:
     if (!probe.empty())
       command.insert(command.end(), {"--probe", std::string(probe)});
     command.push_back("MCXN947:FRDM-MCXN947");
+    platform::runnable(tool, command);
     std::vector<StringRef> args(command.begin(), command.end());
     std::optional<StringRef> redirects[] = {StringRef(), StringRef(log),
                                             StringRef(log)};

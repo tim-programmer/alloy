@@ -4,6 +4,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <llvm/Support/Program.h>
+#include <string>
+#include <vector>
 
 namespace alloy::platform {
 // A connection over TCP, or none.
@@ -22,6 +24,9 @@ long receiveBytes(Socket socket, char *bytes, size_t size);
 bool readable(Socket socket, int milliseconds);
 
 // Asks a program to end, or ends it at once with `force`.
+// Windows needs cmd.exe to run a .cmd or .bat file. Changes the program and its
+// arguments to that.
+void runnable(std::string &tool, std::vector<std::string> &command);
 void stopProgram(const llvm::sys::ProcessInfo &program, bool force);
 
 // Standard input and output without any translation of line ends.

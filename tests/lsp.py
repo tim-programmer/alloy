@@ -43,6 +43,8 @@ def send(method, params, request=False, fails=False):
 
 try:
     with tempfile.TemporaryDirectory(prefix="alloy lsp ") as tmp:
+        # The server names files by their real path.
+        tmp = str(Path(tmp).resolve())
         caps = send("initialize", {"workspaceFolders": [{"uri": Path(tmp).as_uri(), "name": "t"}]}, True)["capabilities"]
         assert caps["textDocumentSync"] == 1
         send("initialized", {})

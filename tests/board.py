@@ -256,8 +256,9 @@ class Board(unittest.TestCase):
         _, err, log = self.run_tests(source, [], code=2, mode="mute")
         self.assertIn("the board does not answer", err)
         if sys.platform == "win32":
-            # The compiler stops the .cmd file, which leaves the script running.
-            os.kill(log[1], 9)
+            # A signal of 0 would be Ctrl+C there.
+            running = subprocess.run(["tasklist", "/FI", f"PID eq {log[1]}"], capture_output=True, text=True).stdout
+            self.assertNotIn(str(log[1]), running)
         else:
             with self.assertRaises(ProcessLookupError):
                 os.kill(log[1], 0)

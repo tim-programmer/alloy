@@ -1,6 +1,7 @@
 #include "Files.h"
 #include <algorithm>
 #include <llvm/Support/MemoryBuffer.h>
+#include <llvm/Support/Path.h>
 #include <unordered_set>
 
 namespace alloy {
@@ -200,8 +201,7 @@ std::vector<Finding> lint(const std::vector<Token> &tokens, const Tree &tree,
   return Linter(tokens, tree, analysis).run(tree.root);
 }
 bool isBuildScript(Text path) {
-  auto slash = path.rfind('/');
-  auto name = slash == Text::npos ? path : path.substr(slash + 1);
+  auto name = llvm::sys::path::filename(path);
   return name == "build.alloy" || name.ends_with(".build.alloy");
 }
 

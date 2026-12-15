@@ -119,7 +119,7 @@ class Parts(unittest.TestCase):
         source = "f :: (a: u64) -> u64 {\n    mut x := a;\n    x.u8[2] = x.u8[0];\n    return x.bits[4..12];\n}\n"
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "a.alloy"
-            path.write_text(source)
+            path.write_text(source, newline="\n")
             self.run_tool("fmt", "--check", path)
             self.run_tool("lint", "--warnings-as-errors", path)
 

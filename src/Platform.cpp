@@ -1,5 +1,7 @@
 #include "Platform.h"
 #include <cstdio>
+#include <cstdlib>
+#include <llvm/ADT/StringRef.h>
 #ifdef _WIN32
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
@@ -10,6 +12,8 @@
 #include <fcntl.h>
 #include <io.h>
 #include <windows.h>
+
+#include <tlhelp32.h>
 #else
 #include <arpa/inet.h>
 #include <cerrno>
@@ -121,11 +125,65 @@ bool readable(Socket socket, int milliseconds) {
 #endif
 }
 
+void runnable(std::string &tool, std::vector<std::string> &command) {
+#ifdef _WIN32
+  llvm::StringRef name(tool);
+  if (!name.ends_with_insensitive(".cmd") &&
+      !name.ends_with_insensitive(".bat"))
+    return;
+  // cmd.exe removes the first and the last quote of a command that begins
+  // with one, which breaks paths with spaces. With `call` it begins otherwise.
+  command.front() = tool;
+  command.insert(command.begin(), {"cmd", "/d", "/c", "call"});
+  auto shell = std::getenv("COMSPEC");
+  tool = shell ? shell : "C:\\Windows\\System32\\cmd.exe";
+#else
+  (void)tool;
+  (void)command;
+#endif
+}
+
 void stopProgram(const llvm::sys::ProcessInfo &program, bool force) {
 #ifdef _WIN32
-  // Windows has no signal that asks a console program to end.
+  // Windows has no signal that asks a console program to end. It also leaves
+  // the programs running that this one started, such as those of a .cmd file.
   (void)force;
+  FILETIME started, unused;
+  if (!GetProcessTimes(program.Process, &started, &unused, &unused, &unused))
+    started = {};
   TerminateProcess(program.Process, 1);
+  struct Parent {
+    DWORD id;
+    FILETIME started;
+  };
+  std::vector<Parent> stopped{{DWORD(program.Pid), started}};
+  HANDLE list = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  if (list == INVALID_HANDLE_VALUE)
+    return;
+  for (size_t i = 0; i < stopped.size(); ++i) {
+    auto parent = stopped[i];
+    PROCESSENTRY32W entry{};
+    entry.dwSize = sizeof(entry);
+    for (BOOL more = Process32FirstW(list, &entry); more;
+         more = Process32NextW(list, &entry)) {
+      if (entry.th32ParentProcessID != parent.id)
+        continue;
+      HANDLE child =
+          OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
+                      FALSE, entry.th32ProcessID);
+      if (!child)
+        continue;
+      // An older process had a parent whose number was used again.
+      FILETIME begun;
+      if (GetProcessTimes(child, &begun, &unused, &unused, &unused) &&
+          CompareFileTime(&begun, &parent.started) >= 0) {
+        stopped.push_back({entry.th32ProcessID, begun});
+        TerminateProcess(child, 1);
+      }
+      CloseHandle(child);
+    }
+  }
+  CloseHandle(list);
 #else
   kill(program.Pid, force ? SIGKILL : SIGTERM);
 #endif

@@ -601,7 +601,7 @@ std::string moduleName(const std::string &path,
   };
   auto plain = fs::path(path).lexically_normal();
   if (inside(plain))
-    return plain.string();
+    return plain.generic_string();
   std::error_code ec;
   auto real = fs::canonical(path, ec);
   for (auto &argument : arguments) {
@@ -610,7 +610,7 @@ std::string moduleName(const std::string &path,
       continue;
     auto relative = real.lexically_relative(folder.parent_path());
     if (inside(relative))
-      return relative.string();
+      return relative.generic_string();
   }
   return real.filename().string();
 }
@@ -639,7 +639,7 @@ int documentFiles(const std::vector<std::string> &paths, Target target,
       fs::path page = name.str();
       if (page.is_relative() && page == page.lexically_normal() &&
           *page.begin() != ".." && page.extension() == ".html")
-        old.push_back(page.string());
+        old.push_back(page.generic_string());
       rest = more;
     }
   } else if (fs::exists(root, ec) &&
@@ -654,8 +654,9 @@ int documentFiles(const std::vector<std::string> &paths, Target target,
   for (auto &path : files) {
     auto m = std::make_unique<Module>();
     m->name = moduleName(path, paths);
-    m->page =
-        "modules/" + fs::path(m->name).replace_extension(".html").string();
+    // Links have forward slashes on every system.
+    m->page = "modules/" +
+              fs::path(m->name).replace_extension(".html").generic_string();
     if (!pages.insert(m->page).second) {
       llvm::errs() << "two modules are named " << m->name << "\n";
       return 2;

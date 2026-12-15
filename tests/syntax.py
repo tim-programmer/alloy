@@ -81,6 +81,9 @@ sources = {
                                "value does not fit in narrower type"),
 }
 
+# Windows has the functions of math.h in its C library.
+math = [] if sys.platform == "win32" else ["-lm"]
+
 
 class Syntax(unittest.TestCase):
     def run_tool(self, *args, text=None, code=0):
@@ -176,7 +179,7 @@ static uint64_t next(void) { state ^= state << 13; state ^= state >> 7; state ^=
             (root / "main.c").write_text("\n".join(c))
             for level in ("-O0", "-O2"):
                 self.run_tool("object", level, source, root / "a.o")
-                subprocess.run(["clang", "-O1", root / "main.c", root / "a.o", "-lm", "-o", root / "a"], check=True, timeout=60)
+                subprocess.run(["clang", "-O1", root / "main.c", root / "a.o", *math, "-o", root / "a"], check=True, timeout=60)
                 result = subprocess.run([root / "a"], capture_output=True, text=True, timeout=30)
                 self.assertEqual(result.returncode, 0, result.stdout)
             for flags in (["--target=thumbv6m-none-eabi"], ["--target=thumbv7em-none-eabi", "--float-abi=hard"],
@@ -261,7 +264,7 @@ int main(void) {
             (root / "a.alloy").write_text(source)
             (root / "main.c").write_text(driver)
             self.run_tool("object", root / "a.alloy", root / "a.o")
-            subprocess.run(["clang", root / "main.c", root / "a.o", "-lm", "-o", root / "a"], check=True, timeout=30)
+            subprocess.run(["clang", root / "main.c", root / "a.o", *math, "-o", root / "a"], check=True, timeout=30)
             self.assertEqual(subprocess.run([root / "a"], timeout=5).returncode, 0)
 
     def test_narrow_traps(self):

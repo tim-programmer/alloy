@@ -92,6 +92,7 @@ class Format(Base):
         good, bad = self.root / "good.alloy", self.root / "bad.alloy"
         good.write_text("X::1;")
         good.chmod(0o640)
+        mode = good.stat().st_mode
         bad.write_text("f :: ( {   }")
         other = self.root / "notes.txt"
         other.write_text("X::1;")
@@ -106,7 +107,7 @@ class Format(Base):
         self.assertEqual(good.read_text(), "X::1;")
         self.assertEqual(self.run_tool("fmt", ".", code=1).stdout, "formatted good.alloy\n")
         self.assertEqual(good.read_text(), "X :: 1;\n")
-        self.assertEqual(good.stat().st_mode & 0o777, 0o640)
+        self.assertEqual(good.stat().st_mode, mode)
         self.assertEqual(bad.read_text(), "f :: ( {   }")
         for path in (other, self.root / "build/out.alloy", self.root / ".git/x.alloy"):
             self.assertEqual(path.read_text(), "X::1;")

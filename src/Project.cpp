@@ -1,5 +1,6 @@
 #include "Cache.h"
 #include "Frontend.h"
+#include "Platform.h"
 #include <algorithm>
 #include <cstdlib>
 #include <filesystem>
@@ -129,7 +130,9 @@ class Project {
     auto tool = findTool(command.front());
     if (!tool)
       fail("cannot locate " + command.front());
-    std::vector<llvm::StringRef> args(command.begin(), command.end());
+    auto line = command;
+    platform::runnable(*tool, line);
+    std::vector<llvm::StringRef> args(line.begin(), line.end());
     std::string message;
     if (llvm::sys::ExecuteAndWait(*tool, args, std::nullopt, {}, 0, 0,
                                   &message) != 0)
