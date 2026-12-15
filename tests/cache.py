@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 compiler = Path(sys.argv.pop(1)).resolve()
@@ -22,6 +23,9 @@ class Cache(unittest.TestCase):
         self.store = self.root / "store"
 
     def run_tool(self, *args, code=0, env=None, cwd=None):
+        # The cache keeps nothing from a build that begins within 5 ms of an
+        # edit to one of its inputs, which a compiler that starts quickly can.
+        time.sleep(0.01)
         result = subprocess.run([compiler, *args], cwd=cwd or self.root, text=True, capture_output=True, timeout=60,
                                 env={**os.environ, **(env or {})})
         self.assertEqual(result.returncode, code, (args, result))
