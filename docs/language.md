@@ -56,6 +56,21 @@ Module value initializers see previously declared values. Function bodies see
 all module bindings. Parameters and the outer function block share a scope.
 Each nested block creates a scope. A declaration can shadow an outer name,
 and its initializer sees the outer binding. Duplicates in one scope are errors.
+
+Functions are private to the object that Alloy builds: the optimizer can
+inline them or leave them out, and C code cannot call them by name.
+`#export` makes a function a global symbol that C, startup code or another
+linker input can call:
+
+```alloy
+#export firmware :: (status: &mut u32) { run(status); }
+#export #unsafe copy_out :: (to: *mut u8, count: usize) { fill(to, count); }
+```
+
+A function named `main`, [interrupt handlers](#cortex-m-interrupts-and-shared-words)
+and C prototypes are global without it. `#export` takes neither generic nor
+async functions. C can also reach a private function through a
+[function pointer](#function-pointers).
 The name `_` discards a value, as in `_ := next();` or for a parameter. It can
 be used repeatedly and cannot be read.
 The checker currently requires function and structure definitions at module
@@ -160,6 +175,7 @@ denote literal tokens. The C ABI string token includes both double quotes.
 
 ```ebnf
 module      = { declaration | foreign | "#unsafe" function | "#test" function
+            | "#export" ["#unsafe"] function
             | "#interrupt" "(" integer ")" function
             | "#shared" name ":" "u32" "=" integer ";"
             | "#protected" name ":" type "=" expr ";"

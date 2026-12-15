@@ -80,7 +80,7 @@ read :: (h: &Header) -> u16 { return h.bytes[0]; }
 }
 """
         self.assertIn("PASS generated", self.invoke(source, "test").stdout)
-        self.assertIn("define i32 @twice32", self.invoke(source, "ir").stdout)
+        self.assertIn("define internal i32 @twice32", self.invoke(source, "ir").stdout)
 
     def test_quote(self):
         self.invoke(r'''

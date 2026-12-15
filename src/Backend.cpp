@@ -217,8 +217,14 @@ class Backend {
     if (testing && foreign && name == "main")
       fail(id, "foreign main conflicts with test entry point");
     auto existing = foreign ? module.getFunction(name) : nullptr;
-    auto f =
-        Function::Create(signature, Function::ExternalLinkage, name, module);
+    // Only what code outside Alloy calls gets a global symbol: C functions,
+    // #export, main, interrupt handlers and the entry of tests.
+    bool global = foreign || n.exported || n.value == "main" || test ||
+                  a.interrupts.contains(id);
+    auto f = Function::Create(signature,
+                              global ? Function::ExternalLinkage
+                                     : Function::InternalLinkage,
+                              name, module);
     // The test runtime may already have declared this C symbol. Keep its exact
     // name, since a renamed declaration would not resolve.
     if (existing) {
@@ -264,7 +270,7 @@ class Backend {
         std::string(testing ? "alloy." : "") + std::string(nodes[id].value);
     t.poll = Function::Create(
         FunctionType::get(b.getInt1Ty(), {b.getPtrTy(), b.getInt1Ty()}, false),
-        Function::ExternalLinkage, name, module);
+        Function::InternalLinkage, name, module);
     t.poll->addRetAttr(Attribute::ZExt);
     t.poll->addParamAttr(1, Attribute::ZExt);
     if (a.target != Target::Host) {
@@ -2384,7 +2390,10 @@ class Backend {
     auto sub = di->createFunction(
         p.file, fn->getName(), fn->getName(), p.file, p.line,
         di->createSubroutineType(di->getOrCreateTypeArray(signature)), p.line,
-        DINode::FlagZero, DISubprogram::SPFlagDefinition);
+        DINode::FlagZero,
+        DISubprogram::SPFlagDefinition |
+            (fn->hasLocalLinkage() ? DISubprogram::SPFlagLocalToUnit
+                                   : DISubprogram::SPFlagZero));
     fn->setSubprogram(sub);
     scope = sub;
     locate(id);

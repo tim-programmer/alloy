@@ -65,7 +65,7 @@ class Project(unittest.TestCase):
     def test_host_object(self):
         """build_object makes a position-independent object on the host, from the cache the second time."""
         (self.root / "lib.alloy").write_text(
-            "TABLE: [2]u32 = [3, 4];\nlookup :: (i: u32) -> u32 { return TABLE[i]; }\n")
+            "TABLE: [2]u32 = [3, 4];\n#export lookup :: (i: u32) -> u32 { return TABLE[i]; }\n")
         self.plan.write_text('#run { build_object("lib.alloy", "lib.o"); }')
         args = [compiler, "project", "--explain-cache", self.plan]
         self.settle()
@@ -96,8 +96,8 @@ class Project(unittest.TestCase):
         (self.root / "parts/scale.h").write_text("#define SCALE 3\n")
         files = {
             "main.alloy": '#foreign "C" { scaled :: (x: u32) -> u32; from_s :: () -> u32; from_o :: () -> u32; '
-                          "from_a :: () -> u32; }\noffset :: () -> u32 { return 7; }\n"
-                          "firmware :: (status: &mut u32) { #unsafe volatile_store(&mut *status, "
+                          "from_a :: () -> u32; }\n#export offset :: () -> u32 { return 7; }\n"
+                          "#export firmware :: (status: &mut u32) { #unsafe volatile_store(&mut *status, "
                           "scaled(1) + from_s() + from_o() + from_a()); }",
             "scaled.c": "#include <scale.h>\nunsigned offset(void);\nint unused(void) { return missing(); }\n"
                         "unsigned scaled(unsigned x) { return x * SCALE + offset(); }\n",
@@ -140,7 +140,7 @@ class Project(unittest.TestCase):
         (self.root / "main.alloy").write_text(
             "average :: (total: u64, count: u64) -> u64 { return total / count; }\n"
             "half :: (x: f32) -> f32 { return x * 0.5f; }\n"
-            "firmware :: (status: &mut u32) {\n"
+            "#export firmware :: (status: &mut u32) {\n"
             "    seen := #unsafe volatile_load(&*status);\n"
             "    if (half(widen(f32, narrow(u16, seen & 0xFF))) > 1.0f) {\n"
             "        #unsafe volatile_store(&mut *status, narrow(u32, average(widen(u64, seen) * 1000, widen(u64, seen) + 3)));\n"
@@ -197,7 +197,7 @@ class Project(unittest.TestCase):
             "    for (i in 0..a.len) { if (i < b.len) { acc += widen(i32, a[i]) * widen(i32, b[i]); } }\n"
             "    return acc;\n}\n"
             "// Never runs: the image only has to keep mac.\n"
-            "firmware :: (a: []i16, b: []i16) -> i32 { return mac(a, b); }\n")
+            "#export firmware :: (a: []i16, b: []i16) -> i32 { return mac(a, b); }\n")
         board = repo / "examples/frdm-mcxn947"
         shutil.copy(board / "blink_start.S", self.root / "start.S")
         shutil.copy(board / "blink.ld", self.root / "image.ld")
@@ -261,7 +261,7 @@ class Project(unittest.TestCase):
                     for i, name in enumerate(results)) +
             "#shared counter: u32 = 0;\n"
             "unknown :: (v: u32) -> u32 {\n    x := v;\n    return #unsafe volatile_load(&x);\n}\n"
-            "firmware :: () {\n    #unsafe {\n"
+            "#export firmware :: () {\n    #unsafe {\n"
             "    reg_store(QUOTIENT, unknown(1000003) / unknown(7));\n"
             "    reg_store(REMAINDER, unknown(1000003) % unknown(7));\n"
             "    big := widen(u64, unknown(0xFFFFFFFF)) * 1000003;\n"

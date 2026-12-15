@@ -135,9 +135,9 @@ view :: (p: *mut u8) -> *u8 { return p; }
                 "clamp :: (value: u32, limit: u32) -> u32 { if (value > limit) { return limit; } return value; }\n"
                 "twice :: (value: u32, limit: u32) -> u32 { return clamp(value * 2, limit); }\n"
                 "STEPS: [2]*(u32, u32) -> u32 = [&clamp, &twice];\n"
-                "add_reading :: (value: u32, level: u32) -> u32 { atomic_add(calls, 1); return clamp(value, LIMITS[level]); }\n"
-                "call_count :: () -> u32 { return atomic_load(calls); }\n"
-                "step :: (index: u32) -> *(u32, u32) -> u32 { return STEPS[index]; }\n")
+                "#export add_reading :: (value: u32, level: u32) -> u32 { atomic_add(calls, 1); return clamp(value, LIMITS[level]); }\n"
+                "#export call_count :: () -> u32 { return atomic_load(calls); }\n"
+                "#export step :: (index: u32) -> *(u32, u32) -> u32 { return STEPS[index]; }\n")
             (root / "use.c").write_text(
                 "#include <stdint.h>\nuint32_t add_reading(uint32_t, uint32_t);\nuint32_t call_count(void);\n"
                 "typedef uint32_t (*step_t)(uint32_t, uint32_t);\nstep_t step(uint32_t);\n"

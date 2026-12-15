@@ -186,7 +186,7 @@ class Board(unittest.TestCase):
             self.assertEqual(run["system"], {"0xe000e010": 0, "0xe000ed0c": 0x05FA0002, "0xe000edfc": 1 << 24})
 
     def test_inputs(self):
-        """C code is linked into every test and can call Alloy functions."""
+        """C code is linked into every test and can call exported Alloy functions."""
         folder = self.log.parent / "parts"
         folder.mkdir()
         (folder / "factor.h").write_text("#define FACTOR 2\n")
@@ -196,7 +196,7 @@ class Board(unittest.TestCase):
         source = """
             #foreign "C" { start :: (); pass_test :: (); }
             main :: () {}
-            task :: (n: u32) { if (n != 2) { #trap("wrong factor"); } #unsafe pass_test(); }
+            #export task :: (n: u32) { if (n != 2) { #trap("wrong factor"); } #unsafe pass_test(); }
             #test a :: () { #unsafe start(); }
             #test b :: () { #unsafe start(); }
         """

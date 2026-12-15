@@ -3,7 +3,7 @@ Sample :: struct {
     reading: i32;
 }
 
-bump :: (samples: &mut #soa [2]Sample, i: usize) {
+#export bump :: (samples: &mut #soa [2]Sample, i: usize) {
     samples[i].reading += 1;
 }
 

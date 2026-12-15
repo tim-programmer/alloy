@@ -10,4 +10,4 @@ start :: (bits: u32) {
     }
 }
 #interrupt(20) Device_IRQHandler :: () { _ := #unsafe reg_load(STATUS); }
-firmware :: () { start(3); }
+#export firmware :: () { start(3); }

@@ -96,7 +96,7 @@ class Hal(unittest.TestCase):
         entry.write_text("#register(ro, 0x40000000) DATA: u32;\n"
                          "pick :: (x: u32) -> Option(u32) {\n"
                          "    if (x > 9) { return .None; } return .Some(x | #unsafe reg_load(DATA)); }\n"
-                         "use :: (x: u32, out: &mut u32) -> bool {\n"
+                         "#export use :: (x: u32, out: &mut u32) -> bool {\n"
                          "    match (pick(x)) { .Some(v) => { *out = v; return true; }, .None => { return false; }, }\n}\n"
                          "chain :: (x: u32) -> Result(u32, u8) { v := step(x)?; return .Ok(v + 1); }\n"
                          "step :: (x: u32) -> Result(u32, u8) { if (x > 9) { return .Err(3); } return .Ok(x); }\n"

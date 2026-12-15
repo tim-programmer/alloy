@@ -198,11 +198,11 @@ good :: () { critical { safe += 1; } }
 
     def test_code(self):
         source = state + """#register(rw, 0x40000000) R: u32;
-update :: (x: u32) -> u32 { critical { s.a = x; v := n; n = x; #unsafe reg_store(R, x); return v; } }
-early :: (c: bool) { critical { if (c) { return; } n = 1; } }
-nested :: () { critical { n = 1; critical { s.a = 1; } s.b[0] = 2; } }
-masked :: () -> bool { return interrupts_masked(); }
-read :: () -> u32 { critical { return n + s.a + s.b[0]; } }
+#export update :: (x: u32) -> u32 { critical { s.a = x; v := n; n = x; #unsafe reg_store(R, x); return v; } }
+#export early :: (c: bool) { critical { if (c) { return; } n = 1; } }
+#export nested :: () { critical { n = 1; critical { s.a = 1; } s.b[0] = 2; } }
+#export masked :: () -> bool { return interrupts_masked(); }
+#export read :: () -> u32 { critical { return n + s.a + s.b[0]; } }
 """
         for target in [m33, m4]:
             for level in ["-O0", "-O1", "-O2", "-O3", "-Os", "-Oz"]:
@@ -229,7 +229,7 @@ read :: () -> u32 { critical { return n + s.a + s.b[0]; } }
         # Every path that leaves the function after masking restores first.
         source = state + "f :: (c: u32) -> u32 { critical { if (c == 1) { return 5; } if (c == 2) { n = 1; return 6; } } return 7; }"
         ir = self.invoke(source, "ir", m33)
-        body = ir[ir.index("define i32 @f"):]
+        body = ir[ir.index("define internal i32 @f"):]
         body = body[:body.index("\n}")]
         self.assertEqual(body.count("@alloy.critical.enter"), 1)
         self.assertEqual(body.count("@alloy.critical.exit"), 3)

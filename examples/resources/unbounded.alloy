@@ -10,7 +10,7 @@ depth :: (n: u32) -> u32 {
     return below ^ depth(n / 2);
 }
 
-firmware :: () {
+#export firmware :: () {
     #unsafe enable_interrupts();
     while (true) { atomic_store(level, depth(atomic_load(level) & 7)); }
 }

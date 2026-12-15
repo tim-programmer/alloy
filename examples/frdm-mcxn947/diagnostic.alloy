@@ -4,7 +4,7 @@
 
 EXPECTED :: #run (6 * 7);
 
-firmware :: (status: &mut i32) {
+#export firmware :: (status: &mut i32) {
     #unsafe {
         volatile_store(&mut *status, 21);
         samples := [10, 11, volatile_load(&*status)];

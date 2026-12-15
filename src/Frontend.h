@@ -87,6 +87,8 @@ struct Node {
   bool reflected = false;
   bool opaque = false;
   bool async = false;
+  // A global symbol that C and startup code can call, see #export.
+  bool exported = false;
   // Source file the code was written in, numbered while merging imports.
   unsigned module = 0;
 };

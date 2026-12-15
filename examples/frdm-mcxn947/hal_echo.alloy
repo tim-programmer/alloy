@@ -19,7 +19,7 @@ run :: (status: &mut u32) -> Result(bool, BoardError) {
 
 // Status 1 means open, 2 echoing, 3 echoing after a receive error.
 // 0xBAD01 is an unfinished greeting and 0xBAD02 a device that failed to open.
-firmware :: (status: &mut u32) {
+#export firmware :: (status: &mut u32) {
     match (run(&mut *status)) {
         .Ok(finished) => { #unsafe volatile_store(&mut *status, 0xBAD01); },
         .Err(e) => { #unsafe volatile_store(&mut *status, 0xBAD02); },

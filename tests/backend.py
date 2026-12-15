@@ -129,7 +129,7 @@ A :: #run adjust();
     def test_comptime(self):
         source = example.with_name("comptime.alloy").read_text()
         self.invoke(source)
-        ir = self.invoke(source, "ir").stdout.split("define i32 @answer")[1]
+        ir = self.invoke(source, "ir").stdout.split("define internal i32 @answer")[1]
         self.assertIn("ret i32 720", ir)
         self.assertNotIn("call ", ir)
         self.invoke("""fib :: (n: int) -> int {
@@ -212,7 +212,7 @@ A :: #run adjust();
 
     def test_ir(self):
         result = self.invoke(example.read_text(), "ir")
-        self.assertIn("define i32 @square", result.stdout)
+        self.assertIn("define internal i32 @square", result.stdout)
         self.assertNotIn("square_negative", result.stdout)
         self.assertNotIn("sum_squares", result.stdout)
 
@@ -309,7 +309,7 @@ SIGNED :: #run back(-127, -1);
                 self.invoke("f :: () {" + body + "}", "check", status=1)
         with tempfile.TemporaryDirectory() as directory:
             path, out = Path(directory) / "r.alloy", Path(directory) / "r.o"
-            path.write_text("f :: (x: u32, n: u32) -> u32 { return x >>> n; }")
+            path.write_text("#export f :: (x: u32, n: u32) -> u32 { return x >>> n; }")
             subprocess.run([compiler, "object", "--target=thumbv8m.main-none-eabi", path, out], check=True)
             asm = subprocess.run(["llvm-objdump", "-d", "--no-show-raw-insn", out], check=True,
                                  capture_output=True, text=True).stdout
@@ -380,7 +380,7 @@ make :: () -> [400]i32 { return [3; 400]; }
         ]:
             with self.subTest(body=body):
                 ir = self.invoke(source + "f :: () {" + body + "}", "ir").stdout
-                body_ir = ir.split("define void @f()")[1].split("\n}")[0]
+                body_ir = ir.split("define internal void @f()")[1].split("\n}")[0]
                 self.assertEqual(body_ir.count("alloca [400 x i32]"), slots, body_ir)
                 self.assertNotIn("@alloy.data.TABLE)", body_ir)
 

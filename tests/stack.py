@@ -185,17 +185,19 @@ class Stack(unittest.TestCase):
         self.assertEqual(one["assumptions"], [{"interrupt_nesting": 1}])
 
     def test_levels(self):
-        totals = {}
+        totals, paths = {}, {}
         for level in ("-O0", "-O2", "-Oz"):
             self.project("--stack", level)
             data = self.report()
             totals[level] = data["stack"]
+            paths[level] = data["entry"]["path"]
             self.assertEqual(data["tasks"]["slots"], 2)
             functions = {f["name"]: f for f in data["functions"]}
             self.assertEqual(data["entry"]["stack"],
                              sum(functions[name]["frame"] for name in data["entry"]["path"]))
         self.assertGreater(totals["-O0"], totals["-O2"])
-        self.assertIn("average", data["entry"]["path"])
+        # Optimized code may inline the task into the executor.
+        self.assertIn("average", paths["-O0"])
         self.project("-O0", f"--max-stack={totals['-O2']}", error="stack budget exceeded")
         self.project("-O2", f"--max-stack={totals['-O2']}")
 

@@ -765,7 +765,7 @@ struct Session {
             "break",  "continue", "for",     "struct",   "defer",   "bool",
             "i32",    "u32",      "usize",   "#test",    "#unsafe", "#import",
             "#trait", "#impl",    "Drop",    "#generic", "#insert", "#exchange",
-            "#trap",  "#run",     "#assert", "widen",    "narrow"})
+            "#trap",  "#run",     "#assert", "widen",    "narrow",  "#export"})
         add(key, 14, "Alloy");
       return list;
     }

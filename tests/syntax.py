@@ -193,7 +193,7 @@ class Syntax(unittest.TestCase):
 
     def test_low_byte(self):
         """The check of a masked value disappears."""
-        source = f'#import "{repo}/std/bits.alloy"; f :: (x: u32) -> u8 {{ return low_byte(x); }}'
+        source = f'#import "{repo}/std/bits.alloy"; #export f :: (x: u32) -> u8 {{ return low_byte(x); }}'
         with tempfile.TemporaryDirectory() as tmp:
             for level in ("-O1", "-O2", "-Os", "-Oz"):
                 self.run_tool("object", level, target, "-", Path(tmp) / "a.o", text=source)

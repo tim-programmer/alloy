@@ -101,8 +101,8 @@ score :: (s: &Sum) -> u32 {{
 #insert ring_new(u8, 200) as bytes;
 #protected queue: Ring(u8, 200) = #run bytes();
 #protected preset: [2]Option(u32) = [.None, .Some(9)];
-put :: (byte: u8) { critical { ring_enqueue(&mut queue, byte); } }
-peek :: () -> u32 { critical { match (&preset[1]) { .Some(n) => { return *n; }, .None => { return 0; }, } } }
+#export put :: (byte: u8) { critical { ring_enqueue(&mut queue, byte); } }
+#export peek :: () -> u32 { critical { match (&preset[1]) { .Some(n) => { return *n; }, .None => { return 0; }, } } }
 """
         with tempfile.TemporaryDirectory() as tmp:
             obj = Path(tmp) / "a.o"

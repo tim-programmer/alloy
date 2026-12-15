@@ -30,7 +30,7 @@ echo :: (first: UartBuffer, status: &mut u32) -> Result(bool, UartRxError) {
     }
 }
 
-firmware :: (status: &mut u32) {
+#export firmware :: (status: &mut u32) {
     #unsafe volatile_store(&mut *status, 1);
     if (!configure_clock()) { return; }
     configure_pins();

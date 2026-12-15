@@ -8,7 +8,7 @@ poll_led :: (last: &mut u32) -> bool {
     return true;
 }
 
-firmware :: (status: &mut u32) {
+#export firmware :: (status: &mut u32) {
     #unsafe {
         volatile_store(&mut *status, 1);
         if (!configure_clock()) { return; }

@@ -11,5 +11,5 @@ make_squares :: () -> [16]u32 {
 SQUARES :: #run make_squares();
 #assert(SQUARES[7] == 49);
 
-lookup :: (i: usize) -> u32 { return SQUARES[i]; }
+#export lookup :: (i: usize) -> u32 { return SQUARES[i]; }
 #test table :: () { #assert(lookup(15) == 225); }

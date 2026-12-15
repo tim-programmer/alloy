@@ -123,7 +123,7 @@ verify :: (seed: u32) -> u32 {
 }
 
 // Read the seed back through volatile storage so it stays unknown at -O2.
-firmware :: (status: &mut u32) {
+#export firmware :: (status: &mut u32) {
     #unsafe {
         volatile_store(&mut *status, 21);
         failed := verify(volatile_load(&*status));

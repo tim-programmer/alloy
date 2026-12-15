@@ -13,12 +13,12 @@ receive_from :: (port: &mut S) -> Option(u8) { return S.try_receive(port); }
 #generic(S: SerialPort)
 fault_from :: (port: &mut S) -> bool { return S.take_fault(port); }
 
-pulse :: (led: &mut RedLed) { pulse_pin(led); }
-receive :: (uart: &mut BoardUart) -> Option(u8) { return receive_from(uart); }
-fault :: (uart: &mut BoardUart) -> bool { return fault_from(uart); }
-write :: (data: []u8, retries: u32, uart: &mut BoardUart) -> usize {
+#export pulse :: (led: &mut RedLed) { pulse_pin(led); }
+#export receive :: (uart: &mut BoardUart) -> Option(u8) { return receive_from(uart); }
+#export fault :: (uart: &mut BoardUart) -> bool { return fault_from(uart); }
+#export write :: (data: []u8, retries: u32, uart: &mut BoardUart) -> usize {
     return serial_write(uart, data, retries);
 }
-step :: (echo: &mut Echo, uart: &mut BoardUart, led: &mut RedLed) -> bool {
+#export step :: (echo: &mut Echo, uart: &mut BoardUart, led: &mut RedLed) -> bool {
     return echo_step(echo, uart, led);
 }

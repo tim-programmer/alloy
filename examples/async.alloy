@@ -47,7 +47,7 @@ start :: () -> bool {
 }
 
 // Board code would sleep until the next interrupt when there is no work.
-firmware :: () {
+#export firmware :: () {
     if (!start()) { return; }
     while (true) { task_poll(); }
 }

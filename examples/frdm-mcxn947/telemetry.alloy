@@ -28,7 +28,7 @@ run :: (status: &mut u32) -> Result(bool, BoardError) {
 
 // Status 0x10000 means ready, with the number of replies in the low half.
 // 0xBAD02 is a device that failed to open.
-firmware :: (status: &mut u32) {
+#export firmware :: (status: &mut u32) {
     match (run(&mut *status)) {
         .Ok(_) => {},
         .Err(_) => { #unsafe volatile_store(&mut *status, 0xBAD02); },

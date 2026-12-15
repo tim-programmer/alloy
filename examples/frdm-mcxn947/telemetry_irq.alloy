@@ -29,7 +29,7 @@ run :: (status: &mut u32) -> Result(bool, BoardError) {
 
 // The status has the same meaning as in telemetry.alloy. A reply counts once
 // its last byte is in the queue.
-firmware :: (status: &mut u32) {
+#export firmware :: (status: &mut u32) {
     match (run(&mut *status)) {
         .Ok(_) => {},
         .Err(_) => { #unsafe volatile_store(&mut *status, 0xBAD02); },

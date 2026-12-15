@@ -135,7 +135,7 @@ class Formatter {
   static bool attribute(Text text) {
     return text == "#generic" || text == "#reflect" || text == "#opaque" ||
            text == "#unsafe" || text == "#async" || text == "#interrupt" ||
-           text == "#test" || text == "#register";
+           text == "#test" || text == "#register" || text == "#export";
   }
   // The parenthesis of a loop header, as opposed to a function named for.
   bool loop(size_t i) const {

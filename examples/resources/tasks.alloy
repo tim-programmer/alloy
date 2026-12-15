@@ -57,7 +57,7 @@ spawned :: (id: Option(u32)) -> bool {
     match (id) { .Some(task) => { return true; }, .None => { return false; }, }
 }
 
-firmware :: () {
+#export firmware :: () {
     if (!spawned(task_spawn(watch(1000))) || !spawned(task_spawn(average()))) { return; }
     match (systick_reload(12000000, 1000)) {
         .None => { return; },

@@ -89,8 +89,8 @@ class Layout(unittest.TestCase):
         # Supply storage from C so a matching indexing bug in Alloy's reader
         # and writer cannot hide transposed data or missing alignment padding.
         ir = self.invoke(point + """
-        rows :: (p: &mut #aos [3]P) { p[1].tag = 9; p[2].value += 7; }
-        cols :: (p: &mut #soa [3]P) { p[1].tag = 9; p[2].value += 7; }
+        #export rows :: (p: &mut #aos [3]P) { p[1].tag = 9; p[2].value += 7; }
+        #export cols :: (p: &mut #soa [3]P) { p[1].tag = 9; p[2].value += 7; }
         """, "ir")
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)

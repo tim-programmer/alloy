@@ -1,5 +1,6 @@
-// Freestanding module. The board's startup code can call this function.
-scale_sample :: (sample: usize) -> usize {
+// Freestanding module. #export lets the board's startup code call this
+// function.
+#export scale_sample :: (sample: usize) -> usize {
     return sample / 4;
 }
 

@@ -301,7 +301,8 @@ alloyc build app.alloy app scale.c
 ```
 
 C files given after the output name are compiled and linked with the program.
-C can also call Alloy functions back, through
+C can also call Alloy functions back: by name if they are marked
+[`#export`](language.md#names-and-control-flow), or through
 [function pointers](language.md#function-pointers). See
 [imports](language.md#imports) for the C types that Alloy understands.
 
@@ -316,7 +317,7 @@ Save this as `led.alloy`.
 #register(rw, 0x40096000) LED_OUTPUT: u32;
 LED: u32 : 1 << 10;
 
-led_on :: () {
+#export led_on :: () {
     #unsafe reg_store(LED_OUTPUT, reg_load(LED_OUTPUT) | LED);
 }
 
@@ -333,11 +334,13 @@ alloyc object --target=thumbv8m.main-none-eabi led.alloy led.o
 
 On your computer, tests give each register address a word of memory that starts
 at zero, so hardware code can be tested without the hardware. The second
-command compiles for a Cortex-M33. The targets are `thumbv6m-none-eabi`
-(Cortex-M0 and M0+), `thumbv7m-none-eabi` (Cortex-M3), `thumbv7em-none-eabi`
-(Cortex-M4 and M7), `thumbv8m.base-none-eabi` (Cortex-M23),
-`thumbv8m.main-none-eabi` (Cortex-M33) and `riscv32-unknown-elf` (RV32IM). Link
-the object into firmware of your own, or let Alloy build the whole image:
+command compiles for a Cortex-M33, and `#export` makes `led_on` a symbol that
+your C code or startup can call. Other functions stay private to the object.
+The targets are `thumbv6m-none-eabi` (Cortex-M0 and M0+), `thumbv7m-none-eabi`
+(Cortex-M3), `thumbv7em-none-eabi` (Cortex-M4 and M7),
+`thumbv8m.base-none-eabi` (Cortex-M23), `thumbv8m.main-none-eabi` (Cortex-M33)
+and `riscv32-unknown-elf` (RV32IM). Link the object into firmware of your own,
+or let Alloy build the whole image:
 
 - A [project](projects.md) is a `build.alloy` file that builds firmware from
   Alloy, C and assembly, with a startup file and a linker script, and caches

@@ -36,6 +36,33 @@ class Targets(unittest.TestCase):
                 self.assertIn("overflow", self.compile(
                     "check", target, "x: usize : #run (4294967295 + 1);", status=1).stderr)
 
+    def test_export(self):
+        """Only exported functions, main and interrupt handlers become global symbols."""
+        source = ("helper :: (x: u32) -> u32 { return x * 3; }\n"
+                  "#export api :: (x: u32) -> u32 { return helper(x) + 1; }\n"
+                  "#export #unsafe raw :: (p: *mut u32) { #unsafe { *p = helper(*p); } }\n"
+                  "#interrupt(15) SysTick_Handler :: () {}\n"
+                  "main :: () {}\n")
+        with tempfile.TemporaryDirectory() as directory:
+            obj = Path(directory) / "export.o"
+            for level in ("-O0", "-O2"):
+                with self.subTest(level=level):
+                    self.compile("object", "thumbv8m.main-none-eabi", source, obj, options=[level])
+                    symbols = subprocess.check_output(["llvm-nm", obj], text=True)
+                    for name in ("api", "raw", "SysTick_Handler", "main"):
+                        self.assertRegex(symbols, rf" T {name}\n")
+                    # Private, so -O2 inlines it and leaves it out.
+                    if level == "-O0":
+                        self.assertRegex(symbols, r" t helper\n")
+                    else:
+                        self.assertNotIn("helper", symbols)
+        for code, message in [("#export Point :: struct { x: u32; }", "#export requires a function"),
+                              ("#export #async run :: () {}", "#export requires a function"),
+                              ("#export LIMIT :: 3;", "#export requires a function"),
+                              ("#export #generic(T: type) f :: (x: T) {}", "#export requires a function")]:
+            with self.subTest(code=code):
+                self.assertIn(message, self.compile("check", "thumbv8m.main-none-eabi", code, status=1).stderr)
+
     def test_stack_note(self):
         """Objects for a microcontroller leave out the note that GNU ld reads as stack permissions."""
         def sections(path):
@@ -76,7 +103,7 @@ class Targets(unittest.TestCase):
 
     def test_float_abi(self):
         """--float-abi=hard passes values in FPU registers, and only cores with an FPU have it."""
-        source = "scale :: (x: f32, y: f32) -> f32 { return x * y + 1.0f; }\n"
+        source = "#export scale :: (x: f32, y: f32) -> f32 { return x * y + 1.0f; }\n"
         for target, cpu in (("thumbv7em-none-eabi", "cortex-m4"), ("thumbv8m.main-none-eabi", "cortex-m33")):
             for abi, fpu in (("soft", False), ("hard", True)):
                 with self.subTest(target=target, abi=abi), tempfile.TemporaryDirectory() as directory:
@@ -102,10 +129,10 @@ class Targets(unittest.TestCase):
 
     def test_cpu(self):
         """--cpu names the exact core. Without it, code runs on every core of the family."""
-        source = ("mac :: (a: []i16, b: []i16) -> i32 {\n    mut acc: i32 = 0;\n"
+        source = ("#export mac :: (a: []i16, b: []i16) -> i32 {\n    mut acc: i32 = 0;\n"
                   "    for (i in 0..a.len) { if (i < b.len) { acc += widen(i32, a[i]) * widen(i32, b[i]); } }\n"
                   "    return acc;\n}\n"
-                  "add :: (total: u32, data: []u8) -> u32 {\n    mut sum := total;\n"
+                  "#export add :: (total: u32, data: []u8) -> u32 {\n    mut sum := total;\n"
                   "    for (b in &data) { sum += widen(u32, *b); }\n    return sum;\n}\n")
         target = "thumbv8m.main-none-eabi"
         def without_dsp(path):
@@ -135,7 +162,7 @@ class Targets(unittest.TestCase):
         # The FPU of a Cortex-M7 can do double precision.
         with tempfile.TemporaryDirectory() as directory:
             obj = Path(directory) / "wide.o"
-            wide = "mul :: (x: f64, y: f64) -> f64 { return x * y; }\n"
+            wide = "#export mul :: (x: f64, y: f64) -> f64 { return x * y; }\n"
             for cpu, hardware in (("cortex-m7", True), ("cortex-m7+nofp.dp", False), ("cortex-m4", False)):
                 with self.subTest(cpu=cpu):
                     self.compile("object", "thumbv7em-none-eabi", wide, obj,

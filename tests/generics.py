@@ -22,7 +22,7 @@ class Generics(unittest.TestCase):
         self.assertNotIn("(generic", expanded)
         self.assertIn("(struct Bytes", expanded)
         self.assertIn("(function max_byte", expanded)
-        self.assertIn("define float @max_float", self.invoke(sample, "ir"))
+        self.assertIn("define internal float @max_float", self.invoke(sample, "ir"))
         self.invoke("""
             #insert fact(i32) as factorial;
             #generic(T: type)

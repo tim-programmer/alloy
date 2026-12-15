@@ -57,7 +57,7 @@ class Cache(unittest.TestCase):
     def test_imports_and_edits(self):
         leaf = self.write("leaf.alloy", "leaf :: () -> u32 { return 1; }\n")
         self.write("mid.alloy", '#import "leaf.alloy";\nmid :: () -> u32 { return leaf(); }\n')
-        main = self.write("main.alloy", '#import "mid.alloy";\nfirmware :: () -> u32 { return mid(); }\n')
+        main = self.write("main.alloy", '#import "mid.alloy";\n#export firmware :: () -> u32 { return mid(); }\n')
         self.assertEqual(self.compile(main), "cache miss object main.alloy (first build)")
         self.assertEqual(self.compile(main), "cache hit  object main.alloy")
         leaf.write_text("leaf :: () -> u32 { return 2; }\n")
@@ -82,14 +82,14 @@ class Cache(unittest.TestCase):
         self.write("two.alloy", "leaf :: () -> u32 { return 2; }\n")
         link = self.root / "leaf.alloy"
         link.symlink_to("one.alloy")
-        main = self.write("main.alloy", '#import "leaf.alloy";\nfirmware :: () -> u32 { return leaf(); }\n')
+        main = self.write("main.alloy", '#import "leaf.alloy";\n#export firmware :: () -> u32 { return leaf(); }\n')
         self.compile(main)
         link.unlink()
         link.symlink_to("two.alloy")
         self.assertIn("leaf.alloy changed", self.compile(main))
 
     def test_flags_and_targets(self):
-        main = self.write("main.alloy", "firmware :: (x: u32) -> u32 { return x * 3; }\n")
+        main = self.write("main.alloy", "#export firmware :: (x: u32) -> u32 { return x * 3; }\n")
         self.compile(main)
         for flags, target, reason in ((["-Oz"], m33, "optimization changed"), (["-g"], m33, "debug information"),
                                       ([], m4, "first build"), ([], rv32, "first build")):
@@ -112,7 +112,7 @@ class Cache(unittest.TestCase):
         svd.write_text(text)
         self.assertIn("cache hit", self.compile(main))
         # Messages from generators appear every time.
-        noisy = self.write("noisy.alloy", '#run { #print("hello"); }\nfirmware :: () {}\n')
+        noisy = self.write("noisy.alloy", '#run { #print("hello"); }\n#export firmware :: () {}\n')
         self.assertIn("the build prints messages", self.compile(noisy))
         self.assertIn("same generated code", self.compile(noisy))
 
@@ -122,7 +122,7 @@ class Cache(unittest.TestCase):
         main = app / "main.alloy"
         (app / "alloy.lock").unlink(missing_ok=True)
         text = main.read_text()
-        main.write_text(text + "\nfirmware :: () { }\n")
+        main.write_text(text + "\n#export firmware :: () { }\n")
         self.compile(main)
         self.assertIn("cache hit", self.compile(main))
         self.run_tool("package", app)
@@ -141,7 +141,7 @@ class Cache(unittest.TestCase):
         self.write("sys/other.h", "int unused(void);\n")
         header = self.write("api.h", '#include "types.h"\n#include <stdint.h>\nword get(word x);\n')
         types = self.write("types.h", "typedef unsigned word;\n")
-        main = self.write("main.alloy", '#c_import "api.h";\nfirmware :: () -> u32 { return #unsafe get(1); }\n')
+        main = self.write("main.alloy", '#c_import "api.h";\n#export firmware :: () -> u32 { return #unsafe get(1); }\n')
         self.compile(main)
         self.assertIn("cache hit", self.compile(main))
         types.write_text("typedef unsigned int word; // same\n")
@@ -158,7 +158,7 @@ class Cache(unittest.TestCase):
         self.compile(main, code=1)
 
     def test_damage(self):
-        main = self.write("main.alloy", "firmware :: () -> u32 { return 7; }\n")
+        main = self.write("main.alloy", "#export firmware :: () -> u32 { return 7; }\n")
         self.compile(main)
         entries = [p for p in self.store.rglob("*") if p.is_file() and len(p.name) == 64]
         self.assertGreaterEqual(len(entries), 4)
@@ -177,7 +177,7 @@ class Cache(unittest.TestCase):
         self.assertIn("cache hit", self.compile(main))
 
     def test_clear(self):
-        main = self.write("main.alloy", "firmware :: () -> u32 { return 7; }\n")
+        main = self.write("main.alloy", "#export firmware :: () -> u32 { return 7; }\n")
         self.compile(main)
         own = [self.write("store/notes.txt", "mine"), self.write("store/objects/mine.o", "mine"),
                self.write("store/objects/" + "a" * 64, "not an entry")]
@@ -199,7 +199,7 @@ class Cache(unittest.TestCase):
         self.assertEqual([p.name for p in other.iterdir()], ["file"])
 
     def test_concurrent(self):
-        sources = [self.write(f"m{i}.alloy", f"firmware :: () -> u32 {{ return {i}; }}\n") for i in range(3)]
+        sources = [self.write(f"m{i}.alloy", f"#export firmware :: () -> u32 {{ return {i}; }}\n") for i in range(3)]
         for _ in range(3):
             jobs = []
             for i in range(12):
@@ -328,7 +328,7 @@ class Cache(unittest.TestCase):
         self.write("second/size.h", '#ifndef BASE\n#error "include base.h before include size.h"\n#endif\n#define SIZE 1\n')
         self.write("part.c", "#define BASE 1\n#include <size.h>\nunsigned size(void) { return SIZE; }\n")
         self.write("main.alloy", '#foreign "C" { size :: () -> u32; }\n'
-                                 "firmware :: (status: &mut u32) { #unsafe volatile_store(&mut *status, size()); }\n")
+                                 "#export firmware :: (status: &mut u32) { #unsafe volatile_store(&mut *status, size()); }\n")
         self.write("build.alloy", '#run { build_firmware("main.alloy", "b", "blink_start.S", "blink.ld", "part.c", '
                                   '"first", "second"); }')
         self.project()
@@ -347,7 +347,7 @@ class Cache(unittest.TestCase):
     def test_stdin(self):
         args = ["object", f"--cache-dir={self.store}", "--explain-cache", f"--target={m33}", "-", "a.o"]
         for expected in ("source is standard input", "same generated code"):
-            result = subprocess.run([compiler, *args], cwd=self.root, input="firmware :: () {}", text=True,
+            result = subprocess.run([compiler, *args], cwd=self.root, input="#export firmware :: () {}", text=True,
                                     capture_output=True)
             self.assertEqual(result.returncode, 0, result)
             self.assertIn(expected, result.stdout)

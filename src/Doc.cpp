@@ -460,6 +460,8 @@ class Site {
       tags += tag("C");
     if (inner.async)
       tags += tag("async");
+    if (inner.exported)
+      tags += tag("exported");
     if (n.kind == "interrupt")
       tags += tag("interrupt " + std::string(n.value));
     if (inner.opaque)

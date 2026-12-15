@@ -236,9 +236,11 @@ build/alloyc object --target=thumbv8m.main-none-eabi examples/layout.alloy build
 
 Use Clang built with ARM and RISC-V targets. The `object` command emits a
 relocatable ELF file without linking startup code, a C runtime or tests.
-No `main` function is required. Use a board-specific linker script, startup
-code and the [runtime helpers](docs/projects.md#runtime-helpers) when linking
-firmware.
+No `main` function is required. Functions marked
+[`#export`](docs/language.md#names-and-control-flow) become symbols that startup
+code and C can call, and the others stay private to the object. Use a
+board-specific linker script, startup code and the
+[runtime helpers](docs/projects.md#runtime-helpers) when linking firmware.
 
 ```sh
 build/alloyc test examples/embedded.alloy
@@ -344,7 +346,8 @@ implementations, pass C sources or object files after the host output path.
 When cross-compiling, compile matching C objects separately and link them
 with the Alloy object. Imported C calls require `#unsafe`.
 
-C can also call Alloy back through a
+C can also call Alloy back, by name if the function is marked
+[`#export`](docs/language.md#names-and-control-flow), or through a
 [function pointer](docs/language.md#function-pointers), such as the compare
 function of `qsort` in [callbacks.alloy](examples/callbacks.alloy).
 
@@ -358,7 +361,7 @@ build/alloyc object examples/embedded.alloy build/embedded.o
 clang -shared build/embedded.o -o build/libembedded.so
 ```
 
-C declares the Alloy functions under their own names, such as
+C declares the exported Alloy functions under their own names, such as
 `size_t scale_sample(size_t sample);` here. A `main` in the object becomes the
 `main` of the program.
 

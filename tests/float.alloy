@@ -17,7 +17,7 @@ unknown :: (value: u32) -> u32 {
 number :: (value: u32) -> f32 { return widen(f32, narrow(u16, unknown(value))); }
 
 // Called from float.c.
-halve :: (x: f32) -> f32 { return x * 0.5f; }
+#export halve :: (x: f32) -> f32 { return x * 0.5f; }
 
 #test calls_between_c_and_alloy :: () {
     #assert((#unsafe scale(number(3), 2.5f)) == 7.5f);

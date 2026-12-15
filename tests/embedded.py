@@ -83,7 +83,7 @@ class Embedded(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             def link(source, start, script, error=None):
-                (tmp / "app.alloy").write_text("firmware :: (status: &mut u32) {}\n" + source)
+                (tmp / "app.alloy").write_text("#export firmware :: (status: &mut u32) {}\n" + source)
                 subprocess.run([compiler, "object", *flags, tmp / "app.alloy", tmp / "app.o"],
                                check=True, timeout=15)
                 subprocess.run([*arm, board / start, "-o", tmp / "start.o"], check=True, timeout=15)
@@ -117,7 +117,8 @@ class Embedded(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             for target in [m33, "thumbv7em-none-eabi", "thumbv7m-none-eabi", "thumbv8m.base-none-eabi", "thumbv6m-none-eabi", "riscv32-unknown-elf"]:
                 obj = Path(tmp) / "standard.o"
-                subprocess.run([compiler, "object", "--target=" + target,
+                # Unoptimized, the private functions of the library stay in the object.
+                subprocess.run([compiler, "object", "-O0", "--target=" + target,
                                 root / "examples/standard.alloy", obj], check=True, timeout=15)
                 # Only runtime helpers, such as division on the Cortex-M0+, are left to the linker.
                 undefined = subprocess.check_output(["llvm-nm", "-u", obj], text=True).split()[1::2]

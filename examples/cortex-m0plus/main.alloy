@@ -44,7 +44,7 @@ start_ticks :: () -> bool {
     }
 }
 
-firmware :: () {
+#export firmware :: () {
     if (!start_ticks()) { return; }
     #unsafe enable_interrupts();
     mut begin := atomic_load(milliseconds);

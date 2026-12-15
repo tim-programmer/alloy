@@ -7,7 +7,7 @@ for it in this repository, so adapt it to yours.
 |---|---|
 | [start.S](start.S) | Vector table with the 32 external interrupts of ARMv6-M, and the code that sets up variables and calls `firmware` |
 | [m0plus.ld](m0plus.ld) | 64 KiB of flash at `0x00000000` and 8 KiB of RAM at `0x20000000` |
-| [main.alloy](main.alloy) | SysTick counts milliseconds, and the main loop measures itself |
+| [main.alloy](main.alloy) | SysTick counts milliseconds, and the main loop measures itself. `#export` lets the startup call `firmware` |
 
 From the repository root:
 

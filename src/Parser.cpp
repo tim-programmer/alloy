@@ -466,6 +466,17 @@ class Parser {
       expect(";");
       return node(start, "shared", key, {t, value});
     }
+    if (eat("#export")) {
+      if (at() != "#unsafe" && (current().kind != Kind::Name || at(1) != "::"))
+        fail("#export requires a function");
+      auto item = declaration();
+      auto &def = tree.nodes[item];
+      Id fn = def.kind == "unsafe" ? def.children.front() : item;
+      if (tree.nodes[fn].kind != "function")
+        fail("#export requires a function");
+      tree.nodes[fn].exported = true;
+      return item;
+    }
     if (eat("#async")) {
       auto key = name();
       expect("::");
