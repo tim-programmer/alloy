@@ -3,6 +3,8 @@ set(doc ${CMAKE_INSTALL_DATADIR}/doc/alloy)
 set(share ${CMAKE_INSTALL_DATADIR}/alloy)
 install(TARGETS alloyc RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(DIRECTORY std DESTINATION ${share} FILES_MATCHING PATTERN "*.alloy")
+# Helpers such as __aeabi_uidiv, which alloyc compiles for each target.
+install(DIRECTORY runtime/compiler-rt DESTINATION ${share}/runtime)
 install(DIRECTORY editors/nvim DESTINATION ${share}/editors)
 install(FILES editors/neovim.lua DESTINATION ${share}/editors)
 install(FILES LICENSE README.md DESTINATION ${doc})

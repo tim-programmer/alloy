@@ -51,6 +51,23 @@ left out. Clang provides headers such as `stdint.h`, but no C library. Even C
 code without calls can need `memcpy` or `memset`, so add a library or a
 [small file](../examples/freertos/runtime.c) with them.
 
+## Runtime helpers
+
+Some operations have no instruction on a core, such as division on a
+Cortex-M0+, 64-bit division, or floating point without an FPU. The code calls
+helpers such as `__aeabi_uldivmod` and `__aeabi_fmul` for them instead. Every
+image is linked with these helpers from LLVM's compiler-rt, which comes with
+Alloy in [runtime](../runtime/README.md). They are built for the target the
+first time and then come from the [build cache](#build-cache). Only the
+helpers that the image calls are linked, and a library among the inputs that
+provides the same ones takes precedence.
+
+To link an object from `alloyc object` with another toolchain, build the
+helpers as an archive with `alloyc runtime --target=TRIPLE helpers.a`, or use
+the library of that toolchain, such as `libgcc.a`.
+
+## C and Alloy together
+
 Alloy functions are exported under their own names, and C declares them like
 other C functions. In the other direction use `#foreign "C"` or
 [`#c_import`](language.md#imports). The
@@ -314,8 +331,10 @@ The total is `unknown` if the program can reach one of these, and then any
 - Calls or jumps through a pointer, including `&dyn` methods. RISC-V jump
   tables for large `match` statements also count.
 - Functions with a dynamic frame or a stack switch
-- Assembly or C that changes the stack pointer without frame data. C files of
-  a project have it. Compile others with `-fstack-size-section`.
+- Assembly or C that changes the stack pointer without frame data, in a loop
+  or by an amount in a register. C files of a project have frame data, and
+  `-fstack-size-section` adds it to others. Without a loop, the analysis adds
+  up what each step claims, which covers the assembly of the runtime helpers.
 
 An RTOS switches stacks, so its total is always unknown. `alloyc stack` still
 lists a bound for each task function, to which the context that the kernel

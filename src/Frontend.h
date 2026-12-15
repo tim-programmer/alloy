@@ -288,8 +288,11 @@ std::vector<std::string> inputCommand(const std::string &source,
 // Finds a program of LLVM. Copies that came with this compiler match its
 // version and come before others on PATH.
 llvm::ErrorOr<std::string> findTool(llvm::StringRef name);
-// The folder that #import "@std/..." reads, or an empty path.
-std::string standardLibrary();
+// A folder of the source tree that is installed in share/alloy, such as std,
+// or an empty path.
+std::string sharedFolder(llvm::StringRef name);
+// Builds the helpers of compiler-rt, such as __aeabi_uidiv, as an archive.
+int buildRuntime(Target target, const std::string &output);
 // Returns 0 or 1. With `quiet`, also tells whether the tool printed nothing.
 int runTool(const std::vector<std::string> &command, bool *quiet = nullptr);
 void runGenerators(Tree &tree, Diagnostics &diag, Target target,

@@ -126,15 +126,17 @@ ErrorOr<std::string> findTool(StringRef name) {
     return path;
   return sys::findProgramByName(name);
 }
-std::string standardLibrary() {
+std::string sharedFolder(StringRef name) {
   // Installed beside this program, or else the source of this build.
   SmallString<128> own(sys::fs::getMainExecutable(
       nullptr, reinterpret_cast<void *>(&isImageInput)));
   sys::path::remove_filename(own);
-  sys::path::append(own, "..", "share", "alloy", "std");
+  sys::path::append(own, "..", "share", "alloy", name);
   std::vector<std::string> folders{std::string(own)};
-#ifdef ALLOY_STD
-  folders.push_back(ALLOY_STD);
+#ifdef ALLOY_SOURCE
+  SmallString<128> source(ALLOY_SOURCE);
+  sys::path::append(source, name);
+  folders.push_back(std::string(source));
 #endif
   for (auto &folder : folders)
     if (sys::fs::is_directory(folder))

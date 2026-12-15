@@ -228,7 +228,7 @@ class Firmware {
   void decode(size_t id, ArrayRef<uint8_t> bytes, uint64_t base) {
     auto &f = functions[id];
     uint64_t pushed = 0;
-    bool large = false;
+    bool large = false, loops = false;
     // Returns the length, or zero to stop. `next` tells whether execution can
     // continue after the instruction.
     auto step = [&](uint64_t at, bool &next,
@@ -260,9 +260,8 @@ class Firmware {
                  args.starts_with("sp, sp,"))
           large = true;
         else
-          fail(f, "moves the stack pointer by an unknown amount");
-        if (!f.frame)
-          fail(f, "changes the stack pointer without frame data");
+          fail(f, f.frame ? "moves the stack pointer by an unknown amount"
+                          : "changes the stack pointer without frame data");
       }
       if (op.starts_with("msr")) {
         auto reg = args.split(',').first.lower();
@@ -303,6 +302,7 @@ class Firmware {
       }
       target = address(target);
       if (!branches->isCall(inst) && target >= f.start && target < f.end) {
+        loops |= target <= at;
         targets.push_back(target);
         return size;
       }
@@ -357,6 +357,10 @@ class Firmware {
       if (!f.frame && !pushed && !large)
         f.frame = 0;
     }
+    // Without a loop, each step runs at most once, so code claims at most
+    // their sum. Compiled code has frame data, which also covers its loops.
+    if (!f.frame && pushed && !large && !loops)
+      f.frame = pushed;
     if (!f.frame)
       fail(f, pushed || large ? "changes the stack pointer without frame data"
                               : "has no frame data");

@@ -167,6 +167,16 @@ int main(int argc, char **argv) {
   }
   if (mode == "lint" || mode == "doc")
     return toolCommand(mode, argc, argv);
+  if (mode == "runtime") {
+    Text option = argc == 4 ? argv[2] : "";
+    if (!option.starts_with("--target=")) {
+      llvm::errs() << "usage: alloyc runtime --target=TRIPLE <output.a>\n";
+      return 2;
+    }
+    if (!selectTarget(option.substr(9), target))
+      return 2;
+    return buildRuntime(target, argv[3]);
+  }
   ProjectOptions options;
   Text depfile, report, cacheDir;
   auto &debug = options.debug;
@@ -398,6 +408,7 @@ int main(int argc, char **argv) {
            "--target=TRIPLE <file.alloy|-> <output.o>\n"
            "       alloyc build [-g] [-OLEVEL] [--depfile=PATH] [cache] "
            "<file.alloy|-> <output> [driver.c|driver.o ...]\n"
+           "       alloyc runtime --target=TRIPLE <output.a>\n"
            "cache: --cache-dir=PATH --explain-cache\n"
            "levels: 0, 1, 2, 3, s, z\n"
            "budgets: --max-image=N --max-flash=N --max-ram=N --max-stack=N "

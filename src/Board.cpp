@@ -557,6 +557,12 @@ int testOnBoard(const Analysis &analysis, const std::vector<Text> &names,
       if (runTool(command))
         return 1;
     }
+    // Last, so that a library among the inputs can replace its helpers.
+    if (!names.empty()) {
+      objects.push_back(work.file("runtime.a"));
+      if (buildRuntime(analysis.target, objects.back()))
+        return 2;
+    }
     std::optional<Session> board;
     for (size_t i = 0; i < names.size(); ++i) {
       auto finish = [&](StringRef outcome) {

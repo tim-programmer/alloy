@@ -214,7 +214,7 @@ class Loader {
       std::error_code ec;
       fs::path file;
       if (n.kind == "import" && name.starts_with("@std/")) {
-        auto folder = standardLibrary();
+        auto folder = sharedFolder("std");
         if (folder.empty()) {
           diag.error(n.span, "cannot find the standard library");
           return;

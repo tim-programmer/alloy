@@ -31,7 +31,7 @@ if(NOT LLVM_FOUND)
 endif()
 find_package(LibXml2 REQUIRED)
 message(STATUS "LLVM ${LLVM_PACKAGE_VERSION}")
-add_executable(alloyc src/main.cpp src/Diagnostics.cpp src/Packages.cpp src/Lsp.cpp src/Names.cpp src/Size.cpp src/Format.cpp src/Files.cpp src/Lint.cpp src/Doc.cpp src/Cache.cpp src/Stack.cpp src/Project.cpp src/Imports.cpp src/Expand.cpp src/Generator.cpp src/Lexer.cpp src/Parser.cpp src/Sema.cpp src/Ownership.cpp src/Borrow.cpp src/Calls.cpp src/Comptime.cpp src/Backend.cpp src/Run.cpp src/Board.cpp)
+add_executable(alloyc src/main.cpp src/Diagnostics.cpp src/Packages.cpp src/Lsp.cpp src/Names.cpp src/Size.cpp src/Format.cpp src/Files.cpp src/Lint.cpp src/Doc.cpp src/Cache.cpp src/Stack.cpp src/Project.cpp src/Imports.cpp src/Expand.cpp src/Generator.cpp src/Lexer.cpp src/Parser.cpp src/Sema.cpp src/Ownership.cpp src/Borrow.cpp src/Calls.cpp src/Comptime.cpp src/Backend.cpp src/Run.cpp src/Runtime.cpp src/Board.cpp)
 if(ALLOY_FETCH)
   set(ALLOY_CLANG ${ALLOY_LLVM_ROOT}/lib/libclang.so)
   # Programs that belong to the same version of LLVM.
@@ -40,9 +40,10 @@ if(ALLOY_FETCH)
 else()
   find_library(ALLOY_CLANG NAMES clang HINTS ${LLVM_LIBRARY_DIRS} REQUIRED)
 endif()
-# For #import "@std/...", when the compiler runs from its build directory.
+# For #import "@std/..." and the runtime, when the compiler runs from its build
+# directory.
 set_property(SOURCE src/Run.cpp APPEND PROPERTY COMPILE_DEFINITIONS
-  ALLOY_STD="${CMAKE_CURRENT_SOURCE_DIR}/std")
+  ALLOY_SOURCE="${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(alloyc PRIVATE ${ALLOY_CLANG} LibXml2::LibXml2)
 target_compile_features(alloyc PRIVATE cxx_std_23)
 target_include_directories(alloyc SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS})

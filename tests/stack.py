@@ -38,6 +38,7 @@ F u choose(u n) {
 }
 void assembly(void);
 void pushes(void);
+void loops(void);
 void _start(void) { ENTRY; while (1) {} }
 #if defined(__arm__) && !defined(NO_VECTORS)
 __attribute__((section(".vectors"), used)) void *const vectors[] = {0, _start};
@@ -51,6 +52,9 @@ assembly: JUMPS
 .globl pushes
 .type pushes, %function
 pushes: PUSHES
+.globl loops
+.type loops, %function
+loops: LOOPS
 .globl helper
 .type helper, %function
 helper: RETURN
@@ -81,9 +85,11 @@ class Stack(unittest.TestCase):
         return json.loads((self.out / (name + ".resources.json")).read_text())
 
     def analyze(self, flags, entry, *args, level="-O2", vectors=True, error=None):
-        asm = {"JUMPS": "cmp r0, #0\n it eq\n bxeq lr\n b.n 1f\n .word -1\n1: b.w helper", "PUSHES": "push {r4, lr}\n pop {r4, pc}"}
+        asm = {"JUMPS": "cmp r0, #0\n it eq\n bxeq lr\n b.n 1f\n .word -1\n1: b.w helper", "PUSHES": "push {r4, lr}\n pop {r4, pc}",
+               "LOOPS": "1: push {r4}\n subs r0, #1\n bne 1b\n bx lr"}
         if flags is riscv:
-            asm = {"JUMPS": "beqz a0, 1f\n ret\n .word -1\n1: j helper", "PUSHES": "addi sp, sp, -16\n addi sp, sp, 16\n ret"}
+            asm = {"JUMPS": "beqz a0, 1f\n ret\n .word -1\n1: j helper", "PUSHES": "addi sp, sp, -16\n addi sp, sp, 16\n ret",
+                   "LOOPS": "1: addi sp, sp, -16\n addi a0, a0, -1\n bnez a0, 1b\n ret"}
         text = extra.replace("RETURN", "ret" if flags is riscv else "bx lr")
         for key, value in asm.items():
             text = text.replace(key, value)
@@ -115,6 +121,11 @@ class Stack(unittest.TestCase):
                     # On Arm, the copied argument takes space only around the
                     # call, and is missing from the frame data.
                     self.assertGreaterEqual(f["calls_big"]["frame"], 2 * 2800 - 16 if flags is arm else 2800)
+        # Assembly without loops claims at most the sum of its steps.
+        for flags, frame in ((arm, 8), (riscv, 16)):
+            data, f = self.analyze(flags, "pushes()")
+            self.assertEqual(f["pushes"]["frame"], frame)
+            self.assertIsNotNone(data["stack"])
         # Without a vector table, the interrupts are unknown.
         data, f = self.analyze(arm, "sink = 1", "--max-stack=999", vectors=False, error="no vector table")
         self.assertIsNone(data["stack"])
@@ -127,7 +138,7 @@ class Stack(unittest.TestCase):
     def test_unknown(self):
         cases = {"dynamic(sink)": ("dynamic", "without frame data"), "recursive(sink)": ("recursive", "recursive"),
                  "odd(sink)": ("odd", "recursive"), "indirect((void *)sink)": ("indirect", "pointer"),
-                 "tail((void *)sink)": ("tail", "pointer"), "pushes()": ("pushes", "without frame data")}
+                 "tail((void *)sink)": ("tail", "pointer"), "loops()": ("loops", "without frame data")}
         for flags in (arm, riscv):
             for call, (name, reason) in cases.items():
                 with self.subTest(flags[0], call=call):

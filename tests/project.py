@@ -1,4 +1,5 @@
 """Native project driver, publication and embedded link integration."""
+import json
 from pathlib import Path
 import shutil
 import subprocess
@@ -105,6 +106,36 @@ class Project(unittest.TestCase):
                                         capture_output=True, timeout=30)
                 self.assertEqual(result.returncode, 1, result)
                 self.assertIn(reason, result.stderr)
+
+    def test_runtime(self):
+        """Helpers of compiler-rt join an image if its code needs them."""
+        (self.root / "main.alloy").write_text(
+            "average :: (total: u64, count: u64) -> u64 { return total / count; }\n"
+            "half :: (x: f32) -> f32 { return x * 0.5f; }\n"
+            "firmware :: (status: &mut u32) {\n"
+            "    seen := #unsafe volatile_load(&*status);\n"
+            "    if (half(widen(f32, narrow(u16, seen & 0xFF))) > 1.0f) {\n"
+            "        #unsafe volatile_store(&mut *status, narrow(u32, average(widen(u64, seen) * 1000, widen(u64, seen) + 3)));\n"
+            "    }\n}\n")
+        board = repo / "examples/frdm-mcxn947"
+        shutil.copy(board / "blink_start.S", self.root / "start.S")
+        shutil.copy(board / "blink.ld", self.root / "image.ld")
+        self.plan.write_text('#run { build_firmware("main.alloy", "image", "start.S", "image.ld"); }')
+        args = [compiler, "project", "--target=" + m33, "--stack", "--explain-cache", self.plan]
+        result = subprocess.run(args, text=True, capture_output=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result)
+        self.assertIn("cache miss runtime compiler-rt", result.stdout)
+        # Assembly helpers without loops have a known bound.
+        self.assertRegex(result.stdout, r"image +stack=\d+")
+        report = json.loads((self.dest / m33 / "image.resources.json").read_text())
+        frames = {f["name"]: f["frame"] for f in report["functions"]}
+        self.assertEqual(frames["__aeabi_uldivmod"], 24)
+        symbols = subprocess.check_output(["llvm-nm", self.dest / m33 / "image.elf"], text=True)
+        for name in ("__aeabi_uldivmod", "__aeabi_fmul", "__aeabi_fcmpgt"):
+            self.assertRegex(symbols, rf" T {name}\n")
+        self.assertNotIn("__aeabi_dmul", symbols)
+        result = subprocess.run(args, text=True, capture_output=True, timeout=60)
+        self.assertIn("cache hit  runtime compiler-rt", result.stdout)
 
     def test_validation(self):
         for body, reason in [

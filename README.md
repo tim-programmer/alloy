@@ -449,7 +449,9 @@ for a RAM-only hardware check.
 
 Copyright 2026 Tim Simpson. Licensed under the
 [Apache License, Version 2.0, with LLVM Exceptions](LICENSE). The exception
-lets you ship programs compiled with Alloy, including the parts of `std/` in
-them, without the license text or notices. The device description
+lets you ship programs compiled with Alloy, including the parts of `std/` and
+of the [runtime helpers](runtime/README.md) in them, without the license text
+or notices. The runtime helpers come from LLVM's compiler-rt, under the same
+license. The device description
 `examples/frdm-mcxn947/mcxn947.svd` is from NXP and has a
 [BSD license](examples/frdm-mcxn947/mcxn947.svd.LICENSE).

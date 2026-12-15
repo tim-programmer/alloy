@@ -344,12 +344,26 @@ class Project {
       inputs = {{"linker script", content(args[3])},
                 {"startup object", content(startup)},
                 {"program object", content(obj)}};
+    // Last, so that a library among the inputs can replace its helpers.
+    auto runtime = (temp / "runtime.a").string();
+    cached("runtime", "compiler-rt", {}, {compiler, "runtime", triple, runtime},
+           [](Cache::Files &files) {
+             auto folder = sharedFolder("runtime/compiler-rt");
+             if (folder.empty())
+               return std::string("the runtime is missing");
+             for (auto &entry : fs::recursive_directory_iterator(folder))
+               if (entry.is_regular_file())
+                 files.read.push_back(entry.path().string());
+             return std::string();
+           });
     Args link{"ld.lld", "-T", args[3], "--gc-sections", "--no-undefined"};
     link.insert(link.end(), objects.begin(), objects.end());
-    link.insert(link.end(), {"-o", base + ".elf"});
-    if (cache)
+    link.insert(link.end(), {runtime, "-o", base + ".elf"});
+    if (cache) {
       for (size_t i = 2; i < objects.size(); ++i)
         inputs.emplace_back("linked input", content(objects[i]));
+      inputs.emplace_back("runtime", content(runtime));
+    }
     cached("link", (output / (args[1] + ".elf")).string(), inputs, link,
            nothing, reads);
     if ((options.size || options.budget.enabled()) &&

@@ -37,6 +37,20 @@ deep :: (n: u32) -> u32 {
 }
 #test memory_is_fresh :: () { #assert(atomic_load(ticks) == 40); }
 #test uses_stack :: () { #assert(deep(100) == 5050); }
+// Calls helpers of compiler-rt, with values that the optimizer cannot know.
+unknown :: (value: u32) -> u32 {
+    x := value;
+    return #unsafe volatile_load(&x);
+}
+#test runtime_helpers :: () {
+    big := widen(u64, unknown(0xFFFFFFFF)) * 1000003;
+    #assert(big / widen(u64, unknown(7)) == 613568597128840);
+    #assert(big % widen(u64, unknown(7)) == 5);
+    signed := -widen(i64, unknown(123456789)) * 1000;
+    #assert(signed / widen(i64, unknown(1000)) == -123456789);
+    y := widen(f64, widen(f32, narrow(u16, unknown(3)))) * 0.5 + 0.25;
+    #assert(y > 1.74 && y < 1.76);
+}
 #test f_assertion :: () { x: u32 = 3; #assert(x == 4); }
 #test f_overflow :: () { mut x: u8 = 250; for (i in 0..10) { x += 1; } }
 #test f_trap :: () { #trap("on purpose"); }
