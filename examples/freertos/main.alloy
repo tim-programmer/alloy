@@ -39,4 +39,9 @@ display_task :: (_argument: *mut void) {
     #trap("the display stopped");
 }
 
-firmware :: (_status: &mut u32) { #unsafe rtos_start(); }
+// The display is more urgent, so that it never falls behind.
+firmware :: (_status: &mut u32) {
+    #unsafe {
+        if (rtos_task(&measure_task, 1) && rtos_task(&display_task, 2)) { rtos_run(); }
+    }
+}

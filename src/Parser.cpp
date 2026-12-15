@@ -96,6 +96,10 @@ class Parser {
       Text op = tokens[start].text;
       if (eat("mut"))
         op = op == "&" ? "&mut" : "*mut";
+      if (op == "*" && at() == "(")
+        return node(start, "type", op, {signatureType()});
+      if (op != "&" && at() == "(")
+        fail("expected * without mut before a function type");
       if (op.starts_with("&") && at() == "dyn" &&
           current().kind == Kind::Name && tokens[pos + 1].kind == Kind::Name) {
         ++pos;
@@ -135,6 +139,25 @@ class Parser {
       return node(start, "associated", name(), {node(start, "type", label)});
     }
     return node(start, "type", label);
+  }
+  // The parameter and result types of a function pointer, as in
+  // *(u32, *mut void) -> bool. The value is -> if there is a result.
+  Id signatureType() {
+    size_t start = pos;
+    expect("(");
+    std::vector<Id> parts;
+    while (at() != ")") {
+      parts.push_back(type());
+      if (!eat(","))
+        break;
+    }
+    expect(")");
+    Text arrow;
+    if (eat("->")) {
+      arrow = "->";
+      parts.push_back(type());
+    }
+    return node(start, "function-type", arrow, std::move(parts));
   }
   // Types and integers for the parameters of a generic declaration.
   std::vector<Id> arguments() {

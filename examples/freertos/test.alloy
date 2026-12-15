@@ -13,10 +13,6 @@
 
 #foreign "C" { pass_test :: (); }
 
-TEST_COUNTS: u32 : 1;
-TEST_TIME: u32 : 2;
-#shared selected: u32 = 0;
-
 // 12 MHz, as the configuration of the kernel says.
 clock_12mhz :: () {
     #unsafe {
@@ -34,41 +30,39 @@ receive :: () -> u32 {
     return count;
 }
 
-// Takes the place of the task in main.alloy. The body of a test does not go on
-// once the kernel runs, so this one decides.
-display_task :: (_argument: *mut void) {
-    test := atomic_load(selected);
-    if (test == TEST_COUNTS) {
-        first: u32 = 1;
-        for (count in first..6) { if (receive() != count) { #trap("wrong count"); } }
-    }
-    if (test == TEST_TIME) {
-        _ := receive();
-        start := #unsafe reg_load(CYCLES);
-        for (_ in 0..5) { _ := receive(); }
-        cycles := (#unsafe reg_load(CYCLES)) - start;
-        // Half a second at 12 MHz, with a tick of tolerance.
-        if (cycles < 5988000 || cycles > 6012000) { #trap("wrong time"); }
-    }
+// Each test runs the measure task with one of these in place of the display.
+// The body of a test does not go on once the kernel runs, so they decide.
+check_counts :: (_argument: *mut void) {
+    first: u32 = 1;
+    for (count in first..6) { if (receive() != count) { #trap("wrong count"); } }
     #unsafe pass_test();
 }
 
-run_kernel :: (test: u32) {
+check_time :: (_argument: *mut void) {
+    _ := receive();
+    start := #unsafe reg_load(CYCLES);
+    for (_ in 0..5) { _ := receive(); }
+    cycles := (#unsafe reg_load(CYCLES)) - start;
+    // Half a second at 12 MHz, with a tick of tolerance.
+    if (cycles < 5988000 || cycles > 6012000) { #trap("wrong time"); }
+    #unsafe pass_test();
+}
+
+run_kernel :: (check: *(*mut void)) {
     clock_12mhz();
     #unsafe {
         reg_store(DEBUG_CONTROL, reg_load(DEBUG_CONTROL) | 0x01000000);
         reg_store(CYCLE_CONTROL, reg_load(CYCLE_CONTROL) | 1);
+        if (rtos_task(&measure_task, 1) && rtos_task(check, 2)) { rtos_run(); }
     }
-    atomic_store(selected, test);
-    #unsafe rtos_start();
 }
 
 #test counts_arrive_in_order :: () {
-    run_kernel(TEST_COUNTS);
+    run_kernel(&check_counts);
     #trap("the kernel did not start");
 }
 
 #test delays_take_their_time :: () {
-    run_kernel(TEST_TIME);
+    run_kernel(&check_time);
     #trap("the kernel did not start");
 }

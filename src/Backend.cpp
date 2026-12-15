@@ -462,6 +462,10 @@ class Backend {
       return cast<Constant>(expr(id));
     if (n.kind == "name" && nodes[a.declarations[id]].kind == "constant")
       return initializer(nodes[a.declarations[id]].children.back());
+    if (auto it = a.addresses.find(id); it != a.addresses.end())
+      return declare(it->second);
+    if (n.kind == "unary" && n.value == "#unsafe")
+      return initializer(n.children[0]);
     if (auto it = a.cases.find(id); it != a.cases.end())
       return tagged(type(id), it->second.tag,
                     it->second.payload ? initializer(n.children.back())
@@ -503,6 +507,12 @@ class Backend {
           initializer(nodes[decl].children.back()),
           "alloy.protected." + StringRef(nodes[decl].value));
     return state;
+  }
+  // As in &f or #unsafe &f.
+  bool functionAddress(Id id) const {
+    while (nodes[id].kind == "unary" && nodes[id].value == "#unsafe")
+      id = nodes[id].children[0];
+    return a.addresses.contains(id);
   }
   // Arrays, structs and unions at module scope have storage of their own.
   bool stored(Id id) const {
@@ -2059,6 +2069,8 @@ class Backend {
     }
     if (a.reborrows.contains(id))
       return expr(nodes[c[0]].children[0]);
+    if (auto it = a.addresses.find(id); it != a.addresses.end())
+      return declare(it->second);
     if (n.kind == "unary" && (op == "&" || op == "&mut"))
       return address(c[0]);
     if (n.kind == "elements" || n.kind == "construct") {
@@ -2104,7 +2116,10 @@ class Backend {
         if (global.kind != "constant" && global.kind != "binding")
           fail(id, "mutable globals are not supported by the LLVM backend");
         auto init = global.children.back();
-        if (nodes[init].kind != "literal" && !a.computed.contains(init))
+        if (nodes[init].kind != "literal" && !a.computed.contains(init) &&
+            !functionAddress(init) &&
+            !(nodes[init].kind == "name" &&
+              nodes[a.declarations[init]].kind == "constant"))
           fail(id, "only literal module initializers are supported by the LLVM "
                    "backend");
         return expr(init);
@@ -2745,7 +2760,8 @@ public:
           }
           if (n.kind == "mut" || (n.kind == "binding" &&
                                   nodes[n.children.back()].kind != "literal" &&
-                                  !a.computed.contains(n.children.back())))
+                                  !a.computed.contains(n.children.back()) &&
+                                  !functionAddress(n.children.back())))
             fail(id, "LLVM module bindings must be immutable literals");
           if (n.kind == "function")
             declare(id);

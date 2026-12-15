@@ -330,6 +330,10 @@ implementations, pass C sources or object files after the host output path.
 When cross-compiling, compile matching C objects separately and link them
 with the Alloy object. Imported C calls require `#unsafe`.
 
+C can also call Alloy back through a
+[function pointer](docs/language.md#function-pointers), such as the compare
+function of `qsort` in [callbacks.alloy](examples/callbacks.alloy).
+
 ## Embedded peripherals and library
 
 See [registers](examples/registers.alloy), [interrupts](examples/interrupts.alloy)

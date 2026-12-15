@@ -1,10 +1,13 @@
 // The parts of FreeRTOS that the Alloy tasks use. #c_import reads this file,
-// which accepts numbers and pointers but no macros or structures.
+// which accepts numbers, pointers and function pointers but no macros or
+// structures.
 #include <stdbool.h>
 #include <stdint.h>
 
-// Creates both tasks and runs them. Returns only if that fails.
-void rtos_start(void);
+// Creates a task from static memory. There is room for four.
+bool rtos_task(void (*run)(void *argument), uint32_t priority);
+// Runs the tasks. Returns only if that fails.
+void rtos_run(void);
 void rtos_delay(uint32_t milliseconds);
 // Each waits for at most the given time.
 bool counts_send(uint32_t count, uint32_t milliseconds);

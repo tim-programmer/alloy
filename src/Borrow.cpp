@@ -307,7 +307,7 @@ class BorrowChecker {
         return Loan{{id}, false};
       return {};
     }
-    if (n.kind == "query")
+    if (n.kind == "query" || a.addresses.contains(id))
       return {};
     if (n.kind == "literal" && ref(id))
       return Loan{{id}, false};

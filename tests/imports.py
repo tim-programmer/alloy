@@ -53,6 +53,19 @@ class Imports(unittest.TestCase):
             main.write_text('#c_import "api.h"; f :: () -> bool { return #unsafe known(1, 2); }')
             for target in ([], ["--target=thumbv8m.main-none-eabi"], ["--target=riscv32-unknown-elf"]):
                 subprocess.run([compiler, "check", *target, main], check=True, timeout=10)
+            # Pointers to functions, as C declares callbacks.
+            header.write_text("#include <stdint.h>\ntypedef void (*task_t)(void *);\n"
+                              "int start(task_t run, int32_t (*const *table)(const int32_t *));\n")
+            main.write_text('#c_import "api.h";\nrun :: (_a: *mut void) {}\nget :: (p: *i32) -> i32 { return #unsafe *p; }\n'
+                            'TABLE: [1]*(*i32) -> i32 = [&get];\n'
+                            'f :: () -> i32 { return #unsafe start(&run, &TABLE[0]); }')
+            ir = self.invoke("ir", main)
+            self.assertIn("[1 x ptr] [ptr @get]", ir)
+            self.assertIn("@start(ptr @run, ptr @alloy.data.TABLE)", ir)
+            main.write_text('#c_import "api.h";\nrun :: (_a: *void) {}\nf :: () { _ := #unsafe start(&run, null); }')
+            self.assertIn("expected *(*mut void), found *(*void)", self.invoke("check", main, status=1))
+            header.write_text("void log(int (*print)(const char *, ...));")
+            self.assertIn("unsupported C parameter for log", self.invoke("check", main, status=1))
 
     def test_opaque(self):
         library = """

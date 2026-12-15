@@ -1,0 +1,44 @@
+// Alloy functions that C code calls back. On the host, the C library sorts.
+#foreign "C" {
+    // C declares the elements as const void *. Pointers have the same
+    // representation, so the declaration can name the real element type.
+    qsort :: (items: *mut i32, count: usize, size: usize, compare: *(*i32, *i32) -> i32);
+}
+
+ascending :: (a: *i32, b: *i32) -> i32 {
+    x := #unsafe *a;
+    y := #unsafe *b;
+    if (x < y) { return -1; }
+    if (x > y) { return 1; }
+    return 0;
+}
+
+// Only valid while C sorts, which the caller has to make sure of.
+#unsafe descending :: (a: *i32, b: *i32) -> i32 { return ascending(b, a); }
+
+// A table for C, as drivers often take one. The linker fills in the addresses,
+// so it is read-only data.
+Orders :: struct {
+    up: *(*i32, *i32) -> i32;
+    down: *(*i32, *i32) -> i32;
+}
+ORDERS := Orders.{&ascending, #unsafe &descending};
+
+sort :: (values: &mut [5]i32, compare: *(*i32, *i32) -> i32) {
+    count := values.len;
+    #unsafe qsort(&mut values[0], count, size_of(i32), compare);
+}
+
+#test sorts_both_ways :: () {
+    mut values: [5]i32 = [3, -1, 7, 0, 2];
+    sort(&mut values, &ascending);
+    #assert(values[0] == -1 && values[2] == 2 && values[4] == 7);
+    sort(&mut values, ORDERS.down);
+    #assert(values[0] == 7 && values[4] == -1);
+}
+
+#test addresses_compare :: () {
+    #assert(ORDERS.up == &ascending && ORDERS.up != ORDERS.down);
+    nothing: *(*i32, *i32) -> i32 = null;
+    #assert(nothing == null);
+}

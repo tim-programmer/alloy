@@ -220,6 +220,13 @@ Inner :: struct { deep: u32; }
         assert "something else" in refused("f :: (a: i32) -> i32 { if (true) { b| := 1; _ := a + b; } return a; }", "a")
         assert "C function" in refused('#foreign "C" { putc| :: (c: i32); }', "x")
         assert "entry point" in refused("main| :: () { }", "x")
+        # Taking the address of a function is a use of its name.
+        callback = ("twice :: (x: u32) -> u32 { return x; }\nP: *(u32) -> u32 : &twi|ce;\n"
+                    "f :: () { p: *(u32) -> u32 = &twice; }")
+        edits = send("textDocument/rename", rename(callback, "double"), True)["changes"]
+        assert places(edits[doc["uri"]]) == [(0, 0), (1, 20), (2, 30)], edits
+        assert target(callback) == (0, 0)
+        assert "*(u32) -> u32" in at("hover", callback.replace("&twi|ce", "&twice").replace("p:", "p|:"))["contents"]["value"]
         # A generator may look names up by their text.
         assert "cannot tell" in refused('Old| :: struct { x: u8; }\n#run { _ := type_info(decl("Old")); }', "New")
         assert "cannot tell" in refused("Old| :: struct { x: u8; }\nf :: () { a := ; b := Old.{1} 2; }", "New")

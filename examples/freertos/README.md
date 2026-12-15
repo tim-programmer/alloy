@@ -9,7 +9,7 @@ port.
 | [main.alloy](main.alloy) | The display task and the entry point |
 | [measure.alloy](measure.alloy) | The sending task and the tick interrupt |
 | [test.alloy](test.alloy) | Tests that run on the board |
-| [rtos.c](rtos.c), [rtos.h](rtos.h) | Creates the tasks and wraps queue and delay |
+| [rtos.c](rtos.c), [rtos.h](rtos.h) | Memory for tasks and the queue, and wrappers of FreeRTOS macros |
 | [runtime.c](runtime.c), [include](include) | `memcpy`, `memset` and the settings of the kernel |
 
 ## Build and test
@@ -36,10 +36,11 @@ It prints `Alloy on FreeRTOS` and then counts. The image takes about 7 KiB, and
 
 ## How the parts fit together
 
-- Alloy has no function pointers, so C passes the task functions to the kernel.
-  `measure_task` and `display_task` are ordinary Alloy functions that C declares.
+- `rtos_task(&measure_task, 1)` passes an Alloy function to C, which hands it
+  to the kernel. See [function pointers](../../docs/language.md#function-pointers).
 - `#c_import` does not read macros and structures. Much of the FreeRTOS API
-  consists of these, so each used part gets a wrapper with plain types.
+  consists of these, and Alloy cannot size the memory that the kernel needs
+  for a task, so a little C remains.
 - The kernel needs three handlers. The startup code puts `SVC_Handler` and
   `PendSV_Handler` into the vector table if C defines them. The tick is an
   `#interrupt(15)` function that calls the kernel.

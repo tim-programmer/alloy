@@ -23,6 +23,16 @@ std::string spell(const std::vector<Node> &nodes, Id id) {
            " " + spell(nodes, n.children[1]) + ")";
   if (dynamicRef(n.kind))
     return std::string(n.kind) + " " + std::string(n.value);
+  if (n.kind == "function-type") {
+    std::string out = "(";
+    bool result = n.value == "->";
+    for (size_t i = 0; i + result < n.children.size(); ++i)
+      out += (i ? ", " : "") + spell(nodes, n.children[i]);
+    out += ")";
+    if (result)
+      out += " -> " + spell(nodes, n.children.back());
+    return out;
+  }
   if (n.kind == "sum-type" || n.kind == "applied") {
     std::string out(n.value);
     for (size_t i = 0; i < n.children.size(); ++i)
@@ -734,7 +744,7 @@ class Inference {
     } else if (p.kind == "type") {
       if (p.children.empty()) {
         if (actual && !dynamicRef(s.name) && !s.element &&
-            !a.applied.contains(s.name))
+            !a.applied.contains(s.name) && !a.signatures.contains(s.name))
           args.types.emplace(p.value, std::pair{s.name, Id(0)});
       } else if (p.value == "&" || p.value == "&mut") {
         // A missing or different borrow is reported when the call is checked.

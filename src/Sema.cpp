@@ -286,9 +286,45 @@ class Checker {
       return error(id, "unknown or non-object-safe trait").type;
     return intern(kind, 0, 0, false, nodes[id].value);
   }
+  // What C can pass and return without conversions. Enums are left out,
+  // since C could pass any number.
+  bool cValue(Type t) {
+    auto name = shapes[t].name;
+    return t && (numeric(name) || name == "bool" || pointer(name));
+  }
+  Type functionType(const std::vector<Type> &params, Type result) {
+    std::string key = "(";
+    for (size_t i = 0; i < params.size(); ++i)
+      key += (i ? ", " : "") + display(params[i]);
+    key += ")";
+    if (shapes[result].name != "void")
+      key += " -> " + display(result);
+    auto [it, fresh] = analysis.signatures.try_emplace(std::move(key));
+    if (fresh) {
+      it->second = params;
+      it->second.push_back(result);
+    }
+    return intern(it->first);
+  }
   Type type(Id id, bool allowVoid = false) {
     auto &n = nodes[id];
     Text name = n.value;
+    if (n.kind == "function-type") {
+      std::vector<Type> params;
+      Type result = intern("void");
+      for (size_t i = 0; i < n.children.size(); ++i) {
+        bool last = n.value == "->" && i + 1 == n.children.size();
+        auto t = type(n.children[i], last);
+        if (!t)
+          return 0;
+        if (!cValue(t) && (!last || shapes[t].name != "void"))
+          return error(n.children[i], "a function pointer can only take and "
+                                      "return numbers, bool and raw pointers")
+              .type;
+        (last ? result : params.emplace_back()) = t;
+      }
+      return functionType(params, result);
+    }
     if (dynamicRef(n.kind))
       return objectType(id, n.kind);
     if (n.kind == "applied")
@@ -842,8 +878,13 @@ class Checker {
     if (!decl)
       return error(args[0],
                    "unknown function '" + std::string(callee.value) + "'");
-    if (!functions.contains(*decl))
+    if (!functions.contains(*decl)) {
+      auto t = shapes[values[*decl].type];
+      if (pointer(t.name) &&
+          analysis.signatures.contains(shapes[t.element].name))
+        return error(args[0], "only C code can call a function pointer");
       return error(args[0], "value is not callable");
+    }
     analysis.declarations[args[0]] = *decl;
     if (dropFunctions.contains(*decl))
       return error(id, "drop functions are called automatically");
@@ -898,6 +939,10 @@ class Checker {
         analysis.soaRows[id] = analysis.soaRows.at(arg);
       return value;
     }
+    if ((op == "&" || op == "&mut") && nodes[arg].kind == "name")
+      if (auto decl = lookup(nodes[arg].value);
+          decl && functions.contains(*decl))
+        return address(id, arg, *decl);
     if (op == "&" || op == "&mut")
       borrowed = arg;
     Value v = op == "-" && nodes[arg].kind == "literal"
@@ -934,6 +979,8 @@ class Checker {
       }
       if (!pointer(s.name) && !reference(s.name))
         return error(id, "expected pointer or reference");
+      if (analysis.signatures.contains(shapes[s.element].name))
+        return error(id, "cannot dereference a function pointer");
       if (pointer(s.name) && !unsafe)
         error(id, "raw pointer dereference requires #unsafe");
       if (shapes[s.element].name == "void")
@@ -952,6 +999,34 @@ class Checker {
     else if (!numeric(s.name) || s.name.starts_with('u'))
       return error(id, "expected signed number");
     return {v.type, false, false, v.constant};
+  }
+  // The address of a function, for C code to call.
+  Value address(Id id, Id name, Id decl) {
+    analysis.declarations[name] = decl;
+    auto &n = nodes[decl];
+    auto &sig = functions.at(decl);
+    if (nodes[id].value != "&")
+      return error(id, "the address of a function is taken with &");
+    if (std::ranges::binary_search(analysis.tests, decl))
+      return error(name, "test functions cannot be called directly");
+    if (analysis.interrupts.contains(decl))
+      return error(id, "cannot call an interrupt handler");
+    if (dropFunctions.contains(decl))
+      return error(id, "drop functions are called automatically");
+    if (n.async)
+      return error(id, "an async function needs an executor, not C");
+    if (n.value == "main")
+      return error(id, "main cannot be called");
+    if (sig.unsafe && !unsafe)
+      error(name, "the address of an unsafe function requires #unsafe");
+    if (!std::ranges::all_of(sig.params, [&](Type t) { return cValue(t); }) ||
+        (shapes[sig.result].name != "void" && !cValue(sig.result)))
+      return error(id, "C can only call a function that takes and returns "
+                       "numbers, bool and raw pointers");
+    analysis.addresses[id] = decl;
+    // A constant can hold it, as the linker fills it in.
+    return {intern("*", functionType(sig.params, sig.result)), false, false,
+            true};
   }
   // Literals, including negated or complemented ones, adopt an expected type.
   bool adaptable(Id id) const {

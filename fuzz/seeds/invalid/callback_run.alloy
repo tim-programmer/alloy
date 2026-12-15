@@ -1,0 +1,4 @@
+// error: the address of a function is only known when linking
+f :: () {}
+g :: (p: *()) -> u32 { return 1; }
+N: u32 : #run g(&f);

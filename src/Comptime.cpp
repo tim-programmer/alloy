@@ -372,6 +372,8 @@ class Evaluator {
         return eval(frame, nodes[decl].children.back());
       fail(id, "#run cannot capture runtime values");
     }
+    if (a.addresses.contains(id))
+      fail(id, "the address of a function is only known when linking");
     if (n.kind == "dyn" || a.dynamicCalls.contains(id))
       fail(id, "dynamic dispatch requires runtime execution");
     if (n.kind == "exchange")
@@ -495,6 +497,19 @@ class Evaluator {
     }
     return {};
   }
+  // Whether the linker fills in part of a value.
+  bool linked(Id id) const {
+    auto &n = nodes[id];
+    if (a.addresses.contains(id))
+      return true;
+    if (n.kind == "name" && nodes[a.declarations[id]].kind == "constant")
+      return linked(nodes[a.declarations[id]].children.back());
+    if (n.kind == "elements" || n.kind == "construct" || n.kind == "repeat" ||
+        a.cases.contains(id) || (n.kind == "unary" && n.value == "#unsafe"))
+      return std::ranges::any_of(n.children,
+                                 [&](Id child) { return linked(child); });
+    return false;
+  }
   bool known(Id id) const {
     return a.computed.contains(id) || a.tables.contains(id) ||
            a.statics.contains(id);
@@ -503,7 +518,9 @@ class Evaluator {
   void requireStatic(Id id) {
     auto &n = nodes[id];
     auto &c = n.children;
-    if (n.kind == "literal" || known(id) ||
+    if (n.kind == "unary" && n.value == "#unsafe")
+      return requireStatic(c[0]);
+    if (n.kind == "literal" || known(id) || a.addresses.contains(id) ||
         (n.kind == "name" && nodes[a.declarations[id]].kind == "constant") ||
         (n.kind == "unary" && n.value == "-" && nodes[c[0]].kind == "literal"))
       return;
@@ -537,7 +554,9 @@ public:
         Frame frame;
         steps = 0;
         Id init = nodes[id].children.back();
-        if (!known(init))
+        if (linked(init))
+          requireStatic(init);
+        else if (!known(init))
           remember(init, eval(frame, init));
       }
       if (nodes[id].kind == "protected") {
@@ -545,11 +564,11 @@ public:
         steps = 0;
         Id init = nodes[id].children.back();
         requireStatic(init);
-        if (!known(init))
+        if (!known(init) && !linked(init))
           remember(init, eval(frame, init));
       }
       if (nodes[id].kind == "repeat" && a.types[id] == "[]<fixed>" &&
-          !a.cases.contains(nodes[id].children.front())) {
+          !linked(id) && !a.cases.contains(nodes[id].children.front())) {
         Frame frame;
         steps = 0;
         remember(id, eval(frame, id));

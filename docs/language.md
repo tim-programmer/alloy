@@ -181,6 +181,7 @@ variant     = name ["(" type ")"] ;
 arm         = ("." name ["(" pattern ")"] | pattern | ["-"] integer | "true" | "false") "=>" (block | expr) ;
 pattern     = name | name ".{" [pattern {"," pattern}] "}" | "[" [pattern {"," pattern}] "]" ;
 type        = name ["." name] | name "(" argument {"," argument} ")" | ("&" | "*") ["mut"] type | "&" ["mut"] "dyn" name
+            | "*" "(" [type {"," type}] ")" ["->" type]
             | "Option" "(" type ")" | "Result" "(" type "," type ")"
             | "[" "]" ["mut"] type | [layout] "[" expr "]" type ;
 layout      = "#aos" | "#soa" ;
@@ -479,7 +480,9 @@ file path. Cycles are errors. Source locations remain local to each module.
 `#c_import "driver.h";` reads external, non-variadic prototypes declared
 directly in that header. Included headers can supply typedefs. Parameter
 names are generated. Supported C types are fixed-width scalar equivalents,
-void and raw pointers with pointee constness. Unsupported prototypes are
+void, raw pointers with pointee constness and pointers to non-variadic
+functions of these types, which become
+[function pointers](#function-pointers). Unsupported prototypes are
 diagnosed. Macros, C data declarations, inline implementations and aggregate
 ABI bindings are outside this subset.
 
@@ -488,6 +491,43 @@ const pointer and an exclusive reference to a matching writable or const
 pointer. The caller must ensure the C code respects the reference lifetime
 and access rules. The [interop example](../examples/interop/main.alloy)
 exercises signed and unsigned narrow arguments and a writable C pointer.
+
+## Function pointers
+
+C code can call an Alloy function back, for example to compare elements, to
+handle an event or to run a task of an operating system. `&name` gives the
+address of a function, with a type such as `*(*i32, *i32) -> i32`. The type
+lists the parameter types. A missing `->` means that nothing is returned.
+
+```c
+#foreign "C" {
+    qsort :: (items: *mut i32, count: usize, size: usize, compare: *(*i32, *i32) -> i32);
+}
+ascending :: (a: *i32, b: *i32) -> i32 { ... }
+sort :: (values: &mut [5]i32) {
+    count := values.len;
+    #unsafe qsort(&mut values[0], count, size_of(i32), &ascending);
+}
+```
+
+- Function pointers are raw pointers. They can be `null`, copied, compared,
+  stored in structs and arrays and passed to C. Only C calls them, so the
+  checker and the stack report know every call made in Alloy.
+- Parameters and results must be numbers, `bool` or raw pointers, including
+  other function pointers. C sees references, aggregates and enums
+  differently, so they are left out. The types must match exactly.
+- The address of an unsafe or foreign function requires `#unsafe`. Tests,
+  interrupt handlers, drop functions, async functions and `main` have none.
+  A generic function needs an instance made with `#insert`.
+- The linker fills in the addresses. Constants, module bindings and their
+  struct and array literals can hold them, which puts tables for C in
+  read-only data. `#run` cannot see them.
+- C may call the function at any time and from any context, such as an
+  interrupt. What the function does then is up to the code that passes it.
+
+[callbacks.alloy](../examples/callbacks.alloy) sorts with `qsort`, and the
+[FreeRTOS example](../examples/freertos/README.md) hands its tasks to the
+kernel.
 
 ## Volatile access
 

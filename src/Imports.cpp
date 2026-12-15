@@ -16,6 +16,24 @@ std::string str(CXString text) {
   return out;
 }
 
+std::string cType(CXType input);
+// A function pointer, as in *(u32, *mut void) -> bool.
+std::string functionType(CXType function) {
+  if (clang_isFunctionTypeVariadic(function))
+    return {};
+  std::string out = "*(";
+  for (int i = 0; i < clang_getNumArgTypes(function); ++i) {
+    auto arg = cType(clang_getArgType(function, i));
+    if (arg.empty() || arg == "void")
+      return {};
+    out += (i ? ", " : "") + arg;
+  }
+  out += ")";
+  auto result = cType(clang_getResultType(function));
+  if (result.empty())
+    return {};
+  return result == "void" ? out : out + " -> " + result;
+}
 // Use the target C compiler's canonical widths even for typedefs.
 std::string cType(CXType input) {
   auto t = clang_getCanonicalType(input);
@@ -32,6 +50,8 @@ std::string cType(CXType input) {
     return "f64";
   case CXType_Pointer: {
     auto pointee = clang_getPointeeType(t);
+    if (pointee.kind == CXType_FunctionProto)
+      return functionType(pointee);
     auto inner = cType(pointee);
     if (inner.empty())
       return {};

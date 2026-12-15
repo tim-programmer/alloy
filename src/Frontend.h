@@ -207,6 +207,11 @@ struct Analysis {
   std::map<Id, Folded> statics;
   // Borrows of a trait object, as in &mut *object.
   std::set<Id> reborrows;
+  // Function types by their spelling, with the parameter types and then the
+  // result type.
+  std::map<std::string, std::vector<Id>, std::less<>> signatures;
+  // Expressions like &name that give the address of a function.
+  std::map<Id, Id> addresses;
 };
 // The value of a constant expression that can size an array. Computes with 64
 // bits and gives up on negative values. Asks `name` for the value of a name.
