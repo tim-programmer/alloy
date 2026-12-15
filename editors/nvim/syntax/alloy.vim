@@ -9,7 +9,7 @@ syn keyword alloyStructure struct enum union
 syn keyword alloyStorage mut dyn
 syn keyword alloyBoolean true false
 syn keyword alloyConstant null
-syn keyword alloyType i8 i16 i32 i64 isize u8 u16 u32 u64 usize f32 f64 int uint bool void
+syn keyword alloyType i8 i16 i32 i64 isize u8 u16 u32 u64 usize f32 f64 int uint c_long c_ulong bool void
 syn keyword alloyType Option Result Self
 syn keyword alloyTodo contained TODO FIXME
 syn match alloyFunction /\<\h\w*\ze\s*(/

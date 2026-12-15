@@ -54,9 +54,10 @@ class Resolver {
       report(n.span, "unknown generic struct");
   }
   static bool primitive(Text name) {
-    constexpr Text names[] = {"i8",    "i16",  "i32",  "i64", "u8",  "u16",
-                              "u32",   "u64",  "f32",  "f64", "int", "usize",
-                              "isize", "uint", "bool", "void"};
+    constexpr Text names[] = {"i8",   "i16",    "i32",    "i64",  "u8",
+                              "u16",  "u32",    "u64",    "f32",  "f64",
+                              "int",  "usize",  "isize",  "uint", "bool",
+                              "void", "c_long", "c_ulong"};
     return std::ranges::find(names, name) != std::end(names);
   }
   void count(Id id, size_t expected, size_t actual) {

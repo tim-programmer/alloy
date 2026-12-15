@@ -354,6 +354,16 @@ inline llvm::APInt narrowLimit(Text from, unsigned width, Text to,
   return llvm::APInt::getLowBitsSet(
       width, std::min(bits, width - from.starts_with('i')));
 }
+// The integer that a C compiler for the target uses for `long`, or the name
+// itself if it is another one.
+inline Text sizedType(Text name, Target target) {
+  bool wide = target == Target::Host && sizeof(long) == 8;
+  if (name == "c_long")
+    return wide ? "i64" : "i32";
+  if (name == "c_ulong")
+    return wide ? "u64" : "u32";
+  return name;
+}
 // Whether a `while` only ends by leaving the function: its condition is the
 // literal true, and no break belongs to it.
 bool endless(const std::vector<Node> &nodes, Id loop);

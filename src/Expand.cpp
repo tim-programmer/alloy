@@ -1020,6 +1020,10 @@ void preferDeclared(Tree &tree) {
     }
 }
 Tree expand(Tree tree, Diagnostics &diag, Target target) {
+  // Instances and implementations are found by the names of their types.
+  for (auto &n : tree.nodes)
+    if (n.kind == "type" && n.children.empty())
+      n.value = sizedType(n.value, target);
   auto &items = tree.nodes[tree.root].children;
   auto hasFields = [](const Tree &t) {
     return std::ranges::any_of(t.nodes, [](const Node &n) {

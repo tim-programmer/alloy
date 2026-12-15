@@ -2485,8 +2485,11 @@ class Backend {
     if (n.kind == "narrow") {
       auto x = expr(c[1]);
       auto from = a.types[c[1]], to = a.types[id];
-      unsigned width = x->getType()->getIntegerBitWidth();
       unsigned bits = type(id)->getIntegerBitWidth();
+      // Only the sign can be lost in a wider type.
+      if (bits > x->getType()->getIntegerBitWidth())
+        x = b.CreateIntCast(x, type(id), from.starts_with('i'));
+      unsigned width = x->getType()->getIntegerBitWidth();
       auto result = b.CreateTrunc(x, type(id));
       // A signed value fits if extending the result gives it back.
       if (from.starts_with('i') && to.starts_with('i')) {

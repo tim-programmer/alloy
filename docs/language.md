@@ -92,7 +92,9 @@ for `while (true)`.
 ## Provisional type rules
 
 - Integer types are `i8`, `i16`, `i32`, `i64`, their unsigned counterparts,
-  `isize` and `usize`. The aliases `int` and `uint` mean `i32` and `u32`.
+  `isize` and `usize`. The aliases `int` and `uint` mean `i32` and `u32`,
+  and `c_long` and `c_ulong` the integers that C uses for `long` and
+  `unsigned long`: 32 bits on embedded targets and Windows, 64 bits on Linux.
   The size types have the selected pointer width, 32 bits on the three
   supported embedded targets. Integer literals default to `i32` and can take an expected
   integer type from a declaration, return, call, assignment or binary operand.
@@ -677,7 +679,9 @@ the same options.
 
 In a call to an unsafe function, whether C or Alloy, a shared reference can be
 passed to a matching const pointer and an exclusive reference to a matching
-writable or const pointer. Other functions take raw pointers only. A pointer
+writable or const pointer. A `*void` parameter takes a shared or exclusive
+reference to any type and a `*mut void` one an exclusive reference, as in
+`#unsafe memset(&mut state, 0, 8)`. Other functions take raw pointers only. A pointer
 and a length from C [make a slice](#strings-and-slices). The caller must
 ensure the callee respects the reference lifetime and access rules. The
 [interop example](../examples/interop/main.alloy) exercises signed and
@@ -872,8 +876,8 @@ Inside a trait signature, `Self` denotes the implementing type. A type
 may implement several traits. Combine bounds as `T: Readable + Resettable`,
 as in [the runnable example](../examples/traits.alloy). An empty trait
 can also mark a capability. An implementation targets a named type or
-primitive. The aliases `int` and `uint` share implementations with `i32`
-and `u32`. Each trait and type pair has one implementation across the
+primitive. The aliases `int`, `uint`, `c_long` and `c_ulong` share
+implementations with the types that they stand for. Each trait and type pair has one implementation across the
 import graph. Method names must be unambiguous across combined bounds.
 
 The compiler checks implementations even when no specialization uses
@@ -1261,8 +1265,15 @@ fit, and in `#run` it fails compilation.
 `widen` takes a destination that holds every value of the source on the
 selected target: a wider integer, an unsigned integer in a wider signed one, an
 integer of up to 16 bits in `f32` or up to 32 bits in `f64`, and `f32` in `f64`.
-`narrow` works between integers, signed or not, and its destination is at most
-as wide as the source. To go from `i8` to `u32`, widen to `i32` first.
+`narrow` works between integers, signed or not. A destination of fixed size is at
+most as wide as the source. To go from `i8` to `u32`, widen to `i32` first.
+
+The size of `usize`, `isize`, `c_long` and `c_ulong` depends on the target, so
+`narrow` to these takes any integer: `narrow(usize, index)` compiles for every
+target and traps if the `i32` is negative. `narrow` from `usize` and `isize`
+takes any integer type as well. An alias counts as its type once a value has it
+or a generic function gets it as `T`, so go through `i64` to convert a `c_long`
+to `u64`.
 
 `narrow` also takes `f32` and `f64` to any integer type. It traps if the value
 has a fraction, is out of range or is not a number, and a test or `#run` says

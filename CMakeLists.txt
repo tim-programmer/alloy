@@ -139,6 +139,8 @@ if(BUILD_TESTING)
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/memory.py $<TARGET_FILE:alloyc>)
   add_test(NAME modules COMMAND Python3::Interpreter
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/modules.py $<TARGET_FILE:alloyc>)
+  add_test(NAME cvalues COMMAND Python3::Interpreter
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/cvalues.py $<TARGET_FILE:alloyc>)
   add_test(NAME ownership COMMAND Python3::Interpreter
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/ownership.py $<TARGET_FILE:alloyc>)
   add_test(NAME embedded COMMAND Python3::Interpreter

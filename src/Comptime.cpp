@@ -394,6 +394,8 @@ class Evaluator {
       auto value = expr(frame, c[1]);
       auto from = a.types[c[1]], to = a.types[id];
       auto bits = width(id, to);
+      if (bits > value.getBitWidth())
+        value = from.starts_with('i') ? value.sext(bits) : value.zext(bits);
       if (from.starts_with('i') && to.starts_with('i')
               ? value.getSignificantBits() > bits
               : value.ugt(narrowLimit(from, value.getBitWidth(), to, bits)))

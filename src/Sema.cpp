@@ -130,7 +130,8 @@ bool wraps(Text op) {
 }
 bool reference(Text n) { return n == "&" || n == "&mut"; }
 bool builtin(Text n) {
-  return numeric(n) || n == "int" || n == "uint" || n == "bool" || n == "void";
+  return numeric(n) || n == "int" || n == "uint" || n == "bool" ||
+         n == "void" || n == "c_long" || n == "c_ulong";
 }
 
 class Checker {
@@ -381,6 +382,7 @@ class Checker {
         name = "i32";
       if (name == "uint")
         name = "u32";
+      name = sizedType(name, analysis.target);
       if (name == "void" && !allowVoid)
         return error(id, "void is not a value type").type;
       if (!builtin(name) && !records.contains(name) &&
@@ -1005,7 +1007,8 @@ class Checker {
       // Only a call to an unsafe function, such as one in C, can erase a
       // borrow to a raw pointer. Its caller vouches for what the callee does.
       auto p = shapes[param], v = shapes[actual];
-      if (pointer(p.name) && reference(v.name) && p.element == v.element &&
+      if (pointer(p.name) && reference(v.name) &&
+          (p.element == v.element || shapes[p.element].name == "void") &&
           (p.name == "*" || v.name == "&mut")) {
         if (!sig.unsafe)
           error(args[i], "a reference becomes a raw pointer only in a call to "
@@ -1531,7 +1534,11 @@ class Checker {
         return {dst, false, false, src.constant};
       if (!integer(to) || !integer(from))
         return error(id, op + " requires integers");
-      if (narrow && bits(to) > bits(from))
+      // The size of these depends on the target, and the code should not.
+      auto written = nodes[n.children[0]].span;
+      bool sized = to.ends_with("size") || from.ends_with("size") ||
+                   written == "c_long" || written == "c_ulong";
+      if (narrow && !sized && bits(to) > bits(from))
         return error(id, "narrow requires a type without widening");
       if (!narrow && sign && to.front() == 'u')
         return error(id, "widen cannot keep negative values in an unsigned "
@@ -2126,6 +2133,8 @@ public:
         analysis.namedTypes[name] = intern(name);
       analysis.namedTypes["int"] = intern("i32");
       analysis.namedTypes["uint"] = intern("u32");
+      for (Text name : {"c_long", "c_ulong"})
+        analysis.namedTypes[name] = intern(sizedType(name, analysis.target));
       for (auto id : items) {
         auto &n = nodes[id];
         if (n.kind == "enum" || n.kind == "struct" || n.kind == "union")
