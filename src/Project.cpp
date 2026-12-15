@@ -146,6 +146,8 @@ class Project {
                                              : std::string(options.board);
     if (target.cpu != defaultCpu(target.kind, options.board))
       name += "-" + target.cpu;
+    if (target.basepri)
+      name += "-basepri" + std::to_string(target.basepri);
     return hardFloat(target) ? name + "-hard" : name;
   }
   static std::string content(const std::string &path) {
@@ -322,6 +324,9 @@ class Project {
         cmd.push_back("--cpu=" + target.cpu);
       if (hardFloat(target))
         cmd.push_back("--float-abi=hard");
+      // Helpers of the runtime have no critical sections.
+      if (target.basepri && mode != "runtime")
+        cmd.push_back("--basepri=" + std::to_string(target.basepri));
       cmd.insert(cmd.end(), rest.begin(), rest.end());
       return cmd;
     };

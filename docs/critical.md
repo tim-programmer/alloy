@@ -113,7 +113,53 @@ sections short, as their length adds to the latency of every interrupt.
 `interrupts_masked()` reads the current state. RV32IM is not supported.
 
 A section in an interrupt handler also delays more urgent handlers, which could
-otherwise interrupt it.
+otherwise interrupt it. The next part shows how to let them through.
+
+## Let urgent interrupts through
+
+`--basepri=N` limits what a section delays to interrupts with a priority value
+of N or above. Lower values are more urgent on Cortex-M, so those below N still
+run at once, also while another handler is in a section.
+
+```sh
+build/alloyc project --target=thumbv8m.main-none-eabi --basepri=0x40
+```
+
+N is the value as it is in the priority registers, from 1 to 255. Most chips
+only implement the upper bits: with three of them, the levels are 0x20, 0x40 and
+so on up to 0xE0. Use the same N for the whole image. The option needs a core with
+BASEPRI, which the Cortex-M0+ and M23 lack.
+
+**Set the priority of every handler that uses `critical`.** After a reset all
+interrupts have priority 0, the most urgent one, which no section delays. A
+handler that can reach a section therefore compares its priority with N at its
+start, and traps if it is too urgent.
+
+Mark the handlers that are meant to be more urgent.
+
+```alloy
+#interrupt(20, urgent) PWM_IRQHandler :: () { atomic_add(edges, 1); }
+```
+
+The compiler then rejects `critical`, and so all protected state, in the handler
+and the functions it calls. It can use atomic operations on `#shared` words and
+`event_signal`. The mark does not set a priority, and changes nothing without
+`--basepri`.
+
+- A section writes `BASEPRI_MAX`, which cannot lower the mask. A nested section,
+  or one in C code with a stricter mask, keeps the mask as it was.
+- `interrupts_masked()` is true if everything that a section delays is masked.
+- The compiler cannot look into C code. A handler that calls a C function checks
+  its priority if any exported function, or one whose address is taken, can reach
+  a section, as C may call it. With `urgent`, you vouch for the C code that the
+  handler calls. Handlers written in C have no check, and need a priority of N or
+  above if they call Alloy code with sections.
+- Calls through function pointers and trait objects count as calls of every
+  function they could reach by type, so an `urgent` handler can be rejected for a
+  function that it never calls. Call the right one directly there.
+- `wfi` does not wake up for an interrupt that BASEPRI holds back. See
+  [how to sleep](async.md#interrupts).
+- `basepri()` gives N to [generators](generators.md), or 0.
 
 ## Use an RTOS
 
@@ -124,7 +170,15 @@ call the kernel inside a section.
 
 The critical sections of FreeRTOS only delay interrupts up to the priority in
 `configMAX_SYSCALL_INTERRUPT_PRIORITY` on cores with BASEPRI. Use them through C
-if more urgent interrupts must not wait. They are macros, so they need a wrapper.
+if more urgent interrupts must not wait, or build with the same value in
+[`--basepri`](#let-urgent-interrupts-through), which does the same for `critical`.
+
+```alloy
+#c_import "FreeRTOSConfig.h";
+#run { #assert(basepri() == c_macro("configMAX_SYSCALL_INTERRUPT_PRIORITY")); }
+```
+
+The functions of FreeRTOS are macros, so they need a wrapper.
 
 ```c
 void rtos_enter(void) { taskENTER_CRITICAL(); }
@@ -203,7 +257,8 @@ while (!pending) {
 ```
 
 `simulate_mask(true)` acts like a caller that has already turned interrupts
-off. All handlers have the same simulated priority, so they run one at a time
-in vector order. Scheduling a handler again replaces its earlier request.
-The model does not include timing or nested handlers. Host programs outside
+off. Handlers have the same simulated priority, so they run one at a time in
+vector order. `urgent` ones have a higher one: they also run inside sections and
+during other handlers, but not after `simulate_mask(true)`. Scheduling a handler again replaces its earlier request.
+The model does not include timing. Host programs outside
 `#test` only track the mask.

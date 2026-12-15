@@ -1,0 +1,15 @@
+// An urgent handler runs during a section, the other one after it.
+#shared edges: u32 = 0;
+#protected count: u32 = 0;
+#interrupt(20, urgent) Edge :: () { _ := atomic_add(edges, 1); }
+#interrupt(21) Line :: () { critical { count += 1; } }
+
+#test urgent_runs_first :: () {
+    critical {
+        simulate_interrupt(Line, 0);
+        simulate_interrupt(Edge, 0);
+        before := atomic_load(edges);
+        #assert(before == 1 && count == 0);
+    }
+    critical { #assert(count == 1); }
+}

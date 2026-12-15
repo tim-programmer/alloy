@@ -185,7 +185,7 @@ denote literal tokens. The C ABI string token includes both double quotes.
 ```ebnf
 module      = { declaration | foreign | "#unsafe" function | "#test" function
             | "#export" (["#unsafe"] function | constant)
-            | "#interrupt" "(" integer ")" function
+            | "#interrupt" "(" integer ["," "urgent"] ")" function
             | "#shared" name ":" "u32" "=" integer ";"
             | "#protected" name ":" type "=" expr ";"
             | "#async" function | "#event" name ";" | "#executor" "(" integer ")" ";"
@@ -1071,7 +1071,9 @@ code can instead put the handler's other name, `alloy.handler.15`, in its
 own table, with a weak default for slots without a handler. Select
 only vectors implemented by the chip. Handlers use the standard Cortex-M
 exception stack frame and require an eight-byte aligned stack. They must
-take no arguments, return void, and cannot be called from Alloy. Extract
+take no arguments, return void, and cannot be called from Alloy. A second
+argument `urgent` marks a handler that
+[critical sections do not delay](critical.md#let-urgent-interrupts-through). Extract
 ordinary functions for host tests. The board controls interrupt enabling.
 
 `#shared pending: u32 = 0;` declares an aligned atomic word. Only

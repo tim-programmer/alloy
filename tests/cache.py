@@ -92,7 +92,8 @@ class Cache(unittest.TestCase):
         main = self.write("main.alloy", "#export firmware :: (x: u32) -> u32 { return x * 3; }\n")
         self.compile(main)
         for flags, target, reason in ((["-Oz"], m33, "optimization changed"), (["-g"], m33, "debug information"),
-                                      ([], m4, "first build"), ([], rv32, "first build")):
+                                      ([], m4, "first build"), ([], rv32, "first build"),
+                                      (["--basepri=32"], m33, "first build"), (["--basepri=64"], m33, "first build")):
             with self.subTest(flags=flags, target=target):
                 self.assertIn(reason, self.compile(main, *flags, target=target))
                 self.assertIn("cache hit", self.compile(main, *flags, target=target))

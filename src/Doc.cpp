@@ -464,7 +464,8 @@ class Site {
     if (inner.exported)
       tags += tag("exported");
     if (n.kind == "interrupt")
-      tags += tag("interrupt " + std::string(n.value));
+      tags += tag("interrupt " + std::string(n.value) +
+                  (n.urgent ? ", urgent" : ""));
     if (inner.opaque)
       tags += tag("opaque");
 

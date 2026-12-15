@@ -294,6 +294,16 @@ class Board(unittest.TestCase):
             self.assertIn("no result after 10 seconds", result.stderr)
 
     @unittest.skipUnless(hardware, "needs a connected board")
+    def test_basepri(self):
+        """Urgent interrupts nest in critical sections, and the core wakes up in one."""
+        for level in ("-O0", "-O2", "-Oz"):
+            result = subprocess.run([compiler, "test", board, level, "--basepri=0x40", repo / "tests/basepri.alloy"],
+                                    text=True, capture_output=True, timeout=120)
+            self.assertEqual(result.stdout.splitlines()[-1], "3 passed, 1 failed", result)
+            self.assertIn("FAIL f_handler_is_too_urgent\n", result.stdout)
+            self.assertIn("its priority is more urgent than --basepri", result.stderr)
+
+    @unittest.skipUnless(hardware, "needs a connected board")
     def test_float_abi(self):
         """Both float ABIs, also for a core without DSP such as the second one of the chip."""
         for options in (["-O0"], ["-O2"], ["-O0", "--float-abi=hard"], ["-O2", "--float-abi=hard"],

@@ -144,6 +144,9 @@ build/alloyc test --board=frdm-mcxn947 --cpu=cortex-m33+nodsp \
   to Alloy code, the [runtime helpers](#runtime-helpers), C files, startup
   assembly and the headers that `#c_import` reads, which see macros such as
   `__ARM_FEATURE_DSP`.
+- Commands that take `--cpu` also take `--basepri`, except `runtime`. It lets
+  [urgent interrupts](critical.md#let-urgent-interrupts-through) run during
+  critical sections.
 - A `.cpu` directive in an assembly file overrides `--cpu` for that file.
 - Build each image for the core that runs it. On a chip with two different
   cores, that means two sets of options.

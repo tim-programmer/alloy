@@ -89,6 +89,7 @@ Alloy functions at compile time.
 |---|---|
 | `target()`, `pointer_bits()` | CLI target triple or `"host"`, and target pointer width |
 | `float_abi()` | `"hard"` with `--float-abi=hard`, otherwise `"soft"` |
+| `basepri()` | The value of [`--basepri`](critical.md#let-urgent-interrupts-through), or 0 |
 | `cpu()` | The [core](projects.md#cores-and-extensions), such as `"cortex-m33+nodsp"`, or `""` on the host and RV32IM |
 | `c_macro("NAME")`, `c_defined("NAME")` | Value of an integer [C macro](#c-macros), and whether a macro is defined |
 | `declarations()`, `decl("Packet")` | Original named module declarations in source order, or a single declaration |

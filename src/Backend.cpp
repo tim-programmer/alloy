@@ -1259,6 +1259,38 @@ class Backend {
                   SyncScope::SingleThread);
     return load;
   }
+  Value *special(const char *code) {
+    auto word = b.getInt32Ty();
+    return b.CreateCall(
+        InlineAsm::get(FunctionType::get(word, {}, false), code, "=r", true));
+  }
+  // With --basepri, a section only delays interrupts from that priority value
+  // on. BASEPRI_MAX ignores a value that would lower the mask, so a section
+  // within another one, or within a stricter mask of C code, keeps that one.
+  Value *raisePriority() {
+    auto word = b.getInt32Ty();
+    std::string code = "mrs $0, basepri\n\tmsr basepri_max, $1";
+    // An interrupt can still come right after the write on a Cortex-M7 with
+    // erratum 837070, and code for a Cortex-M4 runs there too.
+    if (a.target == Target::CortexM4)
+      code += "\n\tisb";
+    return b.CreateCall(InlineAsm::get(FunctionType::get(word, {word}, false),
+                                       code, "=&r,r,~{memory}", true),
+                        {b.getInt32(a.target.basepri)});
+  }
+  // BASEPRI does not hold back a handler that is more urgent than its value,
+  // and after a reset all of them are. Trap rather than corrupt the state.
+  void checkPriority(Id handler) {
+    auto vector = a.interrupts.at(handler);
+    auto address =
+        vector < 16 ? 0xE000ED18 + vector - 4 : 0xE000E400 + vector - 16;
+    auto priority = b.CreateLoad(
+        b.getInt8Ty(),
+        ConstantExpr::getIntToPtr(b.getInt32(address), b.getPtrTy()), true);
+    guard(handler, b.CreateICmpULT(priority, b.getInt8(a.target.basepri)),
+          "this handler uses a critical section, but its priority is more "
+          "urgent than --basepri");
+  }
   // Critical sections disable all interrupts with configurable priority by
   // setting PRIMASK. The memory clobber keeps other accesses inside.
   Value *readMask(bool disable) {
@@ -1287,15 +1319,17 @@ class Backend {
     b.SetInsertPoint(label("entry"));
     Value *before = nullptr;
     if (a.target != Target::Host) {
+      bool level = a.target.basepri;
       if (enter)
-        before = readMask(true);
+        before = level ? raisePriority() : readMask(true);
       else
-        restoreMask(fn->getArg(0));
+        restoreMask(fn->getArg(0),
+                    level ? "msr basepri, $0" : "msr primask, $0");
     } else {
       preempt();
       if (enter)
         before = b.CreateLoad(word, hostMask());
-      b.CreateStore(enter ? cast<Value>(b.getInt32(1)) : fn->getArg(0),
+      b.CreateStore(enter ? b.CreateOr(before, b.getInt32(1)) : fn->getArg(0),
                     hostMask());
       preempt();
     }
@@ -1307,13 +1341,17 @@ class Backend {
   }
   std::map<bool, Function *> maskHelpers;
 
-  // Host tests model one interrupt priority. A scheduled handler becomes
-  // pending after a number of preemption points and then runs at the first
-  // one that has interrupts enabled. Points surround every mask change and
+  // Host tests model one interrupt priority, and a second one for urgent
+  // handlers, which also run inside a critical section and during another
+  // handler. The mask is 1 in a section and 2 if simulate_mask turned all
+  // interrupts off. A scheduled handler becomes pending after a number of
+  // preemption points and then runs at the first one that has interrupts
+  // enabled. Points surround every mask change and
   // precede every atomic or register access.
   struct Simulated {
     GlobalVariable *armed, *delay;
     Function *handler;
+    bool urgent;
   };
   std::map<unsigned, Simulated> simulated;
   Function *preemption = nullptr;
@@ -1342,7 +1380,7 @@ class Backend {
     auto &entry = simulated[vector];
     if (!entry.handler)
       entry = {hostWord("alloy.armed"), hostWord("alloy.delay"),
-               declare(handler)};
+               declare(handler), a.urgent.contains(handler)};
     return entry;
   }
   // Emitted last, once every simulated handler is known.
@@ -1368,36 +1406,49 @@ class Backend {
           s.armed);
     }
     auto busy = simulated.empty() ? nullptr : hostWord("alloy.handling");
-    for (auto &[vector, s] : simulated) {
-      auto run = label("handle"), next = label("next");
-      auto blocked =
-          b.CreateOr(b.CreateLoad(word, hostMask()), b.CreateLoad(word, busy));
-      b.CreateCondBr(b.CreateAnd(b.CreateICmpEQ(blocked, zero),
-                                 b.CreateICmpEQ(b.CreateLoad(word, s.armed),
-                                                b.getInt32(2))),
-                     run, next);
-      b.SetInsertPoint(run);
-      b.CreateStore(zero, s.armed);
-      b.CreateStore(b.getInt32(1), busy);
-      b.CreateCall(s.handler);
-      b.CreateStore(zero, busy);
-      b.CreateBr(next);
-      b.SetInsertPoint(next);
-    }
+    for (bool urgent : {true, false})
+      for (auto &[vector, s] : simulated) {
+        if (s.urgent != urgent)
+          continue;
+        auto run = label("handle"), next = label("next");
+        // What runs now: 1 for a handler and 2 for an urgent one.
+        auto running = b.CreateLoad(word, busy);
+        auto mask = b.CreateLoad(word, hostMask());
+        auto blocked =
+            b.CreateAnd(b.CreateOr(mask, running), b.getInt32(urgent ? 2 : 3));
+        b.CreateCondBr(b.CreateAnd(b.CreateICmpEQ(blocked, zero),
+                                   b.CreateICmpEQ(b.CreateLoad(word, s.armed),
+                                                  b.getInt32(2))),
+                       run, next);
+        b.SetInsertPoint(run);
+        b.CreateStore(zero, s.armed);
+        b.CreateStore(b.getInt32(urgent ? 2 : 1), busy);
+        b.CreateCall(s.handler);
+        b.CreateStore(running, busy);
+        b.CreateBr(next);
+        b.SetInsertPoint(next);
+      }
     b.CreateRetVoid();
   }
   Value *interruptOp(Id id) {
     auto &n = nodes[id];
     auto &c = n.children;
-    if (n.value == "interrupts_masked")
-      return b.CreateICmpNE(a.target == Target::Host
-                                ? b.CreateLoad(b.getInt32Ty(), hostMask())
-                                : readMask(false),
-                            b.getInt32(0));
+    if (n.value == "interrupts_masked") {
+      auto masked = b.CreateICmpNE(
+          a.target == Target::Host ? b.CreateLoad(b.getInt32Ty(), hostMask())
+                                   : readMask(false),
+          b.getInt32(0));
+      if (!a.target.basepri)
+        return masked;
+      // Zero turns BASEPRI off. A higher value holds back less than a section.
+      auto level = b.CreateSub(special("mrs $0, basepri"), b.getInt32(1));
+      return b.CreateOr(masked,
+                        b.CreateICmpULT(level, b.getInt32(a.target.basepri)));
+    }
     if (!simulating())
       throw HostOnly{};
     if (n.value == "simulate_mask") {
-      auto masked = b.CreateZExt(expr(c[0]), b.getInt32Ty());
+      auto masked = b.CreateSelect(expr(c[0]), b.getInt32(2), b.getInt32(0));
       auto store = b.CreateStore(masked, hostMask());
       preempt();
       return store;
@@ -1549,10 +1600,10 @@ class Backend {
     restoreMask(mask);
     return before;
   }
-  void restoreMask(Value *mask) {
+  void restoreMask(Value *mask, const char *code = "msr primask, $0") {
     auto word = b.getInt32Ty();
     b.CreateCall(InlineAsm::get(FunctionType::get(b.getVoidTy(), {word}, false),
-                                "msr primask, $0", "r,~{memory}", true),
+                                code, "r,~{memory}", true),
                  {mask});
   }
   std::map<std::string, GlobalVariable *> taskWords;
@@ -2933,6 +2984,8 @@ class Backend {
     auto &parts = nodes[id].children;
     if (task)
       openTask(id);
+    if (a.target.basepri && a.sectioned.contains(id))
+      checkPriority(id);
     for (unsigned i = hidden; !task && i < fn->arg_size(); ++i) {
       auto param = parts[i - hidden];
       if (large(type(param)))

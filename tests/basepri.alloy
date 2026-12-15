@@ -1,0 +1,84 @@
+// Interrupts that nest in critical sections. Run with
+// `python3 tests/board.py build/alloyc --hardware`, which adds --basepri=0x40.
+// The first letter of a name tells the expected outcome, as in board.alloy.
+#register(rw, 0xE000E010) TICK_CONTROL: u32;
+#register(rw, 0xE000E014) TICK_LOAD: u32;
+#register(rw, 0xE000E018) TICK_VALUE: u32;
+#register(ro, 0xE000ED04) STATE: u32;
+#register(rw, 0xE000ED20) SYSTEM_PRIORITY: u32;
+#register(rw, 0xE000E100) ENABLE: u32;
+#register(rw, 0xE000E200) PEND: u32;
+#register(rw, 0xE000E400) PRIORITY: u32;
+#foreign "C" {
+    enable_interrupts :: ();
+    wait_interrupt :: ();
+    memory_barrier :: ();
+}
+#shared fast: u32 = 0;
+#shared nested: u32 = 0;
+#shared ticks: u32 = 0;
+#protected slow: u32 = 0;
+
+// Lines 0 and 1, started by software.
+pend :: (lines: u32) { #unsafe { reg_store(PEND, lines); memory_barrier(); } }
+#interrupt(16, urgent) Fast :: () { _ := atomic_add(fast, 1); }
+#interrupt(17) Slow :: () {
+    critical {
+        before := atomic_load(fast);
+        pend(1);
+        if (atomic_load(fast) == before + 1) { atomic_store(nested, 1); }
+        slow += 1;
+    }
+}
+#interrupt(15) Tick :: () {
+    #unsafe reg_store(TICK_CONTROL, 0);
+    _ := atomic_add(ticks, 1);
+}
+setup :: (priorities: u32) {
+    #unsafe {
+        reg_store(PRIORITY, priorities);
+        reg_store(SYSTEM_PRIORITY, 0xE0000000);
+        reg_store(ENABLE, 3);
+        enable_interrupts();
+    }
+}
+
+#test urgent_runs_in_a_section :: () {
+    setup(0x6020);
+    critical {
+        pend(3);
+        #assert(atomic_load(fast) == 1 && slow == 0);
+        // The end of a nested section does not let the other one in.
+        critical { #assert(interrupts_masked()); }
+        pend(1);
+        #assert(atomic_load(fast) == 2 && slow == 0);
+    }
+    critical { #assert(slow == 1); }
+    #assert(atomic_load(nested) == 1 && !interrupts_masked());
+}
+#test level_itself_is_delayed :: () {
+    setup(0x4020);
+    critical { pend(2); #assert(slow == 0); }
+    critical { #assert(slow == 1); }
+}
+#test sleep_wakes_up :: () {
+    setup(0x6020);
+    critical {
+        #unsafe {
+            reg_store(TICK_LOAD, 99999);
+            reg_store(TICK_VALUE, 0);
+            reg_store(TICK_CONTROL, 7);
+            wait_interrupt();
+        }
+        // It woke for the tick, which is pending.
+        #assert(((#unsafe reg_load(STATE)) & 0x04000000) != 0);
+        #assert(atomic_load(ticks) == 0);
+    }
+    // The handler may start a few instructions after the section.
+    #unsafe memory_barrier();
+    #assert(atomic_load(ticks) == 1);
+}
+#test f_handler_is_too_urgent :: () {
+    setup(0x2020);
+    pend(2);
+}

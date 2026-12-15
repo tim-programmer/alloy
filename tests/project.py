@@ -230,6 +230,9 @@ class Project(unittest.TestCase):
         self.assertTrue(dsp("frdm-mcxn947"))
         build("--board=frdm-mcxn947", "--cpu=cortex-m33+nodsp")
         self.assertFalse(dsp("frdm-mcxn947-cortex-m33+nodsp"))
+        # So does each level of critical sections.
+        build("--target=" + m33, "--basepri=0x20")
+        self.assertTrue((self.dest / (m33 + "-basepri32") / "image.elf").exists())
 
     def test_float_abi(self):
         """Build scripts can choose by the float ABI."""

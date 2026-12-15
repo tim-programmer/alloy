@@ -92,6 +92,8 @@ struct Node {
   bool async = false;
   // A global symbol that C and startup code can call, see #export.
   bool exported = false;
+  // An #interrupt that a critical section does not delay.
+  bool urgent = false;
   // Source file the code was written in, numbered while merging imports.
   unsigned module = 0;
 };
@@ -170,6 +172,9 @@ struct Target {
   bool hardFloat = false;
   // Clang's -mcpu, with extensions as in cortex-m33+nodsp. Arm only.
   std::string cpu;
+  // --basepri: critical sections delay interrupts of this priority value and
+  // above, which are less urgent. Zero delays all of them with PRIMASK.
+  unsigned basepri = 0;
   Target() = default;
   Target(Kind kind) : kind(kind) {}
   bool operator==(Kind other) const { return kind == other; }
@@ -231,6 +236,9 @@ struct Analysis {
   std::map<Id, std::string> fieldTypes;
   std::map<Id, Register> registers;
   std::map<Id, unsigned> interrupts;
+  // Handlers that a critical section does not delay, and the other ones that
+  // can reach a section.
+  std::set<Id> urgent, sectioned;
   std::map<Id, uint32_t> shared;
   std::set<Id> events;
   // Task slots of the executor, and the async functions that can fill them.
@@ -314,7 +322,7 @@ void checkBorrows(const Tree &tree, const Analysis &analysis,
 void dropTargets(const Tree &tree, const Analysis &a, Id type,
                  std::set<Id> &out);
 void callTargets(const Tree &tree, const Analysis &a, Id id, std::set<Id> &out);
-void checkTasks(const Tree &tree, const Analysis &analysis, Diagnostics &diag);
+void checkTasks(const Tree &tree, Analysis &analysis, Diagnostics &diag);
 void checkOwnership(const Tree &tree, Analysis &analysis, Diagnostics &diag);
 Analysis probeCalls(const Tree &, Diagnostics &, Target);
 Analysis inspectTypes(const Tree &, Diagnostics &, Target);

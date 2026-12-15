@@ -97,6 +97,25 @@ To sleep when idle, check for work with interrupts masked. `wait_interrupt` is
 a board function that runs `wfi`. A pending interrupt still ends it, and the
 handler runs after the section.
 
+That only holds for interrupts that PRIMASK masks. With
+[`--basepri`](critical.md#let-urgent-interrupts-through), the board function has
+to change from one mask to the other for the wait, or the core may never wake up.
+This version works in both cases.
+
+```asm
+wait_interrupt:
+    mrs r0, primask
+    mrs r1, basepri
+    cpsid i
+    movs r2, #0
+    msr basepri, r2
+    wfi
+    msr basepri, r1
+    msr primask, r0
+    isb
+    bx lr
+```
+
 ```alloy
 while (true) {
     if (!task_poll()) {

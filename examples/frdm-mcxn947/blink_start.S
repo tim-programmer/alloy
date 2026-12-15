@@ -99,7 +99,17 @@ enable_interrupts:
 .global wait_interrupt
 .thumb_func
 wait_interrupt:
+    // BASEPRI would also hide the interrupt from wfi, so a critical section
+    // with --basepri changes to PRIMASK for the wait.
+    mrs r0, primask
+    mrs r1, basepri
+    cpsid i
+    movs r2, #0
+    msr basepri, r2
     wfi
+    msr basepri, r1
+    msr primask, r0
+    isb
     bx lr
 
 // Give a buffer to the DMA controller. Passing its address out of Alloy also

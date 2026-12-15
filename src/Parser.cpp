@@ -487,10 +487,16 @@ class Parser {
       if (current().kind != Kind::Integer)
         fail("expected vector number");
       auto vector = tokens[pos++].text;
+      bool urgent = eat(",");
+      if (urgent && !eat("urgent"))
+        fail("expected urgent");
       expect(")");
       auto key = name();
       expect("::");
-      return node(start, "interrupt", vector, {function(start, key, false)});
+      auto handler =
+          node(start, "interrupt", vector, {function(start, key, false)});
+      tree.nodes[handler].urgent = urgent;
+      return handler;
     }
     if (eat("#shared")) {
       auto key = name();
@@ -1072,7 +1078,11 @@ void Tree::dump() const {
     auto &[id, next] = stack.back();
     const Node &n = nodes[id];
     if (next == 0) {
-      llvm::outs() << "(" << (n.async ? "async-" : "") << n.kind;
+      llvm::outs() << "("
+                   << (n.async    ? "async-"
+                       : n.urgent ? "urgent-"
+                                  : "")
+                   << n.kind;
       if (!n.value.empty())
         llvm::outs() << " " << n.value;
     }

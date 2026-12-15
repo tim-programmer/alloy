@@ -643,8 +643,11 @@ class Checker {
       error(id, "expected Cortex-M vector 15 through " + std::to_string(last));
     else if (!vectors.insert(*slot).second)
       error(id, "duplicate interrupt vector");
-    else
+    else {
       analysis.interrupts[fn] = *slot;
+      if (n.urgent)
+        analysis.urgent.insert(fn);
+    }
     if (!functions.at(fn).params.empty() || analysis.types[fn] != "void" ||
         nodes[fn].value == "main")
       error(

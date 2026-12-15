@@ -86,13 +86,32 @@ static bool selectTarget(Text name, Target &target) {
   return true;
 }
 
-// Applies --cpu and --float-abi, after the target or board is known.
-static bool selectCore(Target &target, Text cpu, Text abi, Text board = {}) {
+// Applies --cpu, --float-abi and --basepri, after the target or board is known.
+static bool selectCore(Target &target, Text cpu, Text abi, Text basepri = {},
+                       Text board = {}) {
   if (cpu.empty())
     target.cpu = defaultCpu(target.kind, board);
   else if (auto error = selectCpu(target, cpu); !error.empty()) {
     llvm::errs() << error << "\n";
     return false;
+  }
+  if (!basepri.empty()) {
+    // A leading zero alone does not mean octal.
+    llvm::StringRef digits = basepri;
+    bool hex = digits.consume_front("0x") || digits.consume_front("0X");
+    if (digits.getAsInteger(hex ? 16 : 10, target.basepri) || !target.basepri ||
+        target.basepri > 255) {
+      llvm::errs() << "expected --basepri=N, a priority value from 1 to 255\n";
+      return false;
+    }
+    if (target != Target::CortexM3 && target != Target::CortexM4 &&
+        target != Target::CortexM33) {
+      llvm::errs()
+          << "--basepri needs a core with BASEPRI: thumbv7m-none-eabi, "
+             "thumbv7em-none-eabi, thumbv8m.main-none-eabi or a "
+             "board\n";
+      return false;
+    }
   }
   if (abi.empty() || abi == "soft")
     return true;
@@ -150,7 +169,7 @@ static int toolCommand(Text mode, int argc, char **argv) {
   std::map<Text, Severity> levels;
   bool strict = false, valid = true;
   std::string output;
-  Text abi, cpu;
+  Text abi, cpu, basepri;
   std::vector<std::string> cOptions;
   int i = 2;
   for (; i < argc && argv[i][0] == '-' && argv[i][1]; ++i) {
@@ -170,6 +189,8 @@ static int toolCommand(Text mode, int argc, char **argv) {
       abi = value;
     else if (key == "--cpu" && cpu.empty() && !value.empty())
       cpu = value;
+    else if (key == "--basepri" && basepri.empty() && !value.empty())
+      basepri = value;
     else if (mode == "doc" && key == "--output" && output.empty() &&
              !value.empty())
       output = value;
@@ -191,18 +212,20 @@ static int toolCommand(Text mode, int argc, char **argv) {
       valid = false;
   }
   std::vector<std::string> paths(argv + i, argv + argc);
-  if (valid && !selectCore(target, cpu, abi))
+  if (valid && !selectCore(target, cpu, abi, basepri))
     return 2;
   if (!valid || paths.empty()) {
     llvm::errs() << (mode == "lint"
                          ? "usage: alloyc lint [--target=TRIPLE] "
-                           "[--cpu=CPU] [--float-abi=ABI] [-I DIRECTORY] "
+                           "[--cpu=CPU] [--float-abi=ABI] [--basepri=N] "
+                           "[-I DIRECTORY] "
                            "[-D NAME[=VALUE]] [--warnings-as-errors] "
                            "[--allow=RULE] "
                            "[--warn=RULE] [--error=RULE] "
                            "{<file or directory>...|-}\n"
                          : "usage: alloyc doc [--target=TRIPLE] "
-                           "[--cpu=CPU] [--float-abi=ABI] [-I DIRECTORY] "
+                           "[--cpu=CPU] [--float-abi=ABI] [--basepri=N] "
+                           "[-I DIRECTORY] "
                            "[-D NAME[=VALUE]] [--output=DIRECTORY] "
                            "<file or directory>...\n");
     return 2;
@@ -281,7 +304,7 @@ int main(int argc, char **argv) {
     return buildRuntime(target, argv[argc - 1]);
   }
   ProjectOptions options;
-  Text depfile, report, cacheDir, abi, cpu;
+  Text depfile, report, cacheDir, abi, cpu, basepri;
   // For the headers of #c_import, as Clang takes them.
   std::vector<std::string> cOptions;
   auto &debug = options.debug;
@@ -444,6 +467,12 @@ int main(int argc, char **argv) {
       ++first;
       continue;
     }
+    if (option.starts_with("--basepri=") && basepri.empty() &&
+        option.size() > 10) {
+      basepri = option.substr(10);
+      ++first;
+      continue;
+    }
     if (!option.starts_with("--target=") || target != Target::Host)
       break;
     if (!selectTarget(option.substr(9), target))
@@ -457,7 +486,7 @@ int main(int argc, char **argv) {
     }
     target = Target::CortexM33;
   }
-  if (!selectCore(target, cpu, abi, options.board))
+  if (!selectCore(target, cpu, abi, basepri, options.board))
     return 2;
   if (mode == "test" ? options.board.empty() && !options.probe.empty()
                      : (options.flash && options.board.empty()) ||
@@ -552,7 +581,9 @@ int main(int argc, char **argv) {
            "thumbv8m.main-none-eabi, riscv32-unknown-elf\n"
            "--cpu=CPU and --float-abi=soft|hard go with any of these "
            "options. --cpu names the exact core, with extensions as in "
-           "cortex-m33+nodsp, and hard uses its FPU\n";
+           "cortex-m33+nodsp, and hard uses its FPU\n"
+           "--basepri=N lets interrupts with a priority value below N run "
+           "during critical sections\n";
     return mode == "--help" && argc == 2 ? 0 : 2;
   }
   auto path = first == argc ? "build.alloy" : argv[first];
@@ -631,6 +662,7 @@ int main(int argc, char **argv) {
           {"target", std::string(targetName(target))},
           {"float ABI", hardFloat(target) ? "hard" : "soft"},
           {"cpu", target.cpu},
+          {"basepri", std::to_string(target.basepri)},
           // An option can contain spaces, but no zero byte.
           {"C import options", llvm::join(cOptions, llvm::StringRef("\0", 1))},
           {"optimization", std::string(options.optimization)},
@@ -644,6 +676,8 @@ int main(int argc, char **argv) {
         kind += " " + target.cpu;
       if (hardFloat(target))
         kind += "-hard";
+      if (target.basepri)
+        kind += "-basepri" + std::to_string(target.basepri);
       compile.emplace(*cache, cache->action(kind, full, std::move(facts)));
       if (name == "-") {
         compile->action.direct = "source is standard input";

@@ -66,15 +66,17 @@ void callTargets(const Tree &tree, const Analysis &a, Id id,
 }
 
 // Rules that depend on who can call whom.
-void checkTasks(const Tree &tree, const Analysis &a, Diagnostics &diag) {
+void checkTasks(const Tree &tree, Analysis &a, Diagnostics &diag) {
   auto &nodes = tree.nodes;
-  std::map<Id, std::set<Id>> calls, operations;
+  std::map<Id, std::set<Id>> calls, operations, sections;
   std::map<Id, std::vector<Id>> awaited;
   std::function<void(Id, Id)> collect = [&](Id id, Id fn) {
     callTargets(tree, a, id, calls[fn]);
     dropTargets(tree, a, a.typeIds[id], calls[fn]);
     if (nodes[id].kind == "task-op")
       operations[fn].insert(id);
+    if (nodes[id].kind == "critical")
+      sections[fn].insert(id);
     if (nodes[id].kind == "await")
       awaited[fn].push_back(nodes[id].children.front());
     for (auto child : nodes[id].children)
@@ -107,28 +109,60 @@ void checkTasks(const Tree &tree, const Analysis &a, Diagnostics &diag) {
     if (!state[fn])
       layout(fn);
 
-  std::set<Id> reported;
-  auto restrict = [&](Id root, auto forbidden, llvm::StringRef reason) {
+  // Calls `visit` for every function that can run because of `root`.
+  auto reach = [&](Id root, auto visit) {
     std::set<Id> seen{root};
     std::vector<Id> work{root};
     while (!work.empty()) {
       auto fn = work.back();
       work.pop_back();
-      for (auto op : operations[fn])
-        if (forbidden(nodes[op].value) && reported.insert(op).second) {
-          diag.error(nodes[op].span, llvm::StringRef(nodes[op].value) + reason);
-          diag.note(nodes[root].value.data(), "reached from here");
-        }
+      visit(fn);
       for (auto target : calls[fn])
         if (seen.insert(target).second)
           work.push_back(target);
     }
   };
-  for (auto &[handler, vector] : a.interrupts)
+  std::set<Id> reported;
+  auto restrict = [&](Id root, auto forbidden, llvm::StringRef reason) {
+    reach(root, [&](Id fn) {
+      for (auto op : operations[fn])
+        if (forbidden(nodes[op].value) && reported.insert(op).second) {
+          diag.error(nodes[op].span, llvm::StringRef(nodes[op].value) + reason);
+          diag.note(nodes[root].value.data(), "reached from here");
+        }
+    });
+  };
+  // C code that a handler calls can call back any function it knows.
+  bool callback = false;
+  auto visible = [&](Id root) {
+    reach(root, [&](Id fn) { callback |= !sections[fn].empty(); });
+  };
+  for (Id id = 0; id < nodes.size(); ++id)
+    if (nodes[id].kind == "function" && nodes[id].exported)
+      visible(id);
+  for (auto &[site, target] : a.addresses)
+    visible(target);
+  for (auto &[handler, vector] : a.interrupts) {
+    bool urgent = a.urgent.contains(handler);
+    reach(handler, [&](Id fn) {
+      if (!urgent && callback && nodes[fn].kind == "prototype")
+        a.sectioned.insert(handler);
+      for (auto section : sections[fn]) {
+        if (!urgent)
+          a.sectioned.insert(handler);
+        else if (reported.insert(section).second) {
+          diag.error(nodes[section].span,
+                     "a critical section cannot keep out an urgent interrupt "
+                     "handler");
+          diag.note(nodes[handler].value.data(), "reached from here");
+        }
+      }
+    });
     restrict(
         handler,
         [](Text op) { return op != "event_signal" && op != "task_ready"; },
         " cannot run in an interrupt handler");
+  }
   for (Id id = 0; id < nodes.size(); ++id)
     if (nodes[id].async && nodes[id].kind == "function")
       restrict(

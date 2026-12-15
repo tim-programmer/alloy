@@ -57,6 +57,9 @@ rejected = {
     "simulation in firmware": ("#interrupt(16) H :: () {} f :: () { simulate_interrupt(H, 0); }",
                                "only available inside #test"),
     "simulated function": ("g :: () {} #test t :: () { simulate_interrupt(g, 0); }", "expected an #interrupt handler"),
+    "urgent handler": ("bump :: () { critical { n += 1; } } #interrupt(16, urgent) H :: () { bump(); }",
+                       "a critical section cannot keep out an urgent interrupt handler"),
+    "other word": ("#interrupt(16, high) H :: () {}", "expected urgent"),
     "compile time": ("f :: () -> u32 { critical { return 1; } } X :: #run f();",
                      "unsupported or unsafe #run statement"),
 }
@@ -207,6 +210,99 @@ good :: () { critical { safe += 1; } }
     #assert(lost == 1 && n > 5);
 }"""
         self.assertIn("1 passed, 0 failed", self.invoke(body, "test"))
+
+    def test_urgent_interleaving(self):
+        """An urgent handler also runs inside a section and during another handler."""
+        body = """#shared inside: u32 = 0;
+#shared during: u32 = 0;
+#shared active: u32 = 0;
+#protected n: u32 = 0;
+#trait T { go :: (x: &Self); }
+#interrupt(20, urgent) Fast :: () {
+    if (interrupts_masked()) { _ := atomic_add(inside, 1); }
+    if (atomic_load(active) == 1) { _ := atomic_add(during, 1); }
+}
+#interrupt(16) Slow :: () { atomic_store(active, 1); critical { n += 1; } atomic_store(active, 0); }
+#test explore :: () {
+    mut delay: u32 = 0; mut running := true;
+    while (running) {
+        simulate_interrupt(Fast, delay);
+        simulate_interrupt(Slow, 0);
+        critical { n += 1; }
+        critical { n += 1; }
+        running = !simulate_pending(Fast);
+        simulate_mask(false);
+        delay += 1;
+    }
+    #assert(atomic_load(inside) > 2 && atomic_load(during) > 2);
+}
+#test all_off :: () {
+    simulate_mask(true);
+    simulate_interrupt(Fast, 0);
+    critical { n = 1; }
+    #assert(simulate_pending(Fast) && interrupts_masked());
+    simulate_mask(false);
+    #assert(!simulate_pending(Fast));
+}"""
+        self.assertIn("2 passed, 0 failed", self.invoke(body, "test"))
+
+    def test_basepri(self):
+        """--basepri=N lets more urgent interrupts run during a section."""
+        source = state + """#export update :: (x: u32) -> u32 { critical { s.a = x; v := n; n = x; return v; } }
+#export nested :: () { critical { n = 1; critical { s.a = 1; } s.b[0] = 2; } }
+#export masked :: () -> bool { return interrupts_masked(); }
+bump :: () { critical { n += 1; } }
+#interrupt(15) Tick :: () { bump(); }
+#interrupt(21) Line :: () { bump(); }
+#shared seen: u32 = 0;
+#interrupt(22) Plain :: () { atomic_store(seen, 1); }
+#interrupt(23, urgent) Fast :: () { atomic_store(seen, 2); }
+"""
+        vectors = {"Tick": 15, "Line": 21, "Plain": 22, "Fast": 23}
+        for target in (m33, m4, "thumbv7m-none-eabi"):
+            for level in ("-O0", "-O2", "-Oz"):
+                with self.subTest(target=target, level=level):
+                    self.invoke(source, "object", target, options=[level, "--basepri=0x20"])
+                    text = subprocess.check_output(["llvm-objdump", "-d", "--no-show-raw-insn", "--no-leading-addr", self.obj],
+                                                   text=True)
+                    code = {m[1]: m[2] for m in re.finditer(r"<([\w.]+)>:\n(.*?)(?=\n\n|\Z)", text, re.S)}
+                    self.assertNotIn("cpsid", text)
+                    self.assertNotIn("msr primask", re.sub(r"\s+", " ", text))
+                    for name, sections in (("update", 1), ("nested", 2)):
+                        body = re.sub(r"[ \t]+", " ", code[name])
+                        order = re.findall(r"mrs r?\w+, basepri|msr basepri(?:_max)?", body)
+                        self.assertEqual(len(order), 3 * sections, body)
+                        self.assertEqual(body.count("basepri_max"), sections)
+                        self.assertEqual(body.count(" isb"), sections if target == m4 else 0)
+                    # Only handlers that can reach a section check their priority.
+                    for name, checks in (("Tick", True), ("Line", True), ("Plain", False), ("Fast", False)):
+                        body = next(code[key] for key in (name, f"alloy.handler.{vectors[name]}") if key in code)
+                        self.assertEqual("ldrb" in body, checks, body)
+        for target in ("thumbv6m-none-eabi", "thumbv8m.base-none-eabi", rv32, None):
+            self.invoke_fails(["check", "--basepri=32"], target, "--basepri needs a core with BASEPRI")
+        for value in ("0", "256", "-1", "high"):
+            self.invoke_fails(["check", "--basepri=" + value], m33, "a priority value from 1 to 255")
+        # C code can call back what it can name, and only then does a handler that calls C check.
+        calls_c = '#foreign "C" { c_call :: (); } #interrupt(16%s) H :: () { #unsafe c_call(); }\n'
+        bump = "bump :: () { critical { n += 1; } }\n"
+        for code, checks in ((calls_c % "" + bump + "#export back :: () { bump(); }", True),
+                             (calls_c % "" + bump + "P: *() : &bump;", True),
+                             (calls_c % "" + bump, False), (calls_c % "", False),
+                             (calls_c % ", urgent" + bump + "#export back :: () { bump(); }", False)):
+            with self.subTest(code=code):
+                self.invoke(state + code, "object", m33, options=["--basepri=0x20"])
+                text = subprocess.check_output(["llvm-objdump", "-d", "--no-show-raw-insn", self.obj], text=True)
+                self.assertEqual("ldrb" in text, checks, text)
+        check = "#run { #assert(basepri() == %d); }"
+        self.invoke(check % 64, target=m33, options=["--basepri=064"])
+        self.invoke(check % 64, target=m33, options=["--basepri=0x40"])
+        self.invoke(check % 0, target=m33)
+
+    def invoke_fails(self, args, target, error):
+        result = subprocess.run([compiler, *args, *(["--target=" + target] if target else []), "-"], input="f :: () {}",
+                                text=True, capture_output=True, timeout=20)
+        self.assertEqual(result.returncode, 2, result)
+        self.assertIn(error, result.stderr)
 
     def test_code(self):
         source = state + """#register(rw, 0x40000000) R: u32;
