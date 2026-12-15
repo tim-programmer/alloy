@@ -244,9 +244,10 @@ std::string Cache::tool(const std::string &name) {
   for (auto place : {folder, fs::path("/etc/clang")})
     for (auto config :
          {"clang.cfg", "thumbv8m.main-none-eabi.cfg", "thumbv7em-none-eabi.cfg",
-          "thumbv7m-none-eabi.cfg", "thumbv6m-none-eabi.cfg",
-          "riscv32-unknown-elf.cfg", "thumbv8m.main-none-eabi-clang.cfg",
-          "thumbv7em-none-eabi-clang.cfg", "thumbv7m-none-eabi-clang.cfg",
+          "thumbv7m-none-eabi.cfg", "thumbv8m.base-none-eabi.cfg",
+          "thumbv6m-none-eabi.cfg", "riscv32-unknown-elf.cfg",
+          "thumbv8m.main-none-eabi-clang.cfg", "thumbv7em-none-eabi-clang.cfg",
+          "thumbv7m-none-eabi-clang.cfg", "thumbv8m.base-none-eabi-clang.cfg",
           "thumbv6m-none-eabi-clang.cfg", "riscv32-unknown-elf-clang.cfg"})
       files.push_back((place / config).string());
   Facts stamps, contents;

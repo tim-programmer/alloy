@@ -128,7 +128,15 @@ std::string displayType(const std::vector<Shape> &shapes, Id type);
 // What code is for: a family of cores, which gives the triple, and the
 // options of the exact core.
 struct Target {
-  enum Kind { Host, CortexM33, CortexM4, CortexM3, CortexM0, RV32IM };
+  enum Kind {
+    Host,
+    CortexM33,
+    CortexM23,
+    CortexM4,
+    CortexM3,
+    CortexM0,
+    RV32IM
+  };
   Kind kind = Host;
   // --float-abi=hard: floating-point values pass in FPU registers.
   bool hardFloat = false;
@@ -142,7 +150,8 @@ struct Target {
 inline bool hardFloat(const Target &target) { return target.hardFloat; }
 inline bool cortexM(const Target &target) {
   return target == Target::CortexM0 || target == Target::CortexM3 ||
-         target == Target::CortexM4 || target == Target::CortexM33;
+         target == Target::CortexM23 || target == Target::CortexM4 ||
+         target == Target::CortexM33;
 }
 // The core that --cpu names when it is not given, which runs on every core of
 // the family. A board knows its core.

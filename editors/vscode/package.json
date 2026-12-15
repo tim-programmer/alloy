@@ -43,7 +43,7 @@
         "alloy.target": {
           "type": "string",
           "default": "host",
-          "enum": ["host", "thumbv6m-none-eabi", "thumbv7m-none-eabi", "thumbv7em-none-eabi", "thumbv8m.main-none-eabi", "riscv32-unknown-elf"],
+          "enum": ["host", "thumbv6m-none-eabi", "thumbv7m-none-eabi", "thumbv7em-none-eabi", "thumbv8m.base-none-eabi", "thumbv8m.main-none-eabi", "riscv32-unknown-elf"],
           "description": "Check code for this target. It decides layouts and which features are available."
         },
         "alloy.cpu": {

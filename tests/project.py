@@ -52,7 +52,7 @@ class Project(unittest.TestCase):
             self.assertEqual(subprocess.check_output(["llvm-nm", "-u", elf]), b"")
             image = elf.with_suffix(".bin").read_bytes()
             self.assertEqual(int.from_bytes(image[:4], "little"), 0x30008000)
-        for target in ["riscv32-unknown-elf", "thumbv7em-none-eabi", "thumbv7m-none-eabi", "thumbv6m-none-eabi"]:
+        for target in ["riscv32-unknown-elf", "thumbv7em-none-eabi", "thumbv7m-none-eabi", "thumbv8m.base-none-eabi", "thumbv6m-none-eabi"]:
             self.invoke(target=target)
             self.assertTrue((self.dest / target / "embedded.o").is_file())
         # Every instruction exists on a Cortex-M0+, helpers included.
@@ -243,11 +243,11 @@ class Project(unittest.TestCase):
         self.assertIn("needs a core with an FPU", result.stderr)
 
     def test_emulated_cores(self):
-        """Division, 64-bit and floating point and atomics on an emulated Cortex-M0 and M3."""
+        """Division, 64-bit and floating point and atomics on emulated Cortex-M0, M3 and M23 cores."""
         try:
             from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_MODE_MCLASS
             from unicorn.arm_const import (UC_ARM_REG_PC, UC_ARM_REG_SP, UC_CPU_ARM_CORTEX_M0,
-                                           UC_CPU_ARM_CORTEX_M3)
+                                           UC_CPU_ARM_CORTEX_M3, UC_CPU_ARM_CORTEX_M33)
         except ImportError:
             self.skipTest("install unicorn to emulate Cortex-M cores")
         example = repo / "examples/cortex-m0plus"
@@ -275,7 +275,9 @@ class Project(unittest.TestCase):
             "    reg_store(ATOMIC, atomic_load(counter));\n"
             "    reg_store(DONE, 1);\n    }\n}\n")
         for target, model, cpu in (("thumbv6m-none-eabi", UC_CPU_ARM_CORTEX_M0, "cortex-m0plus"),
-                                   ("thumbv7m-none-eabi", UC_CPU_ARM_CORTEX_M3, "cortex-m3")):
+                                   ("thumbv7m-none-eabi", UC_CPU_ARM_CORTEX_M3, "cortex-m3"),
+                                   # Unicorn has no Cortex-M23, whose instructions the M33 also has.
+                                   ("thumbv8m.base-none-eabi", UC_CPU_ARM_CORTEX_M33, "cortex-m23")):
             with self.subTest(target=target):
                 self.emulate(target, model, cpu, results, Uc, UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS,
                              UC_ARM_REG_PC, UC_ARM_REG_SP)

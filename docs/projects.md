@@ -105,7 +105,7 @@ build/alloyc test --board=frdm-mcxn947 --float-abi=hard \
 - Once an image has FPU instructions, the
   [stack report](#stack-and-task-storage) counts 108 bytes for each exception
   frame instead of 36, as the core can save the FPU registers too.
-- The Cortex-M0+, M3 and RV32IM have no FPU and accept only
+- The Cortex-M0+, M3, M23 and RV32IM have no FPU and accept only
   `--float-abi=soft`.
 
 ## Cores and extensions
@@ -120,6 +120,7 @@ every core of its target:
 | `thumbv6m-none-eabi` | `cortex-m0plus` | `cortex-m0` |
 | `thumbv7m-none-eabi` | `cortex-m3` | |
 | `thumbv7em-none-eabi` | `cortex-m4` | `cortex-m7` |
+| `thumbv8m.base-none-eabi` | `cortex-m23` | |
 | `thumbv8m.main-none-eabi` | `cortex-m33+nodsp` | `cortex-m35p`, `star-mc1` |
 | `--board=frdm-mcxn947` | `cortex-m33`, its first core | |
 

@@ -64,6 +64,8 @@ static bool selectTarget(Text name, Target &target) {
     target = Target::CortexM4;
   else if (name == "thumbv8m.main-none-eabi")
     target = Target::CortexM33;
+  else if (name == "thumbv8m.base-none-eabi")
+    target = Target::CortexM23;
   else if (name == "thumbv7m-none-eabi")
     target = Target::CortexM3;
   else if (name == "thumbv6m-none-eabi")
@@ -489,7 +491,7 @@ int main(int argc, char **argv) {
            "assumptions: --assume-stack=FUNCTION=BYTES "
            "--interrupt-nesting=N\n"
            "targets: thumbv6m-none-eabi, thumbv7m-none-eabi, "
-           "thumbv7em-none-eabi, "
+           "thumbv7em-none-eabi, thumbv8m.base-none-eabi, "
            "thumbv8m.main-none-eabi, riscv32-unknown-elf\n"
            "--cpu=CPU and --float-abi=soft|hard go with any of these "
            "options. --cpu names the exact core, with extensions as in "

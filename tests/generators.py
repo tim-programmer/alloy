@@ -38,7 +38,7 @@ class Generators(unittest.TestCase):
         self.assertNotIn("xml", ir)
         with tempfile.TemporaryDirectory() as tmp:
             for src in [layout, device]:
-                for target in [m33, "thumbv7em-none-eabi", "thumbv7m-none-eabi", "thumbv6m-none-eabi", "riscv32-unknown-elf"]:
+                for target in [m33, "thumbv7em-none-eabi", "thumbv7m-none-eabi", "thumbv8m.base-none-eabi", "thumbv6m-none-eabi", "riscv32-unknown-elf"]:
                     obj = Path(tmp) / "generated.o"
                     subprocess.run([compiler, "object", "--target=" + target, src, obj],
                                    check=True, timeout=15)
