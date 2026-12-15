@@ -1,4 +1,4 @@
-#include "Frontend.h"
+#include "Names.h"
 #include <algorithm>
 #include <bit>
 #include <charconv>
@@ -312,9 +312,19 @@ class Generator {
     if (tokens.size() > tokensLeft)
       fail(id, "generated token limit exceeded");
     tokensLeft -= tokens.size();
-    auto tree = std::make_shared<Tree>(parse(tokens, diag));
+    auto found = input.scopes.find(nodes[id].module);
+    auto scope = found == input.scopes.end() ? nullptr : found->second.get();
+    auto tree = std::make_shared<Tree>(parse(tokens, diag, scope));
     if (diag.errors)
       throw Failed{};
+    if (scope) {
+      applyScope(tree->nodes, tree->root, *scope, diag);
+      if (diag.errors)
+        throw Failed{};
+      std::erase_if(tree->nodes[tree->root].children, [&](Id item) {
+        return scope->elsewhere && leftOut(tree->nodes[item]);
+      });
+    }
     for (auto item : tree->nodes[tree->root].children) {
       auto &n = tree->nodes[item];
       if (n.kind == "import" || n.kind == "c-import" || n.kind == "generator" ||

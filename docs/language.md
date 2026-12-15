@@ -190,7 +190,8 @@ module      = { declaration | foreign | "#unsafe" function | "#test" function
             | "#protected" name ":" type "=" expr ";"
             | "#async" function | "#event" name ";" | "#executor" "(" integer ")" ";"
             | "#register" "(" ("ro" | "wo" | "rw") "," integer ")" name ":" type ";"
-            | ("#import" | "#c_import") string ";" | "#assert" "(" expr ")" ";"
+            | ("#import" | "#c_import") string ";"
+            | "#import" (name ["." name] ["as" name] | string "as" name) ";" | "#assert" "(" expr ")" ";"
             | enumeration | trait | implementation | generic | insertion | "#run" generator_block
             | "#meta" name "::" "(" [name {"," name}] ")" generator_block } ;
 generator_block = "{" { generator_statement } "}" ;
@@ -566,6 +567,54 @@ The compiler looks for it in `share/alloy/std` of its
 [installation](../README.md#install), and then in the `std` folder of the
 source it was built from. `#import "@name";` imports a
 [package](packages.md).
+
+### Import by name
+
+A program of several objects shares constants, types and functions between its
+modules. Import a module by name to use what another object provides:
+
+```c
+#import angles;                          // angles.FULL_TURN
+#import angles.FULL_TURN;                // FULL_TURN
+#import angles.FULL_TURN as TURN;        // TURN
+#import angles as an;                    // an.FULL_TURN
+#import "drivers/uart.alloy" as uart;    // uart.send(byte)
+```
+
+The compiler looks for `angles.alloy` next to the importing file. A path,
+also one with `@std/` or a package, needs `as` and a name. A qualified name works
+wherever a name does: `angles.Vec.{1, 2}`, `T: angles.Size`,
+`#insert angles.first(u8) as first_byte;`.
+
+| | `#import "file.alloy";` | `#import file;` |
+|---|---|---|
+| Names | Join those of the importer | Stay separate, private ones do not clash |
+| Exported functions | Compiled into this object | Called in the object of the module |
+| Other functions, constants, types | Compiled into this object | The same, but only functions in use |
+| Tests and interrupt handlers | Part of the program | Left out |
+
+Build each module to an object of its own and link them all. Calls to an exported
+function need no `#unsafe`, as the compiler checks them against its Alloy
+signature, and `#run` can evaluate it. The linker sees the name after `#export`
+without the module, so only one module can export `twice`.
+
+- Variables, which are `mut`, `#shared` and `#protected` ones and events, exist
+  once, in the object of the module. Using one from outside is an error, also
+  through a private or generic function. Export a function for it.
+- `alloyc test` compiles the functions of the module into the test, with its
+  variables, as there is no other object. It does not run the tests of the module.
+- The files that the module imports by path belong to it, and their names are
+  available as well, as in `user.Unit` for a `Unit` from `shared.alloy`. A file
+  that the program also imports by path is part of the program, and its types are
+  the same under both names.
+- Nothing else in the file can have the name of the module. Put no spaces around
+  the dot.
+- Two modules cannot import each other.
+- A C header that the program imports can declare a function that the module
+  exports. The compiler compares the two signatures.
+
+### Import C headers
+
 `#c_import "driver.h";` reads the external prototypes and the structs that the
 header itself declares, and the structs that these use from headers it
 includes. Included headers can supply typedefs. Parameter names are generated.

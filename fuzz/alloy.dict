@@ -183,3 +183,5 @@
 "#exchange(&mut a, b)"
 "Pair(u8, 2)"
 "#trap(\"x\");"
+"#import a;"
+"#import a.b as c;"

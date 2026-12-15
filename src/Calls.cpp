@@ -65,6 +65,64 @@ void callTargets(const Tree &tree, const Analysis &a, Id id,
     out.insert(a.spawned.begin(), a.spawned.end());
 }
 
+// The variables of a module whose object is linked separately are in that
+// object. Code compiled here would get its own copies.
+void checkElsewhere(const Tree &tree, const Analysis &a, Diagnostics &diag) {
+  auto &nodes = tree.nodes;
+  if (std::ranges::none_of(nodes, [](auto &n) { return n.elsewhere; }))
+    return;
+  std::set<Id> seen;
+  // Declarations to look into, and where this program first reaches them.
+  std::vector<std::pair<Id, Id>> work;
+  std::function<void(Id, Id)> visit = [&](Id id, Id site) {
+    auto enter = [&](Id target) {
+      auto &n = nodes[target];
+      if (!n.elsewhere || (n.kind == "function" && n.exported))
+        return;
+      auto from = site ? site : id;
+      if (n.kind == "mut" || n.kind == "shared" || n.kind == "protected" ||
+          n.kind == "event") {
+        if (!seen.insert(target).second)
+          return;
+        diag.error(nodes[from].span,
+                   "'" + std::string(n.value) +
+                       "' belongs to another object, so only functions that "
+                       "its module exports can use it");
+        if (site)
+          diag.note(nodes[id].span.data(), "used here");
+      } else if ((n.kind == "function" || n.kind == "constant" ||
+                  n.kind == "binding") &&
+                 seen.insert(target).second)
+        work.emplace_back(target, from);
+    };
+    std::set<Id> targets;
+    if (nodes[id].kind != "call" || a.declarations[nodes[id].children[0]])
+      callTargets(tree, a, id, targets);
+    dropTargets(tree, a, a.typeIds[id], targets);
+    if (a.declarations[id])
+      targets.insert(a.declarations[id]);
+    if (auto it = a.addresses.find(id); it != a.addresses.end())
+      targets.insert(it->second);
+    if (auto it = a.objects.find(id); it != a.objects.end())
+      targets.insert(a.vtables.at(it->second).begin(),
+                     a.vtables.at(it->second).end());
+    for (auto target : targets)
+      enter(target);
+    for (auto child : nodes[id].children)
+      visit(child, site);
+  };
+  for (auto item : nodes[tree.root].children)
+    if (auto kind = nodes[item].kind; !nodes[item].elsewhere &&
+                                      kind != "generic" && kind != "trait" &&
+                                      kind != "impl" && kind != "insert")
+      visit(item, 0);
+  while (!work.empty()) {
+    auto [id, site] = work.back();
+    work.pop_back();
+    visit(id, site);
+  }
+}
+
 // Rules that depend on who can call whom.
 void checkTasks(const Tree &tree, Analysis &a, Diagnostics &diag) {
   auto &nodes = tree.nodes;

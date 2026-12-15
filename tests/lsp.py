@@ -230,6 +230,17 @@ Inner :: struct { deep: u32; }
         assert places(edits[doc["uri"]]) == [(0, 0), (1, 20), (2, 30)], edits
         assert target(callback) == (0, 0)
         assert "*(u32) -> u32" in at("hover", callback.replace("&twi|ce", "&twice").replace("p:", "p|:"))["contents"]["value"]
+        # Files that import the name follow, but not the names they give it.
+        (Path(tmp) / "tide.alloy").write_text("LEVEL: i32 : 9;\nhigh :: () -> i32 { return LEVEL; }\n")
+        moon = Path(tmp) / "moon.alloy"
+        moon.write_text("#import tide; #import tide.LEVEL; #import tide.LEVEL as TOP;\n"
+                        "f :: () -> i32 { return tide.LEVEL + LEVEL + TOP; }\n")
+        tide = dict(uri=(Path(tmp) / "tide.alloy").as_uri())
+        text = (Path(tmp) / "tide.alloy").read_text()
+        assert send("textDocument/didOpen", {"textDocument": dict(tide, text=text)}) == []
+        edits = send("textDocument/rename", dict(textDocument=tide, newName="MARK", position=dict(line=0, character=1)), True)["changes"]
+        assert {k: places(v) for k, v in edits.items()} == {
+            tide["uri"]: [(0, 0), (1, 27)], moon.as_uri(): [(0, 27), (0, 47), (1, 29), (1, 37)]}, edits
         # A generator may look names up by their text.
         assert "cannot tell" in refused('Old| :: struct { x: u8; }\n#run { _ := type_info(decl("Old")); }', "New")
         assert "cannot tell" in refused("Old| :: struct { x: u8; }\nf :: () { a := ; b := Old.{1} 2; }", "New")
@@ -285,6 +296,18 @@ Inner :: struct { deep: u32; }
         assert marked('f :: () { }\n#import "shared.alloy";') == ['#import "shared.alloy";']
         assert marked('f :: () { }\n#run { #insert "a :: () { b(); }"; }') == [
             '#insert "a :: () { b(); }"; }', "#insert"]
+        # Names of a module that is imported by name.
+        waves = Path(tmp) / "waves.alloy"
+        waves.write_text("LIMIT: i32 : 9;\nPoint :: struct { x: i32; }\n#export sum :: (p: &Point) -> i32 { return p.x; }\n")
+        named = "#import waves; #import waves.LIMIT as TOP;\nf :: (p: &waves.Point) -> i32 { return waves.sum(p) + waves.LIMIT + TOP; }\ng :: () -> i32 { return f(&P); } P: waves.Point = waves.Point.{1};"
+        assert change(named) == []
+        for where, line in (("waves.LI|MIT +", 0), ("&waves.Po|int", 1), ("waves.s|um", 2), ("waves.LIM|IT as", 0), ("+ TO|P", 0)):
+            spot = at("definition", named.replace(where.replace("|", ""), where, 1))
+            assert spot["uri"] == waves.as_uri() and spot["range"]["start"]["line"] == line, (where, spot)
+        assert "LIMIT: i32" in at("hover", named.replace("waves.LIMIT +", "waves.LIM|IT +"))["contents"]["value"]
+        assert sorted(labels("#import waves;\nf :: () -> i32 { return waves.|; }")) == ["LIMIT", "Point", "sum"]
+        assert marked("#import waves;\nf :: () -> i32 { return waves.missing; }") == ["waves.missing"]
+        assert marked("#import waves.missing;") == ["missing"]
         # Headers see the options of the command line.
         (Path(tmp) / "api.h").write_text("struct state { int values[LEVEL]; };\n")
         macro = '#c_import "api.h";\n#run { #assert(c_macro("LEVEL") == 3); }\n#export LEVEL :: %d;\nf :: (s: &state) { s.| }'

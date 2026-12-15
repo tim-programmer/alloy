@@ -6,6 +6,7 @@
 #include <llvm/Support/SourceMgr.h>
 #include <llvm/Support/raw_ostream.h>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string_view>
@@ -43,6 +44,15 @@ struct Diagnostics {
     std::vector<Part> parts = {};
   };
   std::map<const char *, Generated, std::less<>> generated = {};
+  // Other spellings of names in the source. Messages about one of them point
+  // to the original.
+  struct Renamed {
+    std::string text;
+    Text original;
+  };
+  std::map<const char *, std::unique_ptr<Renamed>, std::less<>> renamed = {};
+  Text rename(Text original, std::string text);
+  Text original(Text name) const;
   void error(Text span, const llvm::Twine &message);
   void note(const char *at, const llvm::Twine &message);
   void previous(Text span);
@@ -96,8 +106,28 @@ struct Node {
   bool urgent = false;
   // A trait function that only #unsafe code can call.
   bool unsafe = false;
+  // From a module whose object is linked separately, see Scope.
+  bool elsewhere = false;
+  // The linker's name of an exported function that Alloy knows by another one.
+  Text symbol = {};
   // Source file the code was written in, numbered while merging imports.
   unsigned module = 0;
+};
+// What the names in a file stand for, if it or its importer uses `#import
+// name`. Such a module has names of its own: its `twice` becomes
+// `angles.twice`.
+struct Scope {
+  // Goes before each name that the file declares. Empty for files that are
+  // compiled as part of the program.
+  std::string prefix;
+  // Goes before names that only generated code can declare, if any does.
+  std::optional<std::string> generated;
+  // Names of modules, as in `angles.twice`.
+  std::set<std::string, std::less<>> modules;
+  std::map<std::string, std::string, std::less<>> names;
+  // Modules in which a generator can declare more names, and their prefix.
+  std::map<std::string, std::string, std::less<>> open;
+  bool elsewhere = false;
 };
 // What the C headers of a module make of a name.
 struct Macro {
@@ -135,13 +165,19 @@ struct Tree {
   // Names that C headers declare but Alloy cannot import, and why. Using one
   // is an error.
   std::map<std::string, std::string, std::less<>> unavailable = {};
+  // What names mean in modules that use `#import name`, by module number.
+  std::map<unsigned, std::shared_ptr<const Scope>> scopes = {};
+  // Compile what belongs to other objects as well, since a test has only one.
+  bool whole = false;
   // Looks up a macro in the headers that a module imports itself. Empty if
   // the program imports none.
   std::function<Macro(unsigned module, Text name)> macro = {};
   void addInput(const std::string &path);
   void dump() const;
 };
-Tree parse(const std::vector<Token> &tokens, Diagnostics &diag);
+// Generated code has the scope of the file that its generator is in.
+Tree parse(const std::vector<Token> &tokens, Diagnostics &diag,
+           const Scope *scope = nullptr);
 // Indexed by syntax node. Functions carry their result type, names their
 // resolved declaration, and scalar expressions their canonical type.
 inline bool dynamicRef(Text name) {
@@ -325,6 +361,8 @@ void dropTargets(const Tree &tree, const Analysis &a, Id type,
                  std::set<Id> &out);
 void callTargets(const Tree &tree, const Analysis &a, Id id, std::set<Id> &out);
 void checkTasks(const Tree &tree, Analysis &analysis, Diagnostics &diag);
+void checkElsewhere(const Tree &tree, const Analysis &analysis,
+                    Diagnostics &diag);
 void checkOwnership(const Tree &tree, Analysis &analysis, Diagnostics &diag);
 Analysis probeCalls(const Tree &, Diagnostics &, Target);
 Analysis inspectTypes(const Tree &, Diagnostics &, Target);

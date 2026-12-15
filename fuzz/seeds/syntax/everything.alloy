@@ -54,3 +54,10 @@ calc :: (a: i32, b: &mut i32) -> i32 {
 #interrupt(16) A_IRQHandler :: () { critical { await until(e, true); } defer g(); }
 #protected p: Pair = Pair.{1, 2};
 h :: (o: &mut dyn Dev, q: *mut & &u8) -> Result(u8, E) from (o) { x := dyn(Dev, &mut s); y := ~-!a <<< 2 >>> 1 | 3 ^ 4 % 5; #for f in type_info(S).fields { v.[f] <<<= field_offset(S, f.index); } if (a) { s = "\xA5\x00"; } else if (b) { k(&mut *o); } else { r = narrow(u8, c); } return .Ok(widen(u32, *&**q)); }
+#import angles;
+#import angles.PI;
+#import angles.PI as TAU;
+#import angles as geo;
+#import "folder/angles.alloy" as far;
+qualified :: (x: &angles.Vec, y: geo.Buf(u8, 3)) -> angles.Mode { return far.mode(angles.Vec.{1}, angles.Mode.idle); }
+#impl angles.Size for angles.Vec { size = angles.size; }

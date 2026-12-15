@@ -686,13 +686,38 @@ class Parser {
       expect(";");
       return node(start, "insert", key, std::move(parts));
     }
+    if (at() == "#import" &&
+        (at(1) != ";" && tokens[pos + 1].kind == Kind::Name)) {
+      // `#import math;`, `#import math as m;` or `#import math.PI as pi;`
+      pos += 2;
+      auto file = tokens[pos - 1].text;
+      std::vector<Id> parts;
+      auto p = pos - 1;
+      if (eat(".")) {
+        p = pos;
+        parts.push_back(node(p, "import-name", name()));
+      }
+      auto alias = tokens[p].text;
+      if (eat("as")) {
+        p = pos;
+        alias = name();
+      }
+      parts.push_back(node(p, "import-as", alias));
+      expect(";");
+      return node(start, "import", file, std::move(parts));
+    }
     if (eat("#import") || eat("#c_import")) {
       if (current().kind != Kind::String)
         fail("expected quoted import path");
       Text file = tokens[pos++].text;
+      bool c = tokens[start].text == "#c_import";
+      std::vector<Id> parts;
+      if (!c && eat("as")) {
+        auto p = pos;
+        parts.push_back(node(p, "import-as", name()));
+      }
       expect(";");
-      return node(
-          start, tokens[start].text == "#import" ? "import" : "c-import", file);
+      return node(start, c ? "c-import" : "import", file, std::move(parts));
     }
     if (eat("#assert")) {
       expect("(");
@@ -1089,8 +1114,66 @@ public:
   }
 };
 } // namespace
-Tree parse(const std::vector<Token> &tokens, Diagnostics &diag) {
-  return Parser(tokens, diag).run();
+// Makes one name of `math.PI` where `math` is an imported module, so that it
+// works wherever a name does.
+static std::vector<Token> qualify(const std::vector<Token> &tokens,
+                                  Diagnostics &diag, const Scope *scope) {
+  std::set<std::string, std::less<>> modules;
+  if (scope)
+    modules = scope->modules;
+  auto text = [&](size_t i) {
+    return i < tokens.size() ? tokens[i].text : Text{};
+  };
+  std::set<size_t> imports;
+  for (size_t i = 0; i < tokens.size(); ++i) {
+    if (tokens[i].text != "#import" || i + 2 >= tokens.size())
+      continue;
+    auto last = i + 1;
+    bool file = tokens[last].kind == Kind::String;
+    bool member = !file && text(last + 1) == ".";
+    if (member)
+      last += 2;
+    bool renamed = text(last + 1) == "as";
+    if (renamed)
+      last += 2;
+    if (last < tokens.size() && !member && (renamed || !file))
+      modules.emplace(text(last));
+    for (auto part = i; part <= last; ++part)
+      imports.insert(part);
+  }
+  std::vector<Token> out;
+  for (size_t i = 0; i < tokens.size(); ++i) {
+    auto token = tokens[i];
+    if (token.kind == Kind::Name && !imports.contains(i) &&
+        (!i || text(i - 1) != ".")) {
+      auto end = token.text.data() + token.text.size();
+      Text whole;
+      if (text(i + 1) == "." && tokens[i + 1].text.data() == end &&
+          i + 2 < tokens.size() && tokens[i + 2].kind == Kind::Name &&
+          tokens[i + 2].text.data() == end + 1)
+        whole = Text(token.text.data(),
+                     token.text.size() + 1 + tokens[i + 2].text.size());
+      bool module = modules.contains(token.text);
+      if (!whole.empty() &&
+          (module || (scope && scope->names.contains(whole)))) {
+        token.text = whole;
+        i += 2;
+      } else if (module)
+        diag.error(token.text, "'" + std::string(token.text) +
+                                   "' is an imported module, write '" +
+                                   std::string(token.text) + ".name'");
+    }
+    out.push_back(token);
+  }
+  return out;
+}
+Tree parse(const std::vector<Token> &tokens, Diagnostics &diag,
+           const Scope *scope) {
+  if (!scope && std::ranges::none_of(
+                    tokens, [](const Token &t) { return t.text == "#import"; }))
+    return Parser(tokens, diag).run();
+  auto joined = qualify(tokens, diag, scope);
+  return Parser(joined, diag).run();
 }
 void Tree::dump() const {
   // Use an explicit stack for long left-associative expressions.

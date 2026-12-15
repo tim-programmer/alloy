@@ -1,5 +1,5 @@
 #include "Cache.h"
-#include "Frontend.h"
+#include "Names.h"
 #include "Packages.h"
 #include <algorithm>
 #include <clang-c/Index.h>
@@ -706,14 +706,34 @@ class Loader {
   }
   std::vector<Id> items;
   unsigned modules = 0;
+  // A module that a file imports by name.
+  struct Named {
+    fs::path file;
+    // Empty for the whole module.
+    Text item;
+    Text alias;
+  };
+  struct File {
+    unsigned module = 0;
+    Id base = 0, root = 0, end = 0;
+    bool c = false, generates = false;
+    // Files imported by path join the program of the importer.
+    std::vector<fs::path> parts;
+    std::vector<Named> named;
+    std::map<std::string, Text> declared;
+  };
+  std::map<fs::path, File> files;
   void visit(Tree tree, fs::path path) {
     active.insert(path);
+    File self;
     std::vector<fs::path> headers;
     for (Id id : tree.nodes[tree.root].children) {
       auto &n = tree.nodes[id];
       if (n.kind != "import" && n.kind != "c-import")
         continue;
-      auto name = n.value.substr(1, n.value.size() - 2);
+      bool bare = n.value.front() != '"';
+      auto local = bare ? std::string(n.value) + ".alloy" : std::string();
+      auto name = bare ? Text(local) : n.value.substr(1, n.value.size() - 2);
       if (name.empty() || name.contains('\\') || name.contains('\0')) {
         diag.error(n.span, "expected a plain import path");
         return;
@@ -757,6 +777,15 @@ class Loader {
       }
       if (n.kind == "c-import" && !std::ranges::contains(headers, file))
         headers.push_back(file);
+      if (n.children.empty())
+        self.parts.push_back(file);
+      else {
+        auto &as = tree.nodes[n.children.back()];
+        auto &first = tree.nodes[n.children.front()];
+        self.named.push_back(
+            {file, first.kind == "import-name" ? first.value : Text{},
+             as.value});
+      }
       if (loaded.contains(file))
         continue;
       if (active.size() >= 64) {
@@ -807,6 +836,12 @@ class Loader {
     // its own SourceMgr buffer, so diagnostics point at the imported file.
     Id base = merged.nodes.size();
     ++modules;
+    self.module = modules;
+    self.base = base;
+    self.root = base + tree.root;
+    self.end = base + tree.nodes.size();
+    self.generates = std::ranges::any_of(
+        tree.nodes, [](auto &n) { return n.kind == "generator"; });
     if (!headers.empty()) {
       if (!macros)
         macros = std::make_shared<MacroReader>(target, cOptions);
@@ -822,15 +857,198 @@ class Loader {
       n.module = modules;
       merged.nodes.push_back(std::move(n));
     }
+    files[path] = std::move(self);
+  }
+  // Everything that `file` can name: its own declarations and those of the
+  // files that it imports by path.
+  std::vector<fs::path> visible(const fs::path &file) const {
+    std::vector<fs::path> out{file};
+    for (size_t i = 0; i < out.size(); ++i)
+      for (auto &part : files.at(out[i]).parts)
+        if (!std::ranges::contains(out, part))
+          out.push_back(part);
+    return out;
+  }
+  std::vector<Node> nodesOf(const File &file) const {
+    std::vector<Node> out(merged.nodes.begin() + file.base,
+                          merged.nodes.begin() + file.end);
+    for (auto &n : out)
+      for (auto &child : n.children)
+        child -= file.base;
+    return out;
+  }
+  // Gives modules that are only imported by name their own names. Files that
+  // belong to the program as well are compiled with it and keep theirs.
+  void separate(const fs::path &entry) {
+    if (std::ranges::none_of(files,
+                             [](auto &f) { return !f.second.named.empty(); }))
+      return;
+    auto program = visible(entry);
+    std::map<std::string, std::string> c;
+    std::map<fs::path, std::string> prefixes;
+    // Names that the compiler makes up begin with "alloy.".
+    std::set<std::string> taken{"alloy"};
+    std::map<std::string, Text> exports;
+    std::map<std::string, std::set<fs::path>> aliased;
+    for (auto &[path, file] : files)
+      for (auto &[target, item, alias] : file.named)
+        if (item.empty())
+          aliased[std::string(alias)].insert(target);
+    // Messages and reflection show the prefix, so a name must not mean another
+    // module in any file.
+    auto free = [&](const std::string &name, const fs::path &path) {
+      auto it = aliased.find(name);
+      return !taken.contains(name) &&
+             (it == aliased.end() ||
+              (it->second.size() == 1 && it->second.contains(path)));
+    };
+    for (auto &[path, file] : files) {
+      auto nodes = nodesOf(file);
+      bool header = !nodes.empty() && cSites.contains(file.module);
+      file.c = header;
+      for (auto &[name, id] : declaredNames(nodes, file.root - file.base)) {
+        if (header || nodes[id].kind == "prototype")
+          c[std::string(name)] = name;
+        else
+          file.declared.emplace(name, nodes[id].value);
+        if (nodes[id].kind == "function" && nodes[id].exported)
+          if (auto [it, fresh] = exports.emplace(name, nodes[id].value);
+              !fresh) {
+            diag.error(nodes[id].value,
+                       "duplicate declaration of '" + std::string(name) +
+                           "', which another module exports as well");
+            diag.previous(it->second);
+          }
+      }
+      if (header || std::ranges::contains(program, path)) {
+        prefixes[path] = {};
+        continue;
+      }
+      auto stem = path.stem().string(), name = stem;
+      if (!free(name, path))
+        for (auto &[alias, targets] : aliased)
+          if (targets.contains(path) && free(alias, path)) {
+            name = alias;
+            break;
+          }
+      for (unsigned i = 2; !free(name, path); ++i)
+        name = stem + "#" + std::to_string(i);
+      taken.insert(name);
+      prefixes[path] = name + ".";
+    }
+    for (auto &[alias, name] : aliases)
+      c[alias] = alias;
+    for (auto &[name, why] : merged.unavailable)
+      c[name] = name;
+    for (auto &[path, file] : files) {
+      if (file.c)
+        continue;
+      auto scope = std::make_shared<Scope>();
+      scope->prefix = prefixes.at(path);
+      scope->elsewhere = !scope->prefix.empty();
+      auto reachable = visible(path);
+      for (auto &part : reachable) {
+        auto &other = files.at(part);
+        if (scope->elsewhere && other.generates && !scope->generated)
+          scope->generated = prefixes.at(part);
+        if (part != path && !other.c)
+          for (auto &[name, at] : other.declared)
+            scope->names.emplace(name, prefixes.at(part) + name);
+      }
+      if (scope->elsewhere)
+        for (auto &[name, meaning] : c)
+          scope->names.emplace(name, meaning);
+      std::map<Text, const Named *> given;
+      for (auto &import : file.named) {
+        auto &[target, item, alias] = import;
+        std::optional<std::string> generated, found;
+        // The name of a module cannot stand for anything else.
+        auto [earlier, first] = given.emplace(alias, &import);
+        if (auto &other = *earlier->second;
+            !first && (item.empty() || other.item.empty()) &&
+            (item != other.item || target != other.file)) {
+          diag.error(alias,
+                     "duplicate declaration of '" + std::string(alias) + "'");
+          diag.previous(other.alias);
+          continue;
+        }
+        if (item.empty())
+          scope->modules.emplace(alias);
+        for (auto &part : visible(target)) {
+          auto &other = files.at(part);
+          if (other.c)
+            continue;
+          if (other.generates && !generated)
+            generated = prefixes.at(part);
+          for (auto &[name, at] : other.declared)
+            if (item.empty())
+              scope->names.emplace(std::string(alias) + "." + name,
+                                   prefixes.at(part) + name);
+            else if (name == item && !found)
+              found = prefixes.at(part) + name;
+        }
+        if (item.empty()) {
+          if (generated)
+            scope->open.emplace(alias, *generated);
+          continue;
+        }
+        if (!found && generated)
+          found = *generated + std::string(item);
+        if (!found) {
+          diag.error(item, "module '" + target.stem().string() +
+                               "' does not declare '" + std::string(item) +
+                               "'");
+          continue;
+        }
+        auto own = file.declared.find(std::string(alias));
+        auto [it, fresh] = scope->names.emplace(std::string(alias), *found);
+        if (own != file.declared.end() || (!fresh && it->second != *found)) {
+          diag.error(alias,
+                     "duplicate declaration of '" + std::string(alias) + "'");
+          if (own != file.declared.end())
+            diag.previous(own->second);
+        }
+      }
+      // Generated code can repeat the names that reflection gives.
+      for (auto &[other, prefix] : prefixes)
+        if (!prefix.empty())
+          for (auto &[name, at] : files.at(other).declared)
+            scope->names.emplace(prefix + name, prefix + name);
+      if (diag.errors)
+        return;
+      merged.scopes[file.module] = scope;
+      auto nodes = nodesOf(file);
+      auto count = nodes.size();
+      applyScope(nodes, file.root - file.base, *scope, diag);
+      // Names of calls that were builtins come after the others.
+      auto moved = [&](Id id) {
+        return id < count ? file.base + id : merged.nodes.size() + id - count;
+      };
+      for (auto &n : nodes)
+        for (auto &child : n.children)
+          child = moved(child);
+      for (size_t i = 0; i < count; ++i)
+        merged.nodes[file.base + i] = std::move(nodes[i]);
+      for (size_t i = count; i < nodes.size(); ++i)
+        merged.nodes.push_back(std::move(nodes[i]));
+    }
+    std::erase_if(items, [&](Id id) {
+      auto &n = merged.nodes[id];
+      return n.elsewhere && (leftOut(n) || (n.kind == "function" &&
+                                            n.value.ends_with(".main")));
+    });
   }
 
   // An Alloy function that a header declares replaces the prototype, and the
   // checker compares the two.
   void pair() {
-    std::map<Text, Id> definitions;
+    std::map<Text, Id> definitions, elsewhere;
     for (Id item : items) {
       auto &n = merged.nodes[item];
-      if (n.kind == "function")
+      // The object of a module has the function, so C calls keep the prototype.
+      if (n.kind == "function" && n.elsewhere && n.exported)
+        elsewhere.emplace(n.symbol, item);
+      else if (n.kind == "function")
         definitions.emplace(n.value, item);
       if (n.kind == "unsafe")
         for (Id fn : n.children)
@@ -842,7 +1060,13 @@ class Loader {
       if (block.kind != "foreign" || !cSites.contains(block.module))
         continue;
       std::vector<Id> kept;
-      for (Id fn : block.children)
+      for (Id fn : block.children) {
+        if (auto it = elsewhere.find(merged.nodes[fn].value);
+            it != elsewhere.end())
+          checks.push_back({"prototype-check",
+                            merged.nodes[it->second].value,
+                            cSites.at(block.module),
+                            {fn}});
         if (definitions.contains(merged.nodes[fn].value))
           checks.push_back({"prototype-check",
                             merged.nodes[fn].value,
@@ -850,6 +1074,7 @@ class Loader {
                             {fn}});
         else
           kept.push_back(fn);
+      }
       block.children = std::move(kept);
     }
     for (auto &check : checks) {
@@ -901,6 +1126,8 @@ public:
       merged.consulted.push_back(fs::absolute(path, ec).string());
     }
     visit(std::move(tree), file);
+    if (!diag.errors)
+      separate(file);
     if (!diag.errors) {
       pair();
       alias();

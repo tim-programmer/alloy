@@ -1055,6 +1055,7 @@ Tree expand(Tree tree, Diagnostics &diag, Target target) {
       if (!inference.resolve(out, target, round)) {
         out.problems =
             checkTemplates(tree.nodes, tree.root, expander.unused(tree.root));
+        out.whole = tree.whole;
         out.inputs = std::move(tree.inputs);
         out.consulted = std::move(tree.consulted);
         out.untracked = std::move(tree.untracked);

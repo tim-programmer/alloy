@@ -36,10 +36,14 @@ class Resolver {
       problems->push_back({span, message.str()});
   }
   static std::string quoted(Text name) { return "'" + std::string(name) + "'"; }
+  // Code that runs while compiling has functions of its own.
+  bool generating = false;
   void known(Id id) {
     auto &n = nodes[id];
     if (find(n.value) || (trait && n.value == "Self"))
       return;
+    if (!generating && n.value != "Self" && !primitive(n.value))
+      out.uses.emplace(n.value.data(), 0);
     if (n.kind == "name")
       report(n.value, "unknown name " + quoted(n.value));
     else if (n.kind == "type" && !primitive(n.value))
@@ -112,6 +116,8 @@ class Resolver {
     return global(alias == aliases.end() ? name : nodes[alias->second].value);
   }
   void refer(Text word, Id declaration) {
+    if (declaration)
+      out.uses.emplace(word.data(), declaration);
     if (declaration && nodes[declaration].value == word)
       out.targets.emplace(word.data(), declaration);
   }
@@ -298,6 +304,8 @@ class Resolver {
     auto &n = nodes[id];
     auto &c = n.children;
     auto k = n.kind;
+    llvm::SaveAndRestore inside(generating,
+                                generating || k == "generator" || k == "meta");
     if (k == "name" || k == "bound" || k == "origin" || k == "dyn" ||
         k == "&dyn" || k == "&mut dyn" || k == "project-field" ||
         k == "await-until" || k == "applied" || k == "insert" ||
@@ -458,6 +466,101 @@ static std::vector<Node> shift(const std::vector<Node> &nodes) {
     for (auto &child : n.children)
       ++child;
   return shifted;
+}
+bool leftOut(const Node &item) {
+  return item.kind == "test" || item.kind == "interrupt" ||
+         item.kind == "executor";
+}
+std::map<Text, Id> declaredNames(const std::vector<Node> &nodes, Id root) {
+  auto shifted = shift(nodes);
+  std::map<Text, Id> out;
+  std::set<Id> hidden;
+  for (auto item : nodes[root].children)
+    if (leftOut(nodes[item]))
+      hidden.insert(nodes[item].children.begin(), nodes[item].children.end());
+  for (auto &[name, id] : resolveNames(shifted, root + 1, {}).globals)
+    if (!hidden.contains(id - 1))
+      out.emplace(name, id - 1);
+  return out;
+}
+void applyScope(std::vector<Node> &nodes, Id root, const Scope &scope,
+                Diagnostics &diag) {
+  // Every name from outside stands for this one node, as only `scope` knows
+  // more about it.
+  auto shifted = shift(nodes);
+  std::map<Text, Id> known;
+  for (auto &[name, meaning] : scope.names)
+    known.emplace(name, shifted.size());
+  shifted.push_back({"outside", {}, {}, {}});
+  Names names = resolveNames(shifted, root + 1, known);
+  std::set<Id> own;
+  std::map<const char *, Id, std::less<>> declared;
+  for (auto &[name, id] : names.globals) {
+    // C code and other Alloy code have to agree on these names.
+    if (nodes[id - 1].kind == "prototype")
+      continue;
+    own.insert(id);
+    declared.emplace(nodes[id - 1].value.data(), id);
+  }
+  auto meaning = [&](Text word) -> std::optional<std::string> {
+    if (auto it = declared.find(word.data()); it != declared.end())
+      return scope.prefix + std::string(word);
+    auto it = names.uses.find(word.data());
+    if (it == names.uses.end())
+      return {};
+    if (own.contains(it->second))
+      return scope.prefix + std::string(word);
+    if (it->second == shifted.size() - 1)
+      return scope.names.find(word)->second;
+    if (auto dot = word.find('.'); !it->second && dot != Text::npos) {
+      auto module = scope.open.find(word.substr(0, dot));
+      if (module == scope.open.end())
+        return {};
+      return module->second + std::string(word.substr(dot + 1));
+    }
+    if (!it->second && scope.generated)
+      return *scope.generated + std::string(word);
+    return {};
+  };
+  std::set<Text> functions;
+  for (auto id : own)
+    if (auto kind = nodes[id - 1].kind; kind == "function" || kind == "generic")
+      functions.insert(nodes[id - 1].value);
+  for (Id id = 0, end = nodes.size(); id < end; ++id) {
+    auto &n = nodes[id];
+    n.elsewhere = scope.elsewhere;
+    static constexpr Text declares[] = {
+        "binding", "mut",       "constant", "param",   "mut-param", "pattern",
+        "item",    "function",  "struct",   "union",   "enum",      "trait",
+        "meta",    "prototype", "shared",   "event",   "protected", "register",
+        "alias",   "field",     "variant",  "generic", "field-loop"};
+    if (n.value.contains('.') && std::ranges::contains(declares, n.kind)) {
+      diag.error(n.value, "cannot declare a name in an imported module");
+      continue;
+    }
+    if (n.kind == "rounding" && !scope.prefix.empty() &&
+        functions.contains(n.value)) {
+      // The module has a function of this name, see preferDeclared.
+      Node callee{"name", {}, n.value, {}};
+      callee.value = diag.rename(n.value, scope.prefix + std::string(n.value));
+      callee.elsewhere = n.elsewhere;
+      callee.module = n.module;
+      n.kind = "call";
+      n.value = {};
+      n.children.insert(n.children.begin(), nodes.size());
+      nodes.push_back(std::move(callee));
+      continue;
+    }
+    if (n.exported && scope.elsewhere) {
+      n.symbol = n.value;
+      // Building that object compares the constants with C.
+      n.exported = n.kind == "function";
+    }
+    if (n.value.empty() || n.kind == "literal" || n.kind == "member")
+      continue;
+    if (auto name = meaning(n.value); name && *name != n.value)
+      n.value = diag.rename(n.value, std::move(*name));
+  }
 }
 std::map<Id, Id> declarationsOf(const std::vector<Node> &nodes, Id root) {
   std::map<Id, Id> found;

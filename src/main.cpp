@@ -724,6 +724,7 @@ int main(int argc, char **argv) {
         return 1;
       if (mode == "project")
         return project(tree, diag, target, path, argv[0], options);
+      tree.whole = mode == "test";
       tree = expand(std::move(tree), diag, target);
       if (diag.errors)
         return 1;

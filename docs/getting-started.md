@@ -362,7 +362,8 @@ capacities, CRC-32, byte and bit helpers and traits for portable drivers. None
 of it needs a heap. See the
 [list of modules](language.md#embedded-standard-library). Other files are
 imported by a path relative to the importing file, as in
-`#import "sensor.alloy";`.
+`#import "sensor.alloy";`. To share names between objects that are linked
+together, [import by name](language.md#import-by-name), as in `#import sensor;`.
 
 ## Tools
 

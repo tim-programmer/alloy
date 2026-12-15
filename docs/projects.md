@@ -49,6 +49,20 @@ image. Directories are searched for headers, in this order, by all of the C
 and `.S` files. There are no other flags, so put definitions into a header.
 [Tests on a board](#tests-on-a-board) take the same inputs.
 
+An image that [imports a module by name](language.md#import-by-name) needs the
+object of that module. Build it in a script that runs before, as a step cannot
+use outputs of the same run:
+
+```alloy
+// objects.alloy
+#run { build_object("angles.alloy", "angles.o"); }
+// build.alloy
+#run {
+    build_firmware("main.alloy", "node", "start.S", "node.ld",
+                   "build/alloy/" + target() + "/angles.o");
+}
+```
+
 C files get the optimization level, CPU and float ABI of the program.
 Objects and archives must use that ABI too. The linker does not always notice
 when one does not, and floating-point arguments then end up in the wrong

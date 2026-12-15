@@ -195,8 +195,10 @@ class Backend {
         (!params.empty() || (a.types[id] != "i32" && a.types[id] != "void")))
       fail(id, "host main must take no arguments and return i32 or void");
     Type *ret = test || main ? b.getInt32Ty() : type(id);
-    bool foreign = n.kind == "prototype";
-    if (foreign &&
+    // Another object has the code.
+    bool external = n.elsewhere && n.exported && !testing;
+    bool foreign = n.kind == "prototype" || external;
+    if (foreign && !external &&
         (ret->isAggregateType() || std::ranges::any_of(params, [](Type *t) {
            return t->isAggregateType();
          })))
@@ -212,12 +214,21 @@ class Backend {
       ret = b.getVoidTy();
     }
     auto signature = FunctionType::get(ret, params, false);
-    std::string name = test ? "main" : std::string(n.value);
+    std::string name =
+        test ? "main" : std::string(n.symbol.empty() ? n.value : n.symbol);
     if (testing && !foreign && !test && (!calledByC() || name == "main"))
       name = "alloy." + name;
     if (testing && foreign && name == "main")
       fail(id, "foreign main conflicts with test entry point");
     auto existing = foreign ? module.getFunction(name) : nullptr;
+    // A C header and the module that implements it can both declare it.
+    if (existing)
+      for (auto &[other, function] : functions)
+        if (function == existing) {
+          if (existing->getFunctionType() != signature)
+            fail(id, "'" + name + "' has another signature elsewhere");
+          return functions[id] = existing;
+        }
     // Only what code outside Alloy calls gets a global symbol: C functions,
     // #export, main, interrupt handlers and the entry of tests.
     bool global = foreign || n.exported || n.value == "main" || test ||
@@ -3127,6 +3138,9 @@ public:
       } else {
         for (Id id : nodes[tree.root].children) {
           auto &n = nodes[id];
+          // Only what the program uses of other modules is compiled.
+          if (n.elsewhere)
+            continue;
           if ((n.kind == "binding" || n.kind == "mut" ||
                n.kind == "constant") &&
               stored(id)) {

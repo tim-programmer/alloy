@@ -6,9 +6,20 @@ void Tree::addInput(const std::string &path) {
   if (std::ranges::find(inputs, path) == inputs.end())
     inputs.push_back(path);
 }
+Text Diagnostics::rename(Text original, std::string text) {
+  auto entry = std::make_unique<Renamed>(Renamed{std::move(text), original});
+  Text name = entry->text;
+  renamed.emplace(name.data(), std::move(entry));
+  return name;
+}
+Text Diagnostics::original(Text name) const {
+  auto it = renamed.find(name.data());
+  return it == renamed.end() ? name : it->second->original;
+}
 void Diagnostics::error(Text span, const llvm::Twine &message) {
   if (++errors > 20 || silent)
     return;
+  span = original(span);
   auto start = llvm::SMLoc::getFromPointer(span.data());
   auto end = llvm::SMLoc::getFromPointer(span.data() + span.size());
   source.PrintMessage(llvm::errs(), start, llvm::SourceMgr::DK_Error, message,
@@ -19,6 +30,7 @@ void Diagnostics::error(Text span, const llvm::Twine &message) {
 void Diagnostics::note(const char *at, const llvm::Twine &message) {
   if (errors > 20 || silent)
     return;
+  at = original(Text(at, 0)).data();
   auto loc = llvm::SMLoc::getFromPointer(at);
   auto buffer = source.FindBufferContainingLoc(loc);
   if (!buffer)
@@ -40,6 +52,7 @@ void Diagnostics::note(const char *at, const llvm::Twine &message) {
 }
 
 void Diagnostics::previous(Text span) {
+  span = original(span);
   note(span.data(), "previous declaration is here");
   explain(span);
 }

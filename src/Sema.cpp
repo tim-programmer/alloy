@@ -2236,6 +2236,8 @@ Analysis check(const Tree &tree, Diagnostics &diag, Target target) {
   Checker(tree, diag, analysis).run(tree.root);
   if (!diag.errors)
     checkTasks(tree, analysis, diag);
+  if (!diag.errors && !tree.whole)
+    checkElsewhere(tree, analysis, diag);
   if (!diag.errors)
     checkOwnership(tree, analysis, diag);
   if (!diag.errors)

@@ -357,7 +357,7 @@ struct Session {
     tree = parse(tokens, diag);
     syntaxErrors = std::exchange(diag.errors, 0);
     complete = std::ranges::any_of(
-        tree.nodes, [](auto &n) { return n.value == placeholder; });
+        tree.nodes, [](auto &n) { return n.value.ends_with(placeholder); });
   }
   unsigned syntaxErrors = 0;
   // Whether the placeholder is part of the code that could be parsed.
@@ -439,7 +439,8 @@ struct Session {
     Text name;
     for (auto &t : tokens) {
       auto id = t.kind == Kind::Name ? resolve(t.text) : 0;
-      if (!id || (!name.empty() && t.text != name))
+      // An import can give it another name in this file.
+      if (!id || (!name.empty() && t.text != name) || t.text != declared(id))
         continue;
       auto [it, fresh] = known.try_emplace(id);
       if (fresh)
@@ -507,8 +508,8 @@ struct Session {
   }
   Text declared(Id id) {
     auto &n = tree.nodes[id];
-    if (inFile(n.value))
-      return n.value;
+    if (auto name = diag.original(n.value); inFile(name))
+      return name;
     auto end = n.span.find("::");
     if (end == Text::npos)
       return n.value;
@@ -594,7 +595,28 @@ struct Session {
       nodes.push_back(std::move(n));
     }
     auto names = resolveNames(nodes, base + written.root, globals);
-    targets.merge(names.targets);
+    for (auto &[at, decl] : names.targets) {
+      // In `math.PI` the last part names the declaration.
+      auto word = diag.original(Text(at, nodes[decl].value.size()));
+      targets.emplace(
+          word.contains('.') ? trailingWord(word).data() : word.data(), decl);
+    }
+    for (auto &[module, scope] : written.scopes)
+      if (scope->prefix.empty())
+        for (auto &n : written.nodes)
+          if (n.module == module && n.kind == "import")
+            for (auto child : n.children) {
+              // Of `#import math.PI as pi;`, both names stand for PI.
+              auto &part = written.nodes[child];
+              auto &alias = written.nodes[n.children.back()].value;
+              auto found = scope->names.find(alias);
+              if (n.children.size() == 2 && own(part.value) &&
+                  found != scope->names.end())
+                if (auto decl = names.globals.find(found->second);
+                    decl != names.globals.end())
+                  targets.emplace(part.value.data(), decl->second);
+            }
+    scopes = written.scopes;
     globals.merge(names.globals);
     owners = std::move(names.owners);
     for (Id id = 0; id < nodes.size(); ++id)
@@ -603,6 +625,7 @@ struct Session {
         declarations.emplace(nodes[id].value.data(), id);
   }
   std::map<Id, Id> owners;
+  std::map<unsigned, std::shared_ptr<const Scope>> scopes;
 
   Array members() {
     Array list;
@@ -629,6 +652,21 @@ struct Session {
         for (auto arm : c)
           if (nodes[arm].kind == "arm" && nodes[arm].value == placeholder)
             variants(subject(c[0]));
+        continue;
+      }
+      if (n.value.ends_with(placeholder) && n.value != placeholder &&
+          scopes.contains(n.module)) {
+        // After the name of a module come its declarations.
+        auto module = n.value.substr(0, n.value.size() - placeholder.size());
+        for (auto &[name, meaning] : scopes.at(n.module)->names)
+          if (auto decl = global(meaning); decl && name.starts_with(module)) {
+            auto k = kind(nodes[decl].kind);
+            add(Text(name).substr(module.size()),
+                k == 12   ? 3
+                : k == 23 ? 22
+                          : 6,
+                detail(decl));
+          }
         continue;
       }
       if (n.value != placeholder)
