@@ -24,6 +24,14 @@
       "binaryDir": "${sourceDir}/build-release"
     },
     {
+      "name": "fetch",
+      "inherits": "default",
+      "displayName": "Optimized compiler with downloaded LLVM",
+      "description": "For systems without LLVM 23, downloads 1.1 GB and needs CMake 3.28",
+      "binaryDir": "${sourceDir}/build-fetch",
+      "cacheVariables": { "ALLOY_FETCH": "ON" }
+    },
+    {
       "name": "debug",
       "inherits": "base",
       "displayName": "Debug",
@@ -60,6 +68,7 @@
   "buildPresets": [
     { "name": "default", "configurePreset": "default" },
     { "name": "editor", "configurePreset": "editor", "targets": "alloyc" },
+    { "name": "fetch", "configurePreset": "fetch" },
     { "name": "debug", "configurePreset": "debug" },
     { "name": "sanitize", "configurePreset": "sanitize" },
     { "name": "fuzz", "configurePreset": "fuzz" }
@@ -72,6 +81,12 @@
       "execution": { "noTestsAction": "error", "jobs": 4 }
     },
     { "name": "default", "inherits": "base", "configurePreset": "default" },
+    {
+      "name": "fetch",
+      "inherits": "base",
+      "configurePreset": "fetch",
+      "environment": { "PATH": "${sourceDir}/build-fetch/_deps/llvm-src/bin:$penv{PATH}" }
+    },
     { "name": "debug", "inherits": "base", "configurePreset": "debug" },
     { "name": "sanitize", "inherits": "base", "configurePreset": "sanitize" },
     {

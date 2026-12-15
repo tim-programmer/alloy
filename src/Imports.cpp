@@ -89,7 +89,7 @@ std::unique_ptr<llvm::MemoryBuffer> header(const fs::path &path, Target target,
                                            Text site, Diagnostics &diag,
                                            Tree &tree) {
   // Clang finds headers of its own, such as stdbool.h, relative to itself.
-  auto clang = llvm::sys::findProgramByName("clang");
+  auto clang = findTool("clang");
   auto program = clang ? *clang : "clang";
   std::vector<const char *> args{program.c_str(), "-x", "c", "-std=c17",
                                  "-ffreestanding"};

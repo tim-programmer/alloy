@@ -127,7 +127,7 @@ class Project {
           command.insert(command.begin() + 2, "--explain-cache");
       }
     }
-    auto tool = llvm::sys::findProgramByName(command.front());
+    auto tool = findTool(command.front());
     if (!tool)
       fail("cannot locate " + command.front());
     std::vector<llvm::StringRef> args(command.begin(), command.end());
@@ -157,7 +157,7 @@ class Project {
     if (direct.empty() && cache->reuse(action, result))
       return;
     bool quiet = false;
-    auto tool = llvm::sys::findProgramByName(command.front());
+    auto tool = findTool(command.front());
     auto args = command;
     args.front() = *tool;
     // Only Clang is asked for colours, and the linker finds out itself.

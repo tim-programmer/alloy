@@ -48,7 +48,7 @@ static int writeDependencies(llvm::StringRef path, Text output,
 static int linkProgram(const ProjectOptions &options, std::string object,
                        const std::vector<std::string> &inputs,
                        std::string output) {
-  auto clang = llvm::sys::findProgramByName("clang");
+  auto clang = findTool("clang");
   if (!clang)
     return 2;
   auto args = compilerOptions(*clang, options.optimization, options.debug,

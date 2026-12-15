@@ -447,7 +447,7 @@ struct Directory {
   }
 };
 std::string program(StringRef name) {
-  auto path = sys::findProgramByName(name);
+  auto path = findTool(name);
   if (!path)
     throw Error{"cannot find " + name.str() + " on PATH"};
   return *path;

@@ -184,7 +184,7 @@ std::string Cache::tool(const std::string &name) {
     return known;
   std::string path = name;
   if (!fs::path(name).has_parent_path()) {
-    auto found = llvm::sys::findProgramByName(name);
+    auto found = findTool(name);
     if (!found)
       throw std::runtime_error("cannot locate " + name);
     path = *found;

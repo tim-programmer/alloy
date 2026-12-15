@@ -46,7 +46,7 @@ int compileCached(const Analysis &a, std::vector<std::string> args,
 }
 } // namespace
 int execute(Module &module, const Analysis &a, bool testing, Text output) {
-  auto tool = sys::findProgramByName(testing ? "lli" : "clang");
+  auto tool = findTool(testing ? "lli" : "clang");
   if (!tool) {
     errs() << "cannot find " << (testing ? "lli" : "clang") << " on PATH\n";
     return 2;
@@ -110,6 +110,21 @@ std::vector<std::string> compilerOptions(std::string clang, Text optimization,
                                                          : "-mcpu=cortex-m4",
                              "-mfloat-abi=soft"});
   return args;
+}
+ErrorOr<std::string> findTool(StringRef name) {
+  // Installed next to this program, see cmake/Install.cmake.
+  SmallString<128> own(sys::fs::getMainExecutable(
+      nullptr, reinterpret_cast<void *>(&isImageInput)));
+  sys::path::remove_filename(own);
+  sys::path::append(own, "..", "lib", "alloy", "llvm");
+  sys::path::append(own, "bin");
+  std::vector<StringRef> folders{own};
+#ifdef ALLOY_TOOLS
+  folders.push_back(ALLOY_TOOLS);
+#endif
+  if (auto path = sys::findProgramByName(name, folders))
+    return path;
+  return sys::findProgramByName(name);
 }
 bool isImageInput(const std::string &path) {
   auto kind = sys::path::extension(path);

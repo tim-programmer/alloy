@@ -7,11 +7,11 @@ and [sample program](examples/demo.alloy).
 
 ## Build and test
 
-Use CMake 3.22+, Ninja, a C++23 toolchain, LLVM, libclang and libxml2
-development files, `llvm-config`, and Python 3 for the compiler regression suite. Use matching
-`lli` and `clang` executables on PATH for running Alloy tests and linking
-host binaries. Tested with LLVM 23 on x86-64 Linux.
-Run from the project directory.
+Use CMake 3.22+, Ninja, a C++23 toolchain, LLVM 23 with Clang, LLD and
+libclang, libxml2 development files, and Python 3 for the compiler regression
+suite. The compiler runs `clang`, `lli` and `ld.lld` from PATH, which have to
+belong to the same LLVM. Tested on x86-64 Linux. Run from the project
+directory.
 
 ```sh
 cmake --preset default
@@ -28,10 +28,43 @@ same way.
 | Preset | Directory | Purpose |
 |---|---|---|
 | `default` | `build` | Optimized compiler, used in all instructions |
+| `fetch` | `build-fetch` | Optimized compiler with its own LLVM, see below |
 | `editor` | `build-release` | [Second copy](docs/editor.md) for the language server, without tests |
 | `debug` | `build-debug` | Debugging the compiler itself |
 | `sanitize` | `build-sanitize` | Tests with AddressSanitizer and UndefinedBehaviorSanitizer, needs Clang |
 | `fuzz` | `build-fuzz` | [Fuzz targets](docs/testing.md#fuzzing), needs Clang |
+
+### Without LLVM
+
+The `fetch` preset downloads the official LLVM 23 package for x86-64 or ARM64
+Linux, about 1.1 GB, and builds zlib, zstd and libxml2 from source. It needs
+CMake 3.28, `tar` and `zstd`, and keeps 1.4 GB of LLVM below `build-fetch`.
+Every download is checked against a SHA-256 hash in
+[Dependencies.cmake](cmake/Dependencies.cmake).
+
+```sh
+cmake --preset fetch
+cmake --build --preset fetch
+ctest --preset fetch
+```
+
+That compiler prefers the LLVM programs that came with it to those on PATH.
+Linking programs for the host still needs the system linker and C library.
+
+### Install
+
+```sh
+cmake --install build --prefix ~/.local
+```
+
+This installs `bin/alloyc`, the standard library in `share/alloy/std`, the
+Neovim files in `share/alloy/editors` and the licenses in `share/doc/alloy`.
+From `build-fetch` it also installs Clang, LLD, `lli`, `llvm-objcopy` and
+libclang in `lib/alloy/llvm`, about 800 MB in total, so that the compiler works
+without LLVM on the system. `install_manifest.txt` in the build directory lists
+every installed file.
+
+### Examples
 
 To build the examples together, run `build/alloyc project`. See
 [project builds](docs/projects.md) for cross compilation and firmware images.

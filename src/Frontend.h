@@ -280,6 +280,9 @@ std::vector<std::string> inputCommand(const std::string &source,
                                       const std::vector<std::string> &inputs,
                                       Text optimization, bool debug,
                                       Target target);
+// Finds a program of LLVM. Copies that came with this compiler match its
+// version and come before others on PATH.
+llvm::ErrorOr<std::string> findTool(llvm::StringRef name);
 // Returns 0 or 1. With `quiet`, also tells whether the tool printed nothing.
 int runTool(const std::vector<std::string> &command, bool *quiet = nullptr);
 void runGenerators(Tree &tree, Diagnostics &diag, Target target,
