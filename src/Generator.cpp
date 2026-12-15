@@ -845,18 +845,18 @@ class Generator {
   }
   static const std::map<Text, unsigned> &builtins() {
     static const std::map<Text, unsigned> arities{
-        {"target", 0},     {"pointer_bits", 0},  {"declarations", 0},
-        {"type_info", 1},  {"decl", 1},          {"fields", 1},
-        {"params", 1},     {"variants", 1},      {"str", 1},
-        {"parse_int", 1},  {"trim", 1},          {"lower", 1},
-        {"upper", 1},      {"contains", 2},      {"split", 2},
-        {"replace", 3},    {"identifier", 1},    {"quote", 1},
-        {"alloc", 1},      {"read_file", 1},     {"byte_array", 1},
-        {"syntax", 1},     {"xml", 1},           {"xml_children", 2},
-        {"xml_child", 2},  {"xml_text", 2},      {"board", 0},
-        {"read_xml", 1},   {"xml_attribute", 2}, {"constant_decl", 3},
-        {"table_decl", 3}, {"register_decl", 4}, {"struct_decl", 2},
-        {"enum_decl", 3}};
+        {"target", 0},        {"float_abi", 0},  {"pointer_bits", 0},
+        {"declarations", 0},  {"type_info", 1},  {"decl", 1},
+        {"fields", 1},        {"params", 1},     {"variants", 1},
+        {"str", 1},           {"parse_int", 1},  {"trim", 1},
+        {"lower", 1},         {"upper", 1},      {"contains", 2},
+        {"split", 2},         {"replace", 3},    {"identifier", 1},
+        {"quote", 1},         {"alloc", 1},      {"read_file", 1},
+        {"byte_array", 1},    {"syntax", 1},     {"xml", 1},
+        {"xml_children", 2},  {"xml_child", 2},  {"xml_text", 2},
+        {"board", 0},         {"read_xml", 1},   {"xml_attribute", 2},
+        {"constant_decl", 3}, {"table_decl", 3}, {"register_decl", 4},
+        {"struct_decl", 2},   {"enum_decl", 3}};
     return arities;
   }
   Value call(Id id) {
@@ -901,6 +901,8 @@ class Generator {
         return string(id, plan ? plan->board : Text{});
       if (op == "declarations")
         return declarations;
+      if (op == "float_abi")
+        return string(id, hardFloat(target) ? "hard" : "soft");
       if (op == "pointer_bits")
         return uint64_t(target == Target::Host ? sizeof(void *) * 8 : 32);
       return string(id, targetName(target));

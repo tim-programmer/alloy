@@ -137,6 +137,13 @@ class Project {
       fail("project step failed running " + command.front() + " " + message);
   }
   fs::path cacheDirectory() const { return root / "build/alloy/.cache"; }
+  // Names the output folder, and keeps cached results of each float ABI
+  // apart.
+  std::string variant() const {
+    std::string name = options.board.empty() ? std::string(targetName(target))
+                                             : std::string(options.board);
+    return hardFloat(target) ? name + "-hard" : name;
+  }
   static std::string content(const std::string &path) {
     return Cache::hashFile(path).value_or("missing");
   }
@@ -150,8 +157,8 @@ class Project {
     facts.insert(facts.begin(),
                  {command.front(), cache->tool(command.front())});
     facts.emplace_back("environment", Cache::environment());
-    auto action = cache->action(kind + " " + std::string(targetName(target)),
-                                label, std::move(facts));
+    auto action =
+        cache->action(kind + " " + variant(), label, std::move(facts));
     action.direct = direct;
     auto &result = command.back();
     if (direct.empty() && cache->reuse(action, result))
@@ -300,18 +307,22 @@ class Project {
       run(cmd);
       return;
     }
-    auto triple = "--target=" + std::string(targetName(target));
-    if (op == "build_check") {
-      Args cmd{compiler, "check"};
+    // The target and float ABI, for another alloyc command.
+    auto command = [&](Text mode, Args rest) {
+      Args cmd{compiler, std::string(mode)};
       if (target != Target::Host)
-        cmd.push_back(triple);
-      cmd.push_back(args[0]);
-      run(cmd);
+        cmd.push_back("--target=" + std::string(targetName(target)));
+      if (hardFloat(target))
+        cmd.push_back("--float-abi=hard");
+      cmd.insert(cmd.end(), rest.begin(), rest.end());
+      return cmd;
+    };
+    if (op == "build_check") {
+      run(command("check", {args[0]}));
       return;
     }
     if (op == "build_object") {
-      run({compiler, "object", triple, args[0],
-           (staging.path / args[1]).string()});
+      run(command("object", {args[0], (staging.path / args[1]).string()}));
       return;
     }
     auto temp = staging.path / ".work";
@@ -319,7 +330,7 @@ class Project {
     auto obj = (temp / "app.o").string(),
          startup = (temp / "startup.o").string();
     auto base = (staging.path / args[1]).string();
-    run({compiler, "object", triple, args[0], obj});
+    run(command("object", {args[0], obj}));
     Args extra(args.begin() + 4, args.end());
     compile(args[2], extra, startup);
     Args objects{startup, obj};
@@ -347,7 +358,7 @@ class Project {
                 {"program object", content(obj)}};
     // Last, so that a library among the inputs can replace its helpers.
     auto runtime = (temp / "runtime.a").string();
-    cached("runtime", "compiler-rt", {}, {compiler, "runtime", triple, runtime},
+    cached("runtime", "compiler-rt", {}, command("runtime", {runtime}),
            [](Cache::Files &files) {
              auto folder = sharedFolder("runtime/compiler-rt");
              if (folder.empty())
@@ -393,8 +404,7 @@ public:
       if (plan.empty())
         fail("project has no actions for the selected target");
       root = fs::canonical(file).parent_path();
-      output = root / "build" / "alloy" /
-               (options.board.empty() ? targetName(target) : options.board);
+      output = root / "build" / "alloy" / variant();
       if (fs::weakly_canonical(output) != output)
         fail("project output directory cannot use symlinks");
       for (auto &step : plan)

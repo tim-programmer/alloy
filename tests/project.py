@@ -142,6 +142,45 @@ class Project(unittest.TestCase):
         self.assertNotIn("__aeabi_dmul", symbols)
         result = subprocess.run(args, text=True, capture_output=True, timeout=60)
         self.assertIn("cache hit  runtime compiler-rt", result.stdout)
+        # The other ABI has its own folder and cached results, and the FPU
+        # does the work of the helpers.
+        hard = args[:2] + ["--float-abi=hard"] + args[2:]
+        result = subprocess.run(hard, text=True, capture_output=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result)
+        for step in ("object main.alloy", "runtime compiler-rt", "link image.elf"):
+            self.assertIn("cache miss " + step, result.stdout)
+        elf = self.dest / (m33 + "-hard") / "image.elf"
+        code = subprocess.check_output(["llvm-objdump", "-d", "--mcpu=cortex-m33", elf], text=True)
+        self.assertIn("vmul.f32", code)
+        symbols = subprocess.check_output(["llvm-nm", elf], text=True)
+        self.assertIn(" T __aeabi_uldivmod\n", symbols)
+        self.assertNotIn("__aeabi_fmul", symbols)
+        report = json.loads(elf.with_suffix(".resources.json").read_text())
+        self.assertEqual(report["exception_frame"], 108)
+        result = subprocess.run(args, text=True, capture_output=True, timeout=60)
+        self.assertNotIn("cache miss", result.stdout)
+        # With the helpers of its own ABI, so without FPU instructions.
+        self.assertIn("exception 36 >", result.stdout)
+        # The same archive every time.
+        archives = [self.root / "a.a", self.root / "b.a"]
+        for archive in archives:
+            subprocess.run([compiler, "runtime", "--target=" + m33, "--float-abi=hard", archive], check=True)
+        self.assertEqual(archives[0].read_bytes(), archives[1].read_bytes())
+
+    def test_float_abi(self):
+        """Build scripts can choose by the float ABI."""
+        self.plan.write_text('#run { if (float_abi() == "hard") { build_object("main.alloy", "hard.o"); } '
+                             'else { build_object("main.alloy", "soft.o"); } }')
+        (self.root / "main.alloy").write_text("half :: (x: f32) -> f32 { return x * 0.5f; }\n")
+        for abi in ("soft", "hard"):
+            subprocess.run([compiler, "project", "--target=" + m33, "--float-abi=" + abi, self.plan],
+                           check=True, capture_output=True, timeout=60)
+            folder = self.dest / (m33 + ("-hard" if abi == "hard" else ""))
+            self.assertEqual([p.name for p in folder.iterdir() if p.suffix == ".o"], [abi + ".o"])
+        result = subprocess.run([compiler, "project", "--float-abi=hard", self.plan], text=True,
+                                capture_output=True, timeout=60)
+        self.assertEqual(result.returncode, 2, result)
+        self.assertIn("needs a core with an FPU", result.stderr)
 
     def test_cortex_m0plus(self):
         """Division, 64-bit and floating point helpers and atomics on an emulated Cortex-M0."""

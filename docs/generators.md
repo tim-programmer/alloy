@@ -88,6 +88,7 @@ Alloy functions at compile time.
 | Operation | Result |
 |---|---|
 | `target()`, `pointer_bits()` | CLI target triple or `"host"`, and target pointer width |
+| `float_abi()` | `"hard"` with `--float-abi=hard`, otherwise `"soft"` |
 | `declarations()`, `decl("Packet")` | Original named module declarations in source order, or a single declaration |
 | `fields(Packet)`, `params(read)`, `variants(Mode)` | Struct fields, function parameters or enum/union variants in declaration order. A name string also works. |
 | `read_file(path)` | Binary contents of a regular file relative to the file containing this call |

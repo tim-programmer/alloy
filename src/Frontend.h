@@ -125,8 +125,28 @@ struct Shape {
 };
 // Spells a structural type the way the source does.
 std::string displayType(const std::vector<Shape> &shapes, Id type);
-enum class Target { Host, CortexM33, CortexM4, CortexM0, RV32IM };
+// CortexM4F and CortexM33F use the FPU and pass floating-point values in its
+// registers, as --float-abi=hard selects.
+enum class Target {
+  Host,
+  CortexM33,
+  CortexM33F,
+  CortexM4,
+  CortexM4F,
+  CortexM0,
+  RV32IM
+};
+inline bool hardFloat(Target target) {
+  return target == Target::CortexM4F || target == Target::CortexM33F;
+}
+// The same core without the FPU.
+inline Target softFloat(Target target) {
+  return target == Target::CortexM4F    ? Target::CortexM4
+         : target == Target::CortexM33F ? Target::CortexM33
+                                        : target;
+}
 inline bool cortexM(Target target) {
+  target = softFloat(target);
   return target == Target::CortexM0 || target == Target::CortexM4 ||
          target == Target::CortexM33;
 }

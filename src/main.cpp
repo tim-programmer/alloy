@@ -75,12 +75,30 @@ static bool selectTarget(Text name, Target &target) {
   return true;
 }
 
+// --float-abi=hard selects the FPU of a Cortex-M4 or M33, after the target.
+static bool selectFloatAbi(Text abi, Target &target) {
+  if (abi.empty() || abi == "soft")
+    return true;
+  if (abi == "hard" &&
+      (target == Target::CortexM4 || target == Target::CortexM33)) {
+    target =
+        target == Target::CortexM4 ? Target::CortexM4F : Target::CortexM33F;
+    return true;
+  }
+  llvm::errs() << (abi == "hard" ? "--float-abi=hard needs a core with an "
+                                   "FPU: thumbv7em-none-eabi, "
+                                   "thumbv8m.main-none-eabi or a board\n"
+                                 : "expected --float-abi=soft or hard\n");
+  return false;
+}
+
 // `lint` and `doc` work on many files and share their options.
 static int toolCommand(Text mode, int argc, char **argv) {
   Target target = Target::Host;
   std::map<Text, Severity> levels;
   bool strict = false, valid = true;
   std::string output;
+  Text abi;
   int i = 2;
   for (; i < argc && argv[i][0] == '-' && argv[i][1]; ++i) {
     Text option = argv[i];
@@ -90,8 +108,10 @@ static int toolCommand(Text mode, int argc, char **argv) {
     if (key == "--target" && target == Target::Host) {
       if (!selectTarget(value, target))
         return 2;
-    } else if (mode == "doc" && key == "--output" && output.empty() &&
-               !value.empty())
+    } else if (key == "--float-abi" && abi.empty() && !value.empty())
+      abi = value;
+    else if (mode == "doc" && key == "--output" && output.empty() &&
+             !value.empty())
       output = value;
     else if (mode == "lint" && option == "--warnings-as-errors")
       strict = true;
@@ -111,14 +131,18 @@ static int toolCommand(Text mode, int argc, char **argv) {
       valid = false;
   }
   std::vector<std::string> paths(argv + i, argv + argc);
+  if (valid && !selectFloatAbi(abi, target))
+    return 2;
   if (!valid || paths.empty()) {
-    llvm::errs() << (mode == "lint"
-                         ? "usage: alloyc lint [--target=TRIPLE] "
-                           "[--warnings-as-errors] [--allow=RULE] "
-                           "[--warn=RULE] [--error=RULE] "
-                           "{<file or directory>...|-}\n"
-                         : "usage: alloyc doc [--target=TRIPLE] "
-                           "[--output=DIRECTORY] <file or directory>...\n");
+    llvm::errs()
+        << (mode == "lint"
+                ? "usage: alloyc lint [--target=TRIPLE] "
+                  "[--float-abi=ABI] [--warnings-as-errors] [--allow=RULE] "
+                  "[--warn=RULE] [--error=RULE] "
+                  "{<file or directory>...|-}\n"
+                : "usage: alloyc doc [--target=TRIPLE] "
+                  "[--float-abi=ABI] [--output=DIRECTORY] "
+                  "<file or directory>...\n");
     return 2;
   }
   if (mode == "doc")
@@ -170,17 +194,29 @@ int main(int argc, char **argv) {
   if (mode == "lint" || mode == "doc")
     return toolCommand(mode, argc, argv);
   if (mode == "runtime") {
-    Text option = argc == 4 ? argv[2] : "";
-    if (!option.starts_with("--target=")) {
-      llvm::errs() << "usage: alloyc runtime --target=TRIPLE <output.a>\n";
+    Text abi;
+    bool valid = argc == 4 || argc == 5;
+    for (int i = 2; valid && i + 1 < argc; ++i) {
+      Text option = argv[i];
+      if (option.starts_with("--target=") && target == Target::Host) {
+        if (!selectTarget(option.substr(9), target))
+          return 2;
+      } else if (option.starts_with("--float-abi=") && abi.empty())
+        abi = option.substr(12);
+      else
+        valid = false;
+    }
+    if (!valid || target == Target::Host) {
+      llvm::errs() << "usage: alloyc runtime --target=TRIPLE "
+                      "[--float-abi=ABI] <output.a>\n";
       return 2;
     }
-    if (!selectTarget(option.substr(9), target))
+    if (!selectFloatAbi(abi, target))
       return 2;
-    return buildRuntime(target, argv[3]);
+    return buildRuntime(target, argv[argc - 1]);
   }
   ProjectOptions options;
-  Text depfile, report, cacheDir;
+  Text depfile, report, cacheDir, abi;
   auto &debug = options.debug;
   while (first < argc) {
     Text option = argv[first];
@@ -322,6 +358,12 @@ int main(int argc, char **argv) {
       ++first;
       continue;
     }
+    if (option.starts_with("--float-abi=") && abi.empty() &&
+        option.size() > 12) {
+      abi = option.substr(12);
+      ++first;
+      continue;
+    }
     if (!option.starts_with("--target=") || target != Target::Host)
       break;
     if (!selectTarget(option.substr(9), target))
@@ -335,6 +377,8 @@ int main(int argc, char **argv) {
     }
     target = Target::CortexM33;
   }
+  if (!selectFloatAbi(abi, target))
+    return 2;
   if (mode == "test" ? options.board.empty() && !options.probe.empty()
                      : (options.flash && options.board.empty()) ||
                            (!options.flash && !options.probe.empty())) {
@@ -410,7 +454,8 @@ int main(int argc, char **argv) {
            "--target=TRIPLE <file.alloy|-> <output.o>\n"
            "       alloyc build [-g] [-OLEVEL] [--depfile=PATH] [cache] "
            "<file.alloy|-> <output> [driver.c|driver.o ...]\n"
-           "       alloyc runtime --target=TRIPLE <output.a>\n"
+           "       alloyc runtime --target=TRIPLE [--float-abi=ABI] "
+           "<output.a>\n"
            "cache: --cache-dir=PATH --explain-cache\n"
            "levels: 0, 1, 2, 3, s, z\n"
            "budgets: --max-image=N --max-flash=N --max-ram=N --max-stack=N "
@@ -418,7 +463,9 @@ int main(int argc, char **argv) {
            "assumptions: --assume-stack=FUNCTION=BYTES "
            "--interrupt-nesting=N\n"
            "targets: thumbv6m-none-eabi, thumbv7em-none-eabi, "
-           "thumbv8m.main-none-eabi, riscv32-unknown-elf\n";
+           "thumbv8m.main-none-eabi, riscv32-unknown-elf\n"
+           "--float-abi=soft|hard goes with any of these options, and hard "
+           "uses the FPU of a thumbv7em or thumbv8m.main target or a board\n";
     return mode == "--help" && argc == 2 ? 0 : 2;
   }
   auto path = first == argc ? "build.alloy" : argv[first];
@@ -495,15 +542,17 @@ int main(int argc, char **argv) {
           {"clang", cache->tool("clang")},
           {"environment", Cache::environment()},
           {"target", std::string(targetName(target))},
+          {"float ABI", hardFloat(target) ? "hard" : "soft"},
           {"optimization", std::string(options.optimization)},
           {"debug information", debug ? "yes" : "no"},
           {"directory", debug || !std::filesystem::path(name).is_absolute()
                             ? std::filesystem::current_path().string()
                             : ""},
           {"source path", std::string(name)}};
-      compile.emplace(*cache, cache->action(std::string(mode) + " " +
-                                                std::string(targetName(target)),
-                                            full, std::move(facts)));
+      auto kind = std::string(mode) + " " + std::string(targetName(target));
+      if (hardFloat(target))
+        kind += "-hard";
+      compile.emplace(*cache, cache->action(kind, full, std::move(facts)));
       if (name == "-") {
         compile->action.direct = "source is standard input";
       } else if (auto inputs =

@@ -10,8 +10,8 @@ sample = (Path(__file__).resolve().parents[1] / "examples/embedded.alloy").read_
 
 
 class Targets(unittest.TestCase):
-    def compile(self, mode, target, source, *args, status=0):
-        result = subprocess.run([compiler, mode, "--target=" + target, "-", *args],
+    def compile(self, mode, target, source, *args, status=0, options=()):
+        result = subprocess.run([compiler, mode, "--target=" + target, *options, "-", *args],
                                 input=source, text=True, capture_output=True, timeout=15)
         self.assertEqual(result.returncode, status, result)
         return result
@@ -34,6 +34,32 @@ class Targets(unittest.TestCase):
                     "check", target, "x: usize = 4294967296;", status=1).stderr)
                 self.assertIn("overflow", self.compile(
                     "check", target, "x: usize : #run (4294967295 + 1);", status=1).stderr)
+
+    def test_float_abi(self):
+        """--float-abi=hard passes values in FPU registers, and only cores with an FPU have it."""
+        source = "scale :: (x: f32, y: f32) -> f32 { return x * y + 1.0f; }\n"
+        for target, cpu in (("thumbv7em-none-eabi", "cortex-m4"), ("thumbv8m.main-none-eabi", "cortex-m33")):
+            for abi, fpu in (("soft", False), ("hard", True)):
+                with self.subTest(target=target, abi=abi), tempfile.TemporaryDirectory() as directory:
+                    obj = Path(directory) / "scale.o"
+                    self.compile("object", target, source, obj, options=["--float-abi=" + abi])
+                    code = subprocess.check_output(["llvm-objdump", "-d", "--mcpu=" + cpu, obj], text=True)
+                    self.assertEqual("vmul.f32\ts0, s0, s1" in code, fpu, code)
+                    undefined = subprocess.check_output(["llvm-nm", "-u", obj], text=True)
+                    self.assertEqual("__aeabi_fmul" in undefined, not fpu)
+                    attributes = subprocess.check_output(["llvm-readelf", "-A", obj], text=True)
+                    self.assertEqual("ABI_VFP_args" in attributes, fpu)
+        # Accepted by every command that takes a target.
+        for mode in ("check", "ir", "lint"):
+            self.compile(mode, "thumbv7em-none-eabi", source, options=["--float-abi=hard"])
+        for target, abi, error in [("thumbv6m-none-eabi", "hard", "needs a core with an FPU"),
+                                   ("riscv32-unknown-elf", "hard", "needs a core with an FPU"),
+                                   ("thumbv7em-none-eabi", "softfp", "expected --float-abi=soft or hard")]:
+            self.assertIn(error, self.compile("check", target, source, status=2, options=["--float-abi=" + abi]).stderr)
+        result = subprocess.run([compiler, "check", "--float-abi=hard", "-"], input=source, text=True,
+                                capture_output=True, timeout=15)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("needs a core with an FPU", result.stderr)
 
     def test_table_object(self):
         source = (Path(__file__).resolve().parents[1] / "examples/tables.alloy").read_text()

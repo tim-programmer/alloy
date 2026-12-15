@@ -278,6 +278,14 @@ class Board(unittest.TestCase):
             self.assertIn("hard fault at 0x3000", result.stderr)
             self.assertIn("no result after 10 seconds", result.stderr)
 
+    @unittest.skipUnless(hardware, "needs a connected board")
+    def test_float_abi(self):
+        for abi in ("soft", "hard"):
+            for level in ("-O0", "-O2"):
+                result = subprocess.run([compiler, "test", board, f"--float-abi={abi}", level, repo / "tests/float.alloy",
+                                         repo / "tests/float.c"], text=True, capture_output=True, timeout=120)
+                self.assertEqual(result.stdout.splitlines()[-1], "3 passed, 0 failed", (abi, level, result))
+
     @unittest.skipUnless(hardware and (repo / "examples/freertos/kernel").exists(), "needs a board and FreeRTOS")
     def test_freertos(self):
         result = subprocess.run([repo / "examples/freertos/test.sh"], text=True, capture_output=True, timeout=60,

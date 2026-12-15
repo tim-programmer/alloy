@@ -122,7 +122,10 @@ short-circuit semantics. Integer addition, subtraction, multiplication
 and negation check for overflow. Integer division and remainder check both
 a zero divisor and the signed minimum divided by negative one. A violation
 traps in ordinary programs and fails the current test in the runner.
-Floating-point operations use LLVM floating-point instructions.
+Floating-point operations use LLVM floating-point instructions. On an embedded
+target they become calls of [runtime helpers](projects.md#runtime-helpers),
+unless [`--float-abi=hard`](projects.md#floating-point-and-the-fpu) selects
+the FPU.
 
 ## Limits of checking
 

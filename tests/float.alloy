@@ -1,0 +1,60 @@
+// Floating point on the board. `python3 tests/board.py build/alloyc
+// --hardware` runs it with both float ABIs, together with float.c.
+#register(rw, 0xE000E010) TICK_CONTROL: u32;
+#register(rw, 0xE000E014) TICK_LOAD: u32;
+#register(rw, 0xE000E018) TICK_VALUE: u32;
+#foreign "C" {
+    enable_interrupts :: ();
+    scale :: (x: f32, k: f32) -> f32;
+    quarter_of_double :: (x: f32) -> f32;
+}
+
+// Values that the optimizer cannot know.
+unknown :: (value: u32) -> u32 {
+    x := value;
+    return #unsafe volatile_load(&x);
+}
+number :: (value: u32) -> f32 { return widen(f32, narrow(u16, unknown(value))); }
+
+// Called from float.c.
+halve :: (x: f32) -> f32 { return x * 0.5f; }
+
+#test calls_between_c_and_alloy :: () {
+    #assert((#unsafe scale(number(3), 2.5f)) == 7.5f);
+    #assert((#unsafe quarter_of_double(number(8))) == 4.0f);
+}
+
+#test single_and_double :: () {
+    x := number(10);
+    #assert(x / 4.0f == 2.5f);
+    y := widen(f64, number(3)) * 0.5 + 0.25;
+    #assert(y == 1.75);
+}
+
+#shared ticks: u32 = 0;
+#shared wrong: u32 = 0;
+// Uses the FPU registers of the code that it interrupts.
+#interrupt(15) SysTick_Handler :: () {
+    if (number(3) * 0.5f + 0.25f != 1.75f) { atomic_add(wrong, 1); }
+    atomic_add(ticks, 1);
+}
+
+#test interrupts_keep_fpu_registers :: () {
+    step := number(1) * 0.25f;
+    mut sum: f32 = 0.0f;
+    mut count: u32 = 0;
+    #unsafe {
+        reg_store(TICK_LOAD, 999);
+        reg_store(TICK_VALUE, 0);
+        reg_store(TICK_CONTROL, 7);
+        enable_interrupts();
+    }
+    while (atomic_load(ticks) < 20 && count < 60000) {
+        sum += step;
+        count += 1;
+    }
+    #unsafe reg_store(TICK_CONTROL, 0);
+    #assert(atomic_load(ticks) == 20);
+    #assert(atomic_load(wrong) == 0);
+    #assert(sum == widen(f32, narrow(u16, count)) * 0.25f);
+}

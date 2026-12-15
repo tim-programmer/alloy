@@ -11,7 +11,8 @@ build/alloyc project --target=thumbv8m.main-none-eabi
 ```
 
 A project uses [generator](generators.md) `#run` blocks and `#meta` helpers.
-Use `target()` to choose between `"host"` and an embedded target triple.
+Use `target()` to choose between `"host"` and an embedded target triple, and
+`float_abi()` to choose by the [float ABI](#floating-point-and-the-fpu).
 All arguments are strings. Input paths are relative to the project file.
 Output names must be single filenames.
 
@@ -30,7 +31,8 @@ not program a device by default. The compiler validates the plan and input paths
 before running actions in order. Every action runs on each build, but can
 take its result from the [build cache](#build-cache). Outputs
 are staged until all actions pass, then published one file at a time under
-`build/alloy/<target>/`. Steps cannot consume new outputs in the same run.
+`build/alloy/<target>/`, or `build/alloy/<target>-hard/` with
+`--float-abi=hard`. Steps cannot consume new outputs in the same run.
 
 ## C files in firmware
 
@@ -45,8 +47,10 @@ image. Directories are searched for headers, in this order, by all of the C
 and `.S` files. There are no other flags, so put definitions into a header.
 [Tests on a board](#tests-on-a-board) take the same inputs.
 
-C files get the optimization level, CPU and soft-float ABI of the program.
-Objects and archives must use that ABI too. Functions that nothing uses are
+C files get the optimization level, CPU and float ABI of the program.
+Objects and archives must use that ABI too. The linker does not always notice
+when one does not, and floating-point arguments then end up in the wrong
+registers. Functions that nothing uses are
 left out. Clang provides headers such as `stdint.h`, but no C library. Even C
 code without calls can need `memcpy` or `memset`, so add a library or a
 [small file](../examples/freertos/runtime.c) with them.
@@ -65,6 +69,39 @@ provides the same ones takes precedence.
 To link an object from `alloyc object` with another toolchain, build the
 helpers as an archive with `alloyc runtime --target=TRIPLE helpers.a`, or use
 the library of that toolchain, such as `libgcc.a`.
+
+## Floating point and the FPU
+
+Code uses the soft-float ABI by default, which works on every Arm core: the
+helpers do floating point, and values pass in integer registers. With
+`--float-abi=hard`, code for a Cortex-M4, M7 or M33 uses the FPU instead,
+and passes `f32` and `f64` values in its registers. Every command that takes
+`--target` or `--board` takes it.
+
+```sh
+build/alloyc project --target=thumbv8m.main-none-eabi --float-abi=hard
+build/alloyc test --board=frdm-mcxn947 --float-abi=hard \
+    tests/float.alloy tests/float.c
+```
+
+- The FPU of these cores works in single precision. `f64` still uses helpers.
+- Startup code must turn the FPU on before the first floating-point
+  instruction, or that instruction faults. Tests on a board do this
+  themselves. Firmware sets bits 20 to 23 of CPACR:
+
+  ```asm
+  ldr r0, =0xE000ED88
+  ldr r1, [r0]
+  orr r1, r1, #0xF00000
+  str r1, [r0]
+  dsb
+  isb
+  ```
+
+- Once an image has FPU instructions, the
+  [stack report](#stack-and-task-storage) counts 108 bytes for each exception
+  frame instead of 36, as the core can save the FPU registers too.
+- The Cortex-M0+ and RV32IM have no FPU and accept only `--float-abi=soft`.
 
 ## C and Alloy together
 
@@ -183,11 +220,11 @@ build/alloyc test --board=frdm-mcxn947 examples/math.alloy
 build/alloyc test --board=frdm-mcxn947 --probe=SERIAL -Oz examples/math.alloy
 ```
 
-This runs the `#test` functions of a file on a connected FRDM-MCXN947 and
-prints the same report as on the host. It needs Clang, LLD and LinkServer, found
-as for programming above, and no GDB. `--probe` chooses one of several boards.
-The default level is `-O2`, as for firmware. `build_test` in a project always
-uses the host.
+This runs the `#test` functions of a file on a connected FRDM-MCXN947 and prints
+the same report as on the host. Add `--float-abi=hard` to use the FPU. It needs
+Clang, LLD and LinkServer, found as for programming above, and no GDB. `--probe`
+chooses one of several boards. The default level is `-O2`, as for firmware.
+`build_test` in a project always uses the host.
 
 Each test is linked and loaded into RAM as an image of its own, so it starts
 with fresh memory even if the test before failed. Flash is never written. Up to

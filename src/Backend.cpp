@@ -2696,10 +2696,11 @@ public:
     // Match the layouts used by Clang for the freestanding ABIs before
     // creating loads, stores and stack allocations.
     if (cortexM(a.target)) {
-      module.setTargetTriple(Triple(
-          a.target == Target::CortexM33  ? "thumbv8m.main-unknown-none-eabi"
-          : a.target == Target::CortexM4 ? "thumbv7em-unknown-none-eabi"
-                                         : "thumbv6m-unknown-none-eabi"));
+      auto core = softFloat(a.target);
+      module.setTargetTriple(
+          Triple(core == Target::CortexM33  ? "thumbv8m.main-unknown-none-eabi"
+                 : core == Target::CortexM4 ? "thumbv7em-unknown-none-eabi"
+                                            : "thumbv6m-unknown-none-eabi"));
       module.setDataLayout(
           "e-m:e-p:32:32-Fi8-i64:64-v128:64:128-a:0:32-n32-S64");
     } else if (a.target == Target::RV32IM) {
@@ -2876,8 +2877,10 @@ void reflect(const Tree &tree, Analysis &analysis, Diagnostics &diag) {
 Text targetName(Target target) {
   switch (target) {
   case Target::CortexM33:
+  case Target::CortexM33F:
     return "thumbv8m.main-none-eabi";
   case Target::CortexM4:
+  case Target::CortexM4F:
     return "thumbv7em-none-eabi";
   case Target::CortexM0:
     return "thumbv6m-none-eabi";
@@ -2891,8 +2894,10 @@ Text targetName(Target target) {
 Text targetCpu(Target target) {
   switch (target) {
   case Target::CortexM33:
+  case Target::CortexM33F:
     return "cortex-m33";
   case Target::CortexM4:
+  case Target::CortexM4F:
     return "cortex-m4";
   case Target::CortexM0:
     return "cortex-m0plus";

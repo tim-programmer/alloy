@@ -90,6 +90,11 @@ Reset_Handler:
     ldr r0, =0xe000ed08
     ldr r1, =__vectors
     str r1, [r0]
+    // Full access to the FPU, which --float-abi=hard uses.
+    ldr r0, =0xe000ed88
+    ldr r1, [r0]
+    orr r1, r1, #0xf00000
+    str r1, [r0]
     dsb
     isb
     ldr r0, =__bss_start
@@ -537,8 +542,10 @@ int testOnBoard(const Analysis &analysis, const std::vector<Text> &names,
     work.write("startup.S", startup);
     if (!names.empty() &&
         runTool({clang, "--target=" + std::string(targetName(analysis.target)),
-                 "-mcpu=cortex-m33", "-mfloat-abi=soft", "-c",
-                 work.file("startup.S"), "-o", work.file("startup.o")}))
+                 "-mcpu=cortex-m33",
+                 hardFloat(analysis.target) ? "-mfloat-abi=hard"
+                                            : "-mfloat-abi=soft",
+                 "-c", work.file("startup.S"), "-o", work.file("startup.o")}))
       return 2;
     std::vector<std::string> objects;
     for (auto &input : analysis.linkInputs) {

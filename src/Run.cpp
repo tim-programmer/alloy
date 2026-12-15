@@ -106,8 +106,9 @@ std::vector<std::string> compilerOptions(std::string clang, Text optimization,
   if (target == Target::RV32IM)
     args.insert(args.end(), {"-march=rv32im", "-mabi=ilp32"});
   else if (target != Target::Host)
-    args.insert(args.end(), {"-mcpu=" + std::string(targetCpu(target)),
-                             "-mfloat-abi=soft"});
+    args.insert(args.end(),
+                {"-mcpu=" + std::string(targetCpu(target)),
+                 hardFloat(target) ? "-mfloat-abi=hard" : "-mfloat-abi=soft"});
   return args;
 }
 ErrorOr<std::string> findTool(StringRef name) {
@@ -166,7 +167,8 @@ std::vector<std::string> inputCommand(const std::string &source,
       args.insert(args.end(), {"-march=rv32im", "-mabi=ilp32"});
     else
       args.insert(args.end(), {"-mcpu=" + std::string(targetCpu(target)),
-                               "-mfloat-abi=soft"});
+                               hardFloat(target) ? "-mfloat-abi=hard"
+                                                 : "-mfloat-abi=soft"});
   } else
     return {};
   if (kind != ".s")
