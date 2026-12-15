@@ -136,11 +136,13 @@ class Project {
       fail("project step failed running " + command.front() + " " + message);
   }
   fs::path cacheDirectory() const { return root / "build/alloy/.cache"; }
-  // Names the output folder, and keeps cached results of each float ABI
-  // apart.
+  // Names the output folder, and keeps cached results of each core and
+  // float ABI apart.
   std::string variant() const {
     std::string name = options.board.empty() ? std::string(targetName(target))
                                              : std::string(options.board);
+    if (target.cpu != defaultCpu(target.kind, options.board))
+      name += "-" + target.cpu;
     return hardFloat(target) ? name + "-hard" : name;
   }
   static std::string content(const std::string &path) {
@@ -306,11 +308,13 @@ class Project {
       run(cmd);
       return;
     }
-    // The target and float ABI, for another alloyc command.
+    // The target, core and float ABI, for another alloyc command.
     auto command = [&](Text mode, Args rest) {
       Args cmd{compiler, std::string(mode)};
       if (target != Target::Host)
         cmd.push_back("--target=" + std::string(targetName(target)));
+      if (!target.cpu.empty())
+        cmd.push_back("--cpu=" + target.cpu);
       if (hardFloat(target))
         cmd.push_back("--float-abi=hard");
       cmd.insert(cmd.end(), rest.begin(), rest.end());

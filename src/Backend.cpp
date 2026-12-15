@@ -2725,7 +2725,7 @@ public:
     // Match the layouts used by Clang for the freestanding ABIs before
     // creating loads, stores and stack allocations.
     if (cortexM(a.target)) {
-      auto core = softFloat(a.target);
+      auto core = a.target.kind;
       module.setTargetTriple(
           Triple(core == Target::CortexM33  ? "thumbv8m.main-unknown-none-eabi"
                  : core == Target::CortexM4 ? "thumbv7em-unknown-none-eabi"
@@ -2903,13 +2903,11 @@ void reflect(const Tree &tree, Analysis &analysis, Diagnostics &diag) {
   } catch (Unsupported &) {
   }
 }
-Text targetName(Target target) {
-  switch (target) {
+Text targetName(const Target &target) {
+  switch (target.kind) {
   case Target::CortexM33:
-  case Target::CortexM33F:
     return "thumbv8m.main-none-eabi";
   case Target::CortexM4:
-  case Target::CortexM4F:
     return "thumbv7em-none-eabi";
   case Target::CortexM0:
     return "thumbv6m-none-eabi";
@@ -2920,13 +2918,34 @@ Text targetName(Target target) {
   }
   llvm_unreachable("unknown target");
 }
-Text targetCpu(Target target) {
-  switch (target) {
-  case Target::CortexM33:
-  case Target::CortexM33F:
+namespace {
+// The cores of each family, with the extensions that they may lack. Clang
+// knows them by the same names.
+struct Core {
+  Text name;
+  Target::Kind kind;
+  std::vector<Text> extensions;
+};
+const std::vector<Core> &cores() {
+  static const std::vector<Core> list{
+      {"cortex-m0", Target::CortexM0, {}},
+      {"cortex-m0plus", Target::CortexM0, {}},
+      {"cortex-m4", Target::CortexM4, {"fp"}},
+      {"cortex-m33", Target::CortexM33, {"dsp", "fp"}},
+      {"cortex-m35p", Target::CortexM33, {"dsp", "fp"}},
+      {"star-mc1", Target::CortexM33, {"dsp", "fp"}},
+  };
+  return list;
+}
+} // namespace
+std::string defaultCpu(Target::Kind kind, StringRef board) {
+  if (board == "frdm-mcxn947")
     return "cortex-m33";
+  switch (kind) {
+  case Target::CortexM33:
+    // The DSP extension is optional, as on the second core of an LPC55S69.
+    return "cortex-m33+nodsp";
   case Target::CortexM4:
-  case Target::CortexM4F:
     return "cortex-m4";
   case Target::CortexM0:
     return "cortex-m0plus";
@@ -2935,6 +2954,40 @@ Text targetCpu(Target target) {
     break;
   }
   return {};
+}
+std::string selectCpu(Target &target, StringRef cpu) {
+  if (!cortexM(target))
+    return "--cpu needs a Cortex-M target or a board";
+  SmallVector<StringRef> parts;
+  cpu.split(parts, '+');
+  auto core = std::ranges::find(cores(), Text(parts.front()), &Core::name);
+  if (core == cores().end())
+    return "unknown core " + parts.front().str() + " for --cpu";
+  if (core->kind != target.kind)
+    return std::string(core->name) + " is not a " +
+           std::string(targetName(target)) + " core, but a " +
+           std::string(targetName(Target(core->kind))) + " one";
+  std::set<StringRef> seen;
+  for (auto part : ArrayRef(parts).drop_front()) {
+    auto name = part;
+    name.consume_front("no");
+    if (std::ranges::find(core->extensions, Text(name)) ==
+        core->extensions.end()) {
+      std::string known;
+      for (auto extension : core->extensions)
+        known += (known.empty() ? "" : " and ") + std::string(extension);
+      return std::string(core->name) + " has no optional extension " +
+             part.str() +
+             (known.empty() ? "" : ", only " + known + " can follow + or +no");
+    }
+    if (!seen.insert(name).second)
+      return "--cpu names " + name.str() + " twice";
+  }
+  target.cpu = cpu.str();
+  return {};
+}
+std::string targetCpu(const Target &target) {
+  return target.cpu.empty() ? defaultCpu(target.kind) : target.cpu;
 }
 bool lower(const Tree &tree, const Analysis &analysis, Diagnostics &diag,
            Id test, std::string &code) {

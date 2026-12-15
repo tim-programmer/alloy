@@ -15,6 +15,12 @@ vim.api.nvim_create_autocmd("FileType", {
     if vim.g.alloy_target then
       table.insert(cmd, "--target=" .. vim.g.alloy_target)
     end
+    if vim.g.alloy_cpu then
+      table.insert(cmd, "--cpu=" .. vim.g.alloy_cpu)
+    end
+    if vim.g.alloy_float_abi then
+      table.insert(cmd, "--float-abi=" .. vim.g.alloy_float_abi)
+    end
     vim.lsp.start({ name = "alloy", cmd = cmd, root_dir = root }, { bufnr = buf })
     vim.bo[buf].omnifunc = "v:lua.vim.lsp.omnifunc"
     vim.keymap.set("n", "gd", vim.lsp.buf.definition, { buffer = buf })

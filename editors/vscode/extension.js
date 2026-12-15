@@ -21,6 +21,9 @@ async function start() {
     const target = settings.get("target");
     const args = ["lsp"];
     if (target !== "host") args.push(`--target=${target}`);
+    const cpu = settings.get("cpu");
+    if (target !== "host" && cpu) args.push(`--cpu=${cpu}`);
+    if (target !== "host" && settings.get("floatAbi") === "hard") args.push("--float-abi=hard");
     const next = new LanguageClient(
         "alloy",
         "Alloy",

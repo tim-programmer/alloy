@@ -113,22 +113,20 @@ std::unique_ptr<llvm::MemoryBuffer> header(const fs::path &path, Target target,
   auto program = clang ? *clang : "clang";
   std::vector<const char *> args{program.c_str(), "-x", "c", "-std=c17",
                                  "-ffreestanding"};
-  switch (target) {
-  case Target::CortexM33:
-    args.push_back("--target=thumbv8m.main-none-eabi");
-    break;
-  case Target::CortexM4:
-    args.push_back("--target=thumbv7em-none-eabi");
-    break;
-  case Target::CortexM0:
-    args.push_back("--target=thumbv6m-none-eabi");
-    break;
-  case Target::RV32IM:
-    args.push_back("--target=riscv32-unknown-elf");
-    break;
-  default:
-    break;
+  // As Clang compiles C for the target, so that headers see the same core.
+  std::vector<std::string> options;
+  if (target != Target::Host) {
+    auto all = compilerOptions("clang", {}, false, target);
+    for (auto &option : all)
+      if (llvm::StringRef(option).starts_with("--target=") ||
+          llvm::StringRef(option).starts_with("-mcpu=") ||
+          llvm::StringRef(option).starts_with("-march=") ||
+          llvm::StringRef(option).starts_with("-mabi=") ||
+          llvm::StringRef(option).starts_with("-mfloat-abi="))
+        options.push_back(option);
   }
+  for (auto &option : options)
+    args.push_back(option.c_str());
   auto index = clang_createIndex(0, 0);
   CXTranslationUnit unit = nullptr;
   clang_parseTranslationUnit2FullArgv(

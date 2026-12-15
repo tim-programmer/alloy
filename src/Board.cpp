@@ -542,7 +542,7 @@ int testOnBoard(const Analysis &analysis, const std::vector<Text> &names,
     work.write("startup.S", startup);
     if (!names.empty() &&
         runTool({clang, "--target=" + std::string(targetName(analysis.target)),
-                 "-mcpu=cortex-m33",
+                 "-mcpu=" + targetCpu(analysis.target),
                  hardFloat(analysis.target) ? "-mfloat-abi=hard"
                                             : "-mfloat-abi=soft",
                  "-c", work.file("startup.S"), "-o", work.file("startup.o")}))

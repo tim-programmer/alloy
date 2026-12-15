@@ -280,11 +280,12 @@ class Board(unittest.TestCase):
 
     @unittest.skipUnless(hardware, "needs a connected board")
     def test_float_abi(self):
-        for abi in ("soft", "hard"):
-            for level in ("-O0", "-O2"):
-                result = subprocess.run([compiler, "test", board, f"--float-abi={abi}", level, repo / "tests/float.alloy",
-                                         repo / "tests/float.c"], text=True, capture_output=True, timeout=120)
-                self.assertEqual(result.stdout.splitlines()[-1], "3 passed, 0 failed", (abi, level, result))
+        """Both float ABIs, also for a core without DSP such as the second one of the chip."""
+        for options in (["-O0"], ["-O2"], ["-O0", "--float-abi=hard"], ["-O2", "--float-abi=hard"],
+                        ["--cpu=cortex-m33+nodsp"], ["--cpu=cortex-m33+nodsp", "--float-abi=hard"]):
+            result = subprocess.run([compiler, "test", board, *options, repo / "tests/float.alloy",
+                                     repo / "tests/float.c"], text=True, capture_output=True, timeout=120)
+            self.assertEqual(result.stdout.splitlines()[-1], "3 passed, 0 failed", (options, result))
 
     @unittest.skipUnless(hardware and (repo / "examples/freertos/kernel").exists(), "needs a board and FreeRTOS")
     def test_freertos(self):

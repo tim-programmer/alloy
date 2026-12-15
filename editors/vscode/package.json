@@ -45,6 +45,17 @@
           "default": "host",
           "enum": ["host", "thumbv6m-none-eabi", "thumbv7em-none-eabi", "thumbv8m.main-none-eabi", "riscv32-unknown-elf"],
           "description": "Check code for this target. It decides layouts and which features are available."
+        },
+        "alloy.cpu": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "The exact core of an embedded target, such as `cortex-m33+nodsp`, as `--cpu` takes it. Empty means the default of the target."
+        },
+        "alloy.floatAbi": {
+          "type": "string",
+          "default": "soft",
+          "enum": ["soft", "hard"],
+          "markdownDescription": "`hard` passes floating-point values in FPU registers, as `--float-abi=hard` does."
         }
       }
     }

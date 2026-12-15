@@ -75,21 +75,33 @@ static bool selectTarget(Text name, Target &target) {
   return true;
 }
 
-// --float-abi=hard selects the FPU of a Cortex-M4 or M33, after the target.
-static bool selectFloatAbi(Text abi, Target &target) {
+// Applies --cpu and --float-abi, after the target or board is known.
+static bool selectCore(Target &target, Text cpu, Text abi, Text board = {}) {
+  if (cpu.empty())
+    target.cpu = defaultCpu(target.kind, board);
+  else if (auto error = selectCpu(target, cpu); !error.empty()) {
+    llvm::errs() << error << "\n";
+    return false;
+  }
   if (abi.empty() || abi == "soft")
     return true;
-  if (abi == "hard" &&
-      (target == Target::CortexM4 || target == Target::CortexM33)) {
-    target =
-        target == Target::CortexM4 ? Target::CortexM4F : Target::CortexM33F;
-    return true;
+  if (abi != "hard") {
+    llvm::errs() << "expected --float-abi=soft or hard\n";
+    return false;
   }
-  llvm::errs() << (abi == "hard" ? "--float-abi=hard needs a core with an "
-                                   "FPU: thumbv7em-none-eabi, "
-                                   "thumbv8m.main-none-eabi or a board\n"
-                                 : "expected --float-abi=soft or hard\n");
-  return false;
+  if (target != Target::CortexM4 && target != Target::CortexM33) {
+    llvm::errs() << "--float-abi=hard needs a core with an FPU: "
+                    "thumbv7em-none-eabi, thumbv8m.main-none-eabi or a "
+                    "board\n";
+    return false;
+  }
+  if (llvm::StringRef(target.cpu).contains("+nofp")) {
+    llvm::errs() << "--float-abi=hard needs an FPU, which --cpu=" << target.cpu
+                 << " leaves out\n";
+    return false;
+  }
+  target.hardFloat = true;
+  return true;
 }
 
 // `lint` and `doc` work on many files and share their options.
@@ -98,7 +110,7 @@ static int toolCommand(Text mode, int argc, char **argv) {
   std::map<Text, Severity> levels;
   bool strict = false, valid = true;
   std::string output;
-  Text abi;
+  Text abi, cpu;
   int i = 2;
   for (; i < argc && argv[i][0] == '-' && argv[i][1]; ++i) {
     Text option = argv[i];
@@ -110,6 +122,8 @@ static int toolCommand(Text mode, int argc, char **argv) {
         return 2;
     } else if (key == "--float-abi" && abi.empty() && !value.empty())
       abi = value;
+    else if (key == "--cpu" && cpu.empty() && !value.empty())
+      cpu = value;
     else if (mode == "doc" && key == "--output" && output.empty() &&
              !value.empty())
       output = value;
@@ -131,17 +145,18 @@ static int toolCommand(Text mode, int argc, char **argv) {
       valid = false;
   }
   std::vector<std::string> paths(argv + i, argv + argc);
-  if (valid && !selectFloatAbi(abi, target))
+  if (valid && !selectCore(target, cpu, abi))
     return 2;
   if (!valid || paths.empty()) {
     llvm::errs()
         << (mode == "lint"
                 ? "usage: alloyc lint [--target=TRIPLE] "
-                  "[--float-abi=ABI] [--warnings-as-errors] [--allow=RULE] "
+                  "[--cpu=CPU] [--float-abi=ABI] [--warnings-as-errors] "
+                  "[--allow=RULE] "
                   "[--warn=RULE] [--error=RULE] "
                   "{<file or directory>...|-}\n"
                 : "usage: alloyc doc [--target=TRIPLE] "
-                  "[--float-abi=ABI] [--output=DIRECTORY] "
+                  "[--cpu=CPU] [--float-abi=ABI] [--output=DIRECTORY] "
                   "<file or directory>...\n");
     return 2;
   }
@@ -194,8 +209,8 @@ int main(int argc, char **argv) {
   if (mode == "lint" || mode == "doc")
     return toolCommand(mode, argc, argv);
   if (mode == "runtime") {
-    Text abi;
-    bool valid = argc == 4 || argc == 5;
+    Text abi, cpu;
+    bool valid = argc >= 4 && argc <= 6;
     for (int i = 2; valid && i + 1 < argc; ++i) {
       Text option = argv[i];
       if (option.starts_with("--target=") && target == Target::Host) {
@@ -203,6 +218,8 @@ int main(int argc, char **argv) {
           return 2;
       } else if (option.starts_with("--float-abi=") && abi.empty())
         abi = option.substr(12);
+      else if (option.starts_with("--cpu=") && cpu.empty())
+        cpu = option.substr(6);
       else
         valid = false;
     }
@@ -211,12 +228,12 @@ int main(int argc, char **argv) {
                       "[--float-abi=ABI] <output.a>\n";
       return 2;
     }
-    if (!selectFloatAbi(abi, target))
+    if (!selectCore(target, cpu, abi))
       return 2;
     return buildRuntime(target, argv[argc - 1]);
   }
   ProjectOptions options;
-  Text depfile, report, cacheDir, abi;
+  Text depfile, report, cacheDir, abi, cpu;
   auto &debug = options.debug;
   while (first < argc) {
     Text option = argv[first];
@@ -364,6 +381,11 @@ int main(int argc, char **argv) {
       ++first;
       continue;
     }
+    if (option.starts_with("--cpu=") && cpu.empty() && option.size() > 6) {
+      cpu = option.substr(6);
+      ++first;
+      continue;
+    }
     if (!option.starts_with("--target=") || target != Target::Host)
       break;
     if (!selectTarget(option.substr(9), target))
@@ -377,7 +399,7 @@ int main(int argc, char **argv) {
     }
     target = Target::CortexM33;
   }
-  if (!selectFloatAbi(abi, target))
+  if (!selectCore(target, cpu, abi, options.board))
     return 2;
   if (mode == "test" ? options.board.empty() && !options.probe.empty()
                      : (options.flash && options.board.empty()) ||
@@ -453,7 +475,8 @@ int main(int argc, char **argv) {
            "[--target=TRIPLE] <file.alloy|-> <output.o>\n"
            "       alloyc build [-g] [-OLEVEL] [--depfile=PATH] [cache] "
            "<file.alloy|-> <output> [driver.c|driver.o ...]\n"
-           "       alloyc runtime --target=TRIPLE [--float-abi=ABI] "
+           "       alloyc runtime --target=TRIPLE [--cpu=CPU] "
+           "[--float-abi=ABI] "
            "<output.a>\n"
            "cache: --cache-dir=PATH --explain-cache\n"
            "levels: 0, 1, 2, 3, s, z\n"
@@ -463,8 +486,9 @@ int main(int argc, char **argv) {
            "--interrupt-nesting=N\n"
            "targets: thumbv6m-none-eabi, thumbv7em-none-eabi, "
            "thumbv8m.main-none-eabi, riscv32-unknown-elf\n"
-           "--float-abi=soft|hard goes with any of these options, and hard "
-           "uses the FPU of a thumbv7em or thumbv8m.main target or a board\n";
+           "--cpu=CPU and --float-abi=soft|hard go with any of these "
+           "options. --cpu names the exact core, with extensions as in "
+           "cortex-m33+nodsp, and hard uses its FPU\n";
     return mode == "--help" && argc == 2 ? 0 : 2;
   }
   auto path = first == argc ? "build.alloy" : argv[first];
@@ -542,6 +566,7 @@ int main(int argc, char **argv) {
           {"environment", Cache::environment()},
           {"target", std::string(targetName(target))},
           {"float ABI", hardFloat(target) ? "hard" : "soft"},
+          {"cpu", target.cpu},
           {"optimization", std::string(options.optimization)},
           {"debug information", debug ? "yes" : "no"},
           {"directory", debug || !std::filesystem::path(name).is_absolute()
@@ -549,6 +574,8 @@ int main(int argc, char **argv) {
                             : ""},
           {"source path", std::string(name)}};
       auto kind = std::string(mode) + " " + std::string(targetName(target));
+      if (!target.cpu.empty())
+        kind += " " + target.cpu;
       if (hardFloat(target))
         kind += "-hard";
       compile.emplace(*cache, cache->action(kind, full, std::move(facts)));

@@ -61,6 +61,64 @@ class Targets(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertIn("needs a core with an FPU", result.stderr)
 
+    def test_cpu(self):
+        """--cpu names the exact core. Without it, code runs on every core of the family."""
+        source = ("mac :: (a: []i16, b: []i16) -> i32 {\n    mut acc: i32 = 0;\n"
+                  "    for (i in 0..a.len) { if (i < b.len) { acc += widen(i32, a[i]) * widen(i32, b[i]); } }\n"
+                  "    return acc;\n}\n"
+                  "add :: (total: u32, data: []u8) -> u32 {\n    mut sum := total;\n"
+                  "    for (b in &data) { sum += widen(u32, *b); }\n    return sum;\n}\n")
+        target = "thumbv8m.main-none-eabi"
+        def without_dsp(path):
+            code = subprocess.check_output(["llvm-objdump", "-d", "--mcpu=cortex-m33", "--mattr=-dsp", path],
+                                           text=True)
+            return code.count("<unknown>")
+        with tempfile.TemporaryDirectory() as directory:
+            obj = Path(directory) / "mac.o"
+            archive = Path(directory) / "runtime.a"
+            for cpu, dsp in ((None, False), ("cortex-m33+nodsp", False), ("cortex-m33", True),
+                             ("cortex-m33+dsp+nofp", True)):
+                with self.subTest(cpu=cpu):
+                    options = ["-O2"] + (["--cpu=" + cpu] if cpu else [])
+                    self.compile("object", target, source, obj, options=options)
+                    self.assertEqual(without_dsp(obj) > 0, dsp)
+                    subprocess.run([compiler, "runtime", "--target=" + target, *options[1:], archive], check=True,
+                                   timeout=120)
+                    self.assertEqual(without_dsp(archive) > 0, dsp)
+        for mode in ("check", "ir", "lint"):
+            self.compile(mode, target, source, options=["--cpu=cortex-m35p+nodsp"])
+        self.compile("check", "thumbv7em-none-eabi", source, options=["--cpu=cortex-m4+nofp"])
+        self.compile("check", "thumbv6m-none-eabi", source, options=["--cpu=cortex-m0"])
+        for target, options, error in [
+                ("thumbv8m.main-none-eabi", ["--cpu=cortex-m4"], "cortex-m4 is not a thumbv8m.main-none-eabi core"),
+                ("thumbv8m.main-none-eabi", ["--cpu=cortex-m99"], "unknown core cortex-m99"),
+                ("thumbv8m.main-none-eabi", ["--cpu=cortex-m33+mve"], "has no optional extension mve"),
+                ("thumbv8m.main-none-eabi", ["--cpu=cortex-m33+dsp+nodsp"], "names dsp twice"),
+                ("thumbv8m.main-none-eabi", ["--cpu=cortex-m33+nofp", "--float-abi=hard"], "needs an FPU"),
+                ("thumbv6m-none-eabi", ["--cpu=cortex-m0+nofp"], "has no optional extension nofp"),
+                ("riscv32-unknown-elf", ["--cpu=cortex-m33"], "needs a Cortex-M target")]:
+            with self.subTest(options=options):
+                self.assertIn(error, self.compile("check", target, source, status=2, options=options).stderr)
+
+    def test_c_types_follow_the_core(self):
+        """C headers are read for the target, its core and its float ABI."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "api.h").write_text("#include <stddef.h>\nsize_t count(void);\n"
+                                        "#ifdef __ARM_FEATURE_DSP\nint with_dsp(void);\n"
+                                        "#else\nint without_dsp(void);\n#endif\n")
+            main = root / "main.alloy"
+            def check(call, *options, status=0):
+                main.write_text('#c_import "api.h";\nf :: () -> u32 { return #unsafe count(); }\n'
+                                f"g :: () -> i32 {{ return #unsafe {call}(); }}\n")
+                result = subprocess.run([compiler, "check", "--target=thumbv8m.main-none-eabi", *options, main],
+                                        text=True, capture_output=True, timeout=15)
+                self.assertEqual(result.returncode, status, result)
+            for abi in ("soft", "hard"):
+                check("without_dsp", "--float-abi=" + abi)
+                check("with_dsp", "--float-abi=" + abi, "--cpu=cortex-m33")
+            check("with_dsp", status=1)
+
     def test_table_object(self):
         source = (Path(__file__).resolve().parents[1] / "examples/tables.alloy").read_text()
         target = "thumbv8m.main-none-eabi"

@@ -125,31 +125,31 @@ struct Shape {
 };
 // Spells a structural type the way the source does.
 std::string displayType(const std::vector<Shape> &shapes, Id type);
-// CortexM4F and CortexM33F use the FPU and pass floating-point values in its
-// registers, as --float-abi=hard selects.
-enum class Target {
-  Host,
-  CortexM33,
-  CortexM33F,
-  CortexM4,
-  CortexM4F,
-  CortexM0,
-  RV32IM
+// What code is for: a family of cores, which gives the triple, and the
+// options of the exact core.
+struct Target {
+  enum Kind { Host, CortexM33, CortexM4, CortexM0, RV32IM };
+  Kind kind = Host;
+  // --float-abi=hard: floating-point values pass in FPU registers.
+  bool hardFloat = false;
+  // Clang's -mcpu, with extensions as in cortex-m33+nodsp. Arm only.
+  std::string cpu;
+  Target() = default;
+  Target(Kind kind) : kind(kind) {}
+  bool operator==(Kind other) const { return kind == other; }
+  bool operator==(const Target &) const = default;
 };
-inline bool hardFloat(Target target) {
-  return target == Target::CortexM4F || target == Target::CortexM33F;
-}
-// The same core without the FPU.
-inline Target softFloat(Target target) {
-  return target == Target::CortexM4F    ? Target::CortexM4
-         : target == Target::CortexM33F ? Target::CortexM33
-                                        : target;
-}
-inline bool cortexM(Target target) {
-  target = softFloat(target);
+inline bool hardFloat(const Target &target) { return target.hardFloat; }
+inline bool cortexM(const Target &target) {
   return target == Target::CortexM0 || target == Target::CortexM4 ||
          target == Target::CortexM33;
 }
+// The core that --cpu names when it is not given, which runs on every core of
+// the family. A board knows its core.
+std::string defaultCpu(Target::Kind kind, llvm::StringRef board = {});
+// Checks a --cpu value against the family of the target, and stores it. The
+// error says what is wrong, or is empty.
+std::string selectCpu(Target &target, llvm::StringRef cpu);
 int languageServer(Target target);
 struct Variant {
   uint64_t tag;
@@ -300,9 +300,9 @@ struct BuildPlan {
   Text board;
   std::vector<BuildStep> steps;
 };
-Text targetName(Target target);
+Text targetName(const Target &target);
 // The CPU that Clang compiles for, as in -mcpu=cortex-m4.
-Text targetCpu(Target target);
+std::string targetCpu(const Target &target);
 std::vector<std::string> compilerOptions(std::string clang, Text optimization,
                                          bool debug, Target target);
 // Additions to an image: C, assembly, objects, archives and directories with

@@ -11,8 +11,9 @@ build/alloyc project --target=thumbv8m.main-none-eabi
 ```
 
 A project uses [generator](generators.md) `#run` blocks and `#meta` helpers.
-Use `target()` to choose between `"host"` and an embedded target triple, and
-`float_abi()` to choose by the [float ABI](#floating-point-and-the-fpu).
+Use `target()` to choose between `"host"` and an embedded target triple,
+`cpu()` to choose by the [core](#cores-and-extensions), and `float_abi()` to
+choose by the [float ABI](#floating-point-and-the-fpu).
 All arguments are strings. Input paths are relative to the project file.
 Output names must be single filenames.
 
@@ -31,8 +32,9 @@ not program a device by default. The compiler validates the plan and input paths
 before running actions in order. Every action runs on each build, but can
 take its result from the [build cache](#build-cache). Outputs
 are staged until all actions pass, then published one file at a time under
-`build/alloy/<target>/`, or `build/alloy/<target>-hard/` with
-`--float-abi=hard`. Steps cannot consume new outputs in the same run.
+`build/alloy/<target>/`. A core other than the default adds its name, as in
+`build/alloy/thumbv8m.main-none-eabi-cortex-m33/`, and `--float-abi=hard` adds
+`-hard`. Steps cannot consume new outputs in the same run.
 
 ## C files in firmware
 
@@ -102,6 +104,39 @@ build/alloyc test --board=frdm-mcxn947 --float-abi=hard \
   [stack report](#stack-and-task-storage) counts 108 bytes for each exception
   frame instead of 36, as the core can save the FPU registers too.
 - The Cortex-M0+ and RV32IM have no FPU and accept only `--float-abi=soft`.
+
+## Cores and extensions
+
+Cores of one family can differ. The DSP extension of the Cortex-M33 is
+optional, for example: the second core of an LPC55S69 or an MCXN947 has
+none, and code that uses it faults there. So without `--cpu`, code runs on
+every core of its target:
+
+| Target | Default | Other cores |
+|---|---|---|
+| `thumbv6m-none-eabi` | `cortex-m0plus` | `cortex-m0` |
+| `thumbv7em-none-eabi` | `cortex-m4` | |
+| `thumbv8m.main-none-eabi` | `cortex-m33+nodsp` | `cortex-m35p`, `star-mc1` |
+| `--board=frdm-mcxn947` | `cortex-m33`, its first core | |
+
+`--cpu` names the exact core as Clang does. `+name` adds an optional
+extension and `+noname` takes it away: `dsp` and `fp` for the Cortex-M33
+family, and `fp` for the Cortex-M4. A core named with `+nofp` cannot have
+`--float-abi=hard`, while `--float-abi=soft` never uses the FPU anyway.
+
+```sh
+build/alloyc project --target=thumbv8m.main-none-eabi --cpu=cortex-m33
+build/alloyc test --board=frdm-mcxn947 --cpu=cortex-m33+nodsp \
+    tests/float.alloy tests/float.c
+```
+
+- Every command that takes `--target` or `--board` takes `--cpu`. It applies
+  to Alloy code, the [runtime helpers](#runtime-helpers), C files, startup
+  assembly and the headers that `#c_import` reads, which see macros such as
+  `__ARM_FEATURE_DSP`.
+- A `.cpu` directive in an assembly file overrides `--cpu` for that file.
+- Build each image for the core that runs it. On a chip with two different
+  cores, that means two sets of options.
 
 ## C and Alloy together
 

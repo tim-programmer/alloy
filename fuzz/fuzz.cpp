@@ -211,13 +211,13 @@ void fuzzDocument(Text text) {
 
 // Returns whether the program is worth keeping as a base for others.
 bool fuzzCheck(Text text, bool lowering) {
-  constexpr Target targets[] = {Target::Host, Target::CortexM33,
-                                Target::RV32IM};
+  static const Target targets[] = {Target::Host, Target::CortexM33,
+                                   Target::RV32IM};
   auto formatted = lowering ? std::nullopt : fuzzParser(text);
   if (!lowering && !formatted)
     return false;
   bool useful = !lowering;
-  for (auto target : targets) {
+  for (auto &target : targets) {
     Run first(text, nullptr), second(text, nullptr);
     bool accepted = first.check(target);
     expect(second.check(target) == accepted &&

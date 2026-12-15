@@ -89,6 +89,7 @@ Alloy functions at compile time.
 |---|---|
 | `target()`, `pointer_bits()` | CLI target triple or `"host"`, and target pointer width |
 | `float_abi()` | `"hard"` with `--float-abi=hard`, otherwise `"soft"` |
+| `cpu()` | The [core](projects.md#cores-and-extensions), such as `"cortex-m33+nodsp"`, or `""` on the host and RV32IM |
 | `declarations()`, `decl("Packet")` | Original named module declarations in source order, or a single declaration |
 | `fields(Packet)`, `params(read)`, `variants(Mode)` | Struct fields, function parameters or enum/union variants in declaration order. A name string also works. |
 | `read_file(path)` | Binary contents of a regular file relative to the file containing this call |

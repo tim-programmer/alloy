@@ -182,6 +182,42 @@ class Project(unittest.TestCase):
             subprocess.run([compiler, "runtime", "--target=" + m33, "--float-abi=hard", archive], check=True)
         self.assertEqual(archives[0].read_bytes(), archives[1].read_bytes())
 
+    def test_cpu(self):
+        """Each core has its own folder, cached results and runtime helpers, and build scripts see it."""
+        (self.root / "main.alloy").write_text(
+            "mac :: (a: []i16, b: []i16) -> i32 {\n    mut acc: i32 = 0;\n"
+            "    for (i in 0..a.len) { if (i < b.len) { acc += widen(i32, a[i]) * widen(i32, b[i]); } }\n"
+            "    return acc;\n}\n"
+            "// Never runs: the image only has to keep mac.\n"
+            "firmware :: (a: []i16, b: []i16) -> i32 { return mac(a, b); }\n")
+        board = repo / "examples/frdm-mcxn947"
+        shutil.copy(board / "blink_start.S", self.root / "start.S")
+        shutil.copy(board / "blink.ld", self.root / "image.ld")
+        self.plan.write_text('#run { #print(cpu()); build_firmware("main.alloy", "image", "start.S", "image.ld"); }')
+        def build(*options):
+            result = subprocess.run([compiler, "project", "--explain-cache", *options, self.plan], text=True,
+                                    capture_output=True, timeout=120)
+            self.assertEqual(result.returncode, 0, result)
+            return result.stdout + result.stderr
+        def dsp(folder):
+            code = subprocess.check_output(["llvm-objdump", "-d", "--mcpu=cortex-m33", "--mattr=-dsp",
+                                            self.dest / folder / "image.elf"], text=True)
+            return "<unknown>" in code
+        out = build("--target=" + m33)
+        self.assertIn("cortex-m33+nodsp", out)
+        self.assertFalse(dsp(m33))
+        out = build("--target=" + m33, "--cpu=cortex-m33")
+        self.assertIn("cache miss runtime compiler-rt", out)
+        self.assertTrue(dsp(m33 + "-cortex-m33"))
+        out = build("--target=" + m33, "--cpu=cortex-m33+nodsp")
+        self.assertNotIn("cache miss", out)
+        # The board has the core with DSP.
+        out = build("--board=frdm-mcxn947")
+        self.assertIn("cortex-m33\n", out)
+        self.assertTrue(dsp("frdm-mcxn947"))
+        build("--board=frdm-mcxn947", "--cpu=cortex-m33+nodsp")
+        self.assertFalse(dsp("frdm-mcxn947-cortex-m33+nodsp"))
+
     def test_float_abi(self):
         """Build scripts can choose by the float ABI."""
         self.plan.write_text('#run { if (float_abi() == "hard") { build_object("main.alloy", "hard.o"); } '
