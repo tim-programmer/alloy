@@ -386,13 +386,13 @@ void Cache::record(Action &action, const std::string &key, const Files &files) {
   // A file edited while it was being compiled has no known content.
   auto settled = [&](const std::string &path) {
 #ifdef _WIN32
-    llvm::sys::fs::file_status s;
-    if (llvm::sys::fs::status(path, s))
+    // Windows keeps no change time. The write time is on the clock of `began`.
+    std::error_code ec;
+    std::filesystem::path file(std::u8string(path.begin(), path.end()));
+    if (std::filesystem::is_directory(file, ec))
       return true;
-    auto edited = std::chrono::file_clock::from_sys(
-        std::chrono::time_point_cast<std::chrono::nanoseconds>(
-            s.getLastModificationTime()));
-    if (llvm::sys::fs::is_directory(s))
+    auto edited = std::filesystem::last_write_time(file, ec);
+    if (ec)
       return true;
 #else
     struct stat s;
