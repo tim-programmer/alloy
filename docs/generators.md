@@ -91,7 +91,7 @@ Alloy functions at compile time.
 | `float_abi()` | `"hard"` with `--float-abi=hard`, otherwise `"soft"` |
 | `cpu()` | The [core](projects.md#cores-and-extensions), such as `"cortex-m33+nodsp"`, or `""` on the host and RV32IM |
 | `declarations()`, `decl("Packet")` | Original named module declarations in source order, or a single declaration |
-| `fields(Packet)`, `params(read)`, `variants(Mode)` | Struct fields, function parameters or enum/union variants in declaration order. A name string also works. |
+| `fields(Packet)`, `params(read)`, `variants(Mode)` | Struct fields, function parameters or enum/union variants in declaration order. A name string also works, and so does a [C typedef](language.md#imports) of a struct. |
 | `read_file(path)` | Binary contents of a regular file relative to the file containing this call |
 | `alloc(n)` | Zeroed byte buffer. Copies preserve independent values. |
 | `byte_array(data)` | Array literal source such as `[0,1,255]` |
@@ -139,7 +139,8 @@ a list of results, to `#insert`.
 Names must be Alloy identifiers. A value is an integer, boolean, string or
 nested list, and strings become escaped literals. A type is a type name, a
 `type_info` descriptor or a reflected declaration, and a type string cannot
-contain anything that ends a declaration. Data passed to these builtins can
+contain anything that ends a declaration. It can be a function pointer such as
+`*(u32) -> bool`. Data passed to these builtins can
 therefore never add other code. Negative and floating-point values, functions
 and attributes still need `syntax`.
 
@@ -233,6 +234,10 @@ Use the existing `size_of` queries in inserted code for generated types.
 - Arrays have `.length` and `.layout` (`"soa"` or `"aos"`). Arrays, slices,
   pointers and references have `.element`. Mutable pointers, references and
   slices report `.mutable`.
+- A [function pointer](language.md#function-pointers) is a pointer whose
+  `.element` has the kind `"function"`. A function itself has size zero here.
+- A struct from `#c_import` can be named by its tag or a typedef. `.name` gives
+  the tag, if it has one. If Alloy cannot import the struct, the error says why.
 - Declarations expose `.file`, `.line`, `.column` and binding `.mutable`.
   A field can carry user attributes such as `#units("mV") #range(0, 3300)`.
   Iterate `.attributes` in source order. Each attribute supplies `.name` and

@@ -402,6 +402,7 @@ class Generator {
                   : t.starts_with("[]")        ? "slice"
                   : t.starts_with("&")         ? "reference"
                   : t.starts_with("*")         ? "pointer"
+                  : t.starts_with("(")         ? "function"
                   : t == "bool" || t == "void" ? t
                   : t.starts_with("f")         ? "float"
                                                : "integer";
@@ -508,10 +509,25 @@ class Generator {
   Decl declaration(Id id, const Value &arg) {
     if (auto d = std::get_if<Decl>(&arg))
       return *d;
-    auto it = named.find(text(id, arg));
-    if (it == named.end())
-      fail(id, "unknown reflected declaration");
-    return {it->second};
+    if (auto found = declared(id, text(id, arg)))
+      return {*found};
+    fail(id, "unknown reflected declaration");
+  }
+  // A typedef in a C header names the struct itself.
+  Text unaliased(Text name) const {
+    auto it = input.aliases.find(name);
+    return it == input.aliases.end() ? name : it->second;
+  }
+  std::optional<Id> declared(Id id, Text name) {
+    if (auto it = named.find(unaliased(name)); it != named.end())
+      return it->second;
+    explain(id, name);
+    return std::nullopt;
+  }
+  // Fails with the reason if a C header declares what Alloy cannot import.
+  void explain(Id id, Text name) {
+    if (auto it = input.unavailable.find(name); it != input.unavailable.end())
+      fail(id, it->second);
   }
   Value reflect(Id id, Text op, const Value &arg) {
     auto decl = declaration(id, arg);
@@ -662,9 +678,15 @@ class Generator {
       return std::string(n.value);
     }
     auto &s = text(id, v);
-    if (s.empty() ||
-        s.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWX"
-                            "YZ0123456789_[]&*.,()# ") != Text::npos)
+    constexpr Text allowed =
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWX"
+        "YZ0123456789_[]&*.,()# ";
+    // An arrow gives the result of a function pointer.
+    size_t at = 0;
+    while ((at = s.find_first_not_of(allowed, at)) != Text::npos &&
+           s.compare(at, 2, "->") == 0)
+      at += 2;
+    if (s.empty() || at != Text::npos)
       fail(id, "invalid generated type '" + printable(s) + "'", {&s});
     return s;
   }
@@ -887,9 +909,12 @@ class Generator {
         } else
           name = text(id, v);
       }
-      if (!a.namedTypes.contains(name))
+      auto it = a.namedTypes.find(unaliased(name));
+      if (it == a.namedTypes.end()) {
+        explain(id, name);
         fail(id, "expected a declared type");
-      return TypeInfo{a.namedTypes.at(name)};
+      }
+      return TypeInfo{it->second};
     }
     std::vector<Value> args;
     for (size_t i = 1; i < c.size(); ++i)
@@ -1100,8 +1125,8 @@ class Generator {
     if (n.kind == "name") {
       if (auto binding = lookup(op))
         return binding->value;
-      if (auto it = named.find(op); it != named.end())
-        return Decl{it->second};
+      if (auto found = declared(id, op))
+        return Decl{*found};
       fail(id, "unknown generator name");
     }
     if (n.kind == "literal") {

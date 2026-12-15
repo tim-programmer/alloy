@@ -631,7 +631,8 @@ int main(int argc, char **argv) {
           {"target", std::string(targetName(target))},
           {"float ABI", hardFloat(target) ? "hard" : "soft"},
           {"cpu", target.cpu},
-          {"C import options", llvm::join(cOptions, " ")},
+          // An option can contain spaces, but no zero byte.
+          {"C import options", llvm::join(cOptions, llvm::StringRef("\0", 1))},
           {"optimization", std::string(options.optimization)},
           {"debug information", debug ? "yes" : "no"},
           {"directory", debug || !std::filesystem::path(name).is_absolute()

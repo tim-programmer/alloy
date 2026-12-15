@@ -209,6 +209,60 @@ int32_t scale(fine_t *state, int16_t sample, const int16_t *table);
                 self.assertIn(message, error)
                 self.assertIn("main.alloy:2:", error)
 
+    def test_generator_reflection(self):
+        """Generators see imported structs by tag and typedef, also beside function pointers."""
+        header = """
+#include <stdint.h>
+typedef void (*result_fn)(uint32_t value);
+struct filter_state { int32_t sum; int16_t input[15]; };
+typedef struct filter_state filter_state_t;
+struct filter { uint8_t bandwidth; result_fn result_cb; filter_state_t state; };
+typedef struct filter filter_t;
+struct test { _Bool (*ready)(const int32_t *, uint8_t); };
+typedef struct { uint8_t flag : 1; } bits_t;
+void filter_step(filter_t *f, int16_t sample);
+void take_bits(bits_t *bits);
+"""
+        source = """#c_import "filter.h";
+#run {
+    for name in ["filter_state", "filter_state_t"] {
+        #assert(fields(name)[1].name == "input" && decl(name).name == "filter_state");
+        #assert(type_info(name) == type_info(filter_state_t) && type_info(name).size == 36);
+    }
+    #assert(fields(filter_t).len == 3 && type_info(filter_t).name == "filter");
+    call := type_info(filter_t).fields[1];
+    #assert(call.offset == pointer_bits() / 8 && call.type.kind == "pointer");
+    #assert(call.type.size == pointer_bits() / 8 && call.type.element.kind == "function");
+    // Copies a struct with the spelled types and with the descriptors.
+    mut spelled := [];
+    for f in fields(test) { spelled += [[f.name, f.type]]; }
+    #insert struct_decl("Spelled", spelled);
+    mut typed := [];
+    for f in type_info(test).fields { typed += [[f.name, f.type]]; }
+    #insert struct_decl("Typed", typed);
+}
+ready :: (p: *i32, n: u8) -> bool { return n == 1; }
+make :: () { a := Spelled.{&ready}; b := Typed.{a.ready}; }
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "filter.h").write_text(header)
+            main = root / "main.alloy"
+            main.write_text(source)
+            self.invoke("check", main)
+            for target in targets:
+                self.invoke("object", "--target=" + target, main, root / "main.o")
+            for use, message in (("fields(bits_t)", "field 'flag' is a bitfield"),
+                                 ('fields("bits_t")', "field 'flag' is a bitfield"),
+                                 ("type_info(bits_t)", "field 'flag' is a bitfield"),
+                                 ('params("take_bits")', "C function take_bits cannot be imported"),
+                                 ('fields("missing")', "unknown reflected declaration"),
+                                 ("type_info(missing)", "expected a declared type")):
+                main.write_text(f'#c_import "filter.h";\n#run {{ x := {use}; }}\n')
+                error = self.invoke("check", main, status=1)
+                self.assertIn(message, error)
+                self.assertIn("main.alloy:2:", error)
+
     def test_pointer_arguments(self):
         """Alloy functions pass raw pointers on, and unsafe ones take references as pointers."""
         program = """

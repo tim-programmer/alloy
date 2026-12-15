@@ -2868,7 +2868,8 @@ public:
     auto &layout = module.getDataLayout();
     for (Id i = 1; i < a.shapes.size(); ++i) {
       auto name = a.shapes[i].name;
-      if (name == "void")
+      // The target of a function pointer has no layout either.
+      if (name == "void" || a.signatures.contains(name))
         continue;
       auto t = lowerType(root, i);
       result.layouts[i].size = layout.getTypeAllocSize(t);

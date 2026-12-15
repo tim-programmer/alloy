@@ -236,6 +236,8 @@ Level :: enum u8 { Low, High }
             ('constant_decl("while", "u8", 1)', "invalid generated identifier"),
             ('constant_decl("x", "u8 : 1; y: u8", 1)', "invalid generated type"),
             ('constant_decl("x", "u8 // ", 1)', "invalid generated type"),
+            ('struct_decl("x", [["a", "*(u8) - > u8"]])', "invalid generated type"),
+            ('struct_decl("x", [["a", "*(u8) ->> u8"]])', "invalid generated type"),
             ('constant_decl("x", "u8", xml("<a/>"))', "expected integer, boolean"),
             ('constant_decl("x", "u8", 256)', "out of range"),
             ('constant_decl("x", "u8 u8", 1)', "expected '='"),

@@ -180,6 +180,16 @@ class Cache(unittest.TestCase):
         self.write("first/size.h", "#define EXTRA 3\n")
         self.assertIn("size.h appeared", self.compile(main, *options))
 
+    def test_option_boundaries(self):
+        """One option with a space in its value differs from two options."""
+        self.write("api.h", "#ifndef COUNT\n#define COUNT 1\n#endif\nstruct state { int v[COUNT]; };\n")
+        main = self.write("main.alloy", '#c_import "api.h";\n#export firmware :: () -> usize { return size_of(state); }\n')
+        self.compile(main, "-DOTHER=1 -DCOUNT=3")
+        one = (self.root / "a.o").read_bytes()
+        self.assertIn("C import options changed", self.compile(main, "-DOTHER=1", "-DCOUNT=3"))
+        self.assertNotEqual((self.root / "a.o").read_bytes(), one)
+        self.assertIn("cache hit", self.compile(main, "-DOTHER=1", "-DCOUNT=3"))
+
     def test_damage(self):
         main = self.write("main.alloy", "#export firmware :: () -> u32 { return 7; }\n")
         self.compile(main)
