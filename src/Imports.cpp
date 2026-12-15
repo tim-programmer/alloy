@@ -120,6 +120,9 @@ std::unique_ptr<llvm::MemoryBuffer> header(const fs::path &path, Target target,
   case Target::CortexM4:
     args.push_back("--target=thumbv7em-none-eabi");
     break;
+  case Target::CortexM0:
+    args.push_back("--target=thumbv6m-none-eabi");
+    break;
   case Target::RV32IM:
     args.push_back("--target=riscv32-unknown-elf");
     break;

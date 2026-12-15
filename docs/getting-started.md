@@ -332,9 +332,9 @@ alloyc object --target=thumbv8m.main-none-eabi led.alloy led.o
 
 On your computer, tests give each register address a word of memory that
 starts at zero, so hardware code can be tested without the hardware. The second
-command compiles for a Cortex-M33. The targets are `thumbv7em-none-eabi`
-(Cortex-M4 and M7), `thumbv8m.main-none-eabi` (Cortex-M33) and
-`riscv32-unknown-elf` (RV32IM). Link the object into firmware of your own, or
+command compiles for a Cortex-M33. The targets are `thumbv6m-none-eabi`
+(Cortex-M0 and M0+), `thumbv7em-none-eabi` (Cortex-M4 and M7),
+`thumbv8m.main-none-eabi` (Cortex-M33) and `riscv32-unknown-elf` (RV32IM). Link the object into firmware of your own, or
 let Alloy build the whole image:
 
 - A [project](projects.md) is a `build.alloy` file that builds firmware from

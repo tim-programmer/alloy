@@ -17,7 +17,7 @@ class Targets(unittest.TestCase):
         return result
 
     def test_targets(self):
-        for target, machine in [("thumbv8m.main-none-eabi", 40), ("thumbv7em-none-eabi", 40), ("riscv32-unknown-elf", 243)]:
+        for target, machine in [("thumbv8m.main-none-eabi", 40), ("thumbv7em-none-eabi", 40), ("thumbv6m-none-eabi", 40), ("riscv32-unknown-elf", 243)]:
             with self.subTest(target=target), tempfile.TemporaryDirectory() as directory:
                 obj = Path(directory) / "sample.o"
                 self.compile("object", target, sample, obj)

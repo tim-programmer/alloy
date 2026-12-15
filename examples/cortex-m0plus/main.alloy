@@ -1,0 +1,75 @@
+// A template for a Cortex-M0+: SysTick interrupts count milliseconds, and the
+// main loop works out how long its iterations take on average. Build it with
+// `alloyc project --target=thumbv6m-none-eabi`.
+#import "@std/time.alloy";
+
+#register(rw, 0xE000E010) TICK_CONTROL: u32;
+#register(rw, 0xE000E014) TICK_LOAD: u32;
+#register(rw, 0xE000E018) TICK_VALUE: u32;
+
+#foreign "C" {
+    enable_interrupts :: ();
+    wait_interrupt :: ();
+}
+
+// The clock after reset. Check the manual of your chip.
+CLOCK_HZ: u32 : 8000000;
+
+// ARMv6-M has no atomic instructions, so the increment briefly masks
+// interrupts.
+#shared milliseconds: u32 = 0;
+#interrupt(15) SysTick_Handler :: () { atomic_add(milliseconds, 1); }
+// For a debugger to read.
+#shared per_iteration: u32 = 0;
+
+// Milliseconds per iteration, rounded down. The core has no divide
+// instruction, so this calls a runtime helper.
+average :: (elapsed: u32, iterations: u32) -> u32 {
+    if (iterations == 0) { return 0; }
+    return elapsed / iterations;
+}
+
+start_ticks :: () -> bool {
+    match (systick_reload(CLOCK_HZ, 1000)) {
+        .None => { return false; },
+        .Some(reload) => {
+            #unsafe {
+                reg_store(TICK_LOAD, reload);
+                reg_store(TICK_VALUE, 0);
+                // Processor clock, interrupt and counter on.
+                reg_store(TICK_CONTROL, 7);
+            }
+            return true;
+        },
+    }
+}
+
+firmware :: () {
+    if (!start_ticks()) { return; }
+    #unsafe enable_interrupts();
+    mut begin := atomic_load(milliseconds);
+    mut iterations: u32 = 0;
+    while (true) {
+        #unsafe wait_interrupt();
+        iterations += 1;
+        if (iterations == 1000) {
+            now := atomic_load(milliseconds);
+            atomic_store(per_iteration, average(ticks_since(now, begin), iterations));
+            begin = now;
+            iterations = 0;
+        }
+    }
+}
+
+#test averages :: () {
+    #assert(average(3000, 1000) == 3);
+    #assert(average(5, 0) == 0);
+}
+
+#test counts_interrupts :: () {
+    #assert(start_ticks());
+    #assert((#unsafe reg_load(TICK_CONTROL)) == 7);
+    // The interrupt comes before the next atomic operation.
+    simulate_interrupt(SysTick_Handler, 0);
+    #assert(atomic_load(milliseconds) == 1);
+}

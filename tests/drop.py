@@ -96,12 +96,14 @@ with tempfile.TemporaryDirectory() as tmp:
     """
     run("build", "-O2", "-", root / "app", source=program)
     subprocess.run([root / "app"], check=True, timeout=10)
-    for target in ("thumbv8m.main-none-eabi", "thumbv7em-none-eabi", "riscv32-unknown-elf"):
+    for target in ("thumbv8m.main-none-eabi", "thumbv7em-none-eabi", "thumbv6m-none-eabi", "riscv32-unknown-elf"):
         obj = root / "app.o"
         # RV32IM lacks the atomic instructions used by the event recorder.
         src = good + "use :: (t:Token) {}" if target.startswith("riscv") else fixture.read_text()
         for level in ("-O0", "-Oz"):
             run("object", level, "-g", "--target=" + target, "-", obj, source=src)
-            assert not subprocess.check_output(["llvm-nm", "-u", obj]), level
+            # Only runtime helpers, such as division on the Cortex-M0+, are left to the linker.
+            undefined = subprocess.check_output(["llvm-nm", "-u", obj], text=True).split()[1::2]
+            assert all(name.startswith("__aeabi_") for name in undefined), (level, undefined)
         subprocess.run(["llvm-dwarfdump", "--verify", obj], check=True,
                        stdout=subprocess.DEVNULL)

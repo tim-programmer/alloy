@@ -74,7 +74,7 @@ with tempfile.TemporaryDirectory() as tmp:
     (root / "lib.alloy").write_text(prefix + generic)
     source = root / "main.alloy"
     source.write_text('#import "lib.alloy";' + impl + fn + insert)
-    for target in ("thumbv8m.main-none-eabi", "thumbv7em-none-eabi", "riscv32-unknown-elf"):
+    for target in ("thumbv8m.main-none-eabi", "thumbv7em-none-eabi", "thumbv6m-none-eabi", "riscv32-unknown-elf"):
         subprocess.run([compiler, "object", "-g", "-Oz", "--target=" + target,
                         source, root / "app.o"], check=True, timeout=15)
         assert not subprocess.check_output(["llvm-nm", "-u", root / "app.o"])
@@ -141,7 +141,7 @@ invoke("""
 """, "test")
 with tempfile.TemporaryDirectory() as tmp:
     obj = Path(tmp) / "dispatch.o"
-    for target in ("thumbv8m.main-none-eabi", "thumbv7em-none-eabi", "riscv32-unknown-elf"):
+    for target in ("thumbv8m.main-none-eabi", "thumbv7em-none-eabi", "thumbv6m-none-eabi", "riscv32-unknown-elf"):
         subprocess.run([compiler, "object", "-g", "-Oz", "--target=" + target,
                         dispatch_file, obj], check=True, timeout=15)
         assert not subprocess.check_output(["llvm-nm", "-u", obj])

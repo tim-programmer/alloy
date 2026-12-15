@@ -23,7 +23,7 @@ class Variants(unittest.TestCase):
         file = examples / name
         subprocess.run([compiler, "test", file], check=True, timeout=15)
         with tempfile.TemporaryDirectory() as tmp:
-            for target in ["thumbv8m.main-none-eabi", "thumbv7em-none-eabi", "riscv32-unknown-elf"]:
+            for target in ["thumbv8m.main-none-eabi", "thumbv7em-none-eabi", "thumbv6m-none-eabi", "riscv32-unknown-elf"]:
                 obj = Path(tmp) / target
                 subprocess.run([compiler, "object", "--target=" + target, file, obj],
                                check=True, timeout=15)

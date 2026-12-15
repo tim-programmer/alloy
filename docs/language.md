@@ -905,7 +905,8 @@ of writing them by hand.
 
 `#interrupt(15) SysTick_Handler :: () { record_tick(); }` exports a handler
 and a pointer in `.alloy.vector.15`. Use the vector table index (15 for
-SysTick, 16 + external IRQ number for external lines, up to 255).
+SysTick, 16 + external IRQ number for external lines, up to 255, or 47 on a
+Cortex-M0+).
 The board linker must retain and place the section in that slot. Startup
 code can instead put the handler's other name, `alloy.handler.15`, in its
 own table, with a weak default for slots without a handler. Select
@@ -920,7 +921,10 @@ ordinary functions for host tests. The board controls interrupt enabling.
 access this storage. All are sequentially consistent. Add wraps modulo
 2^32. Add and exchange return the previous value. See
 [interrupts.alloy](../examples/interrupts.alloy). RV32IM lacks the required
-atomic extension. Separate operations do not form a transaction. These
+atomic extension. The Cortex-M0+ has no atomic instructions either: there,
+add and exchange mask interrupts with PRIMASK for three instructions. That
+is atomic only on one core, and it delays interrupts by those instructions.
+Separate operations do not form a transaction. These
 checks do not cover unsafe globals, peripheral races, DMA or interrupt
 latency. Exclusive-store retries may occur under contention.
 

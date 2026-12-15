@@ -106,8 +106,7 @@ std::vector<std::string> compilerOptions(std::string clang, Text optimization,
   if (target == Target::RV32IM)
     args.insert(args.end(), {"-march=rv32im", "-mabi=ilp32"});
   else if (target != Target::Host)
-    args.insert(args.end(), {target == Target::CortexM33 ? "-mcpu=cortex-m33"
-                                                         : "-mcpu=cortex-m4",
+    args.insert(args.end(), {"-mcpu=" + std::string(targetCpu(target)),
                              "-mfloat-abi=soft"});
   return args;
 }
@@ -166,8 +165,7 @@ std::vector<std::string> inputCommand(const std::string &source,
     if (target == Target::RV32IM)
       args.insert(args.end(), {"-march=rv32im", "-mabi=ilp32"});
     else
-      args.insert(args.end(), {target == Target::CortexM33 ? "-mcpu=cortex-m33"
-                                                           : "-mcpu=cortex-m4",
+      args.insert(args.end(), {"-mcpu=" + std::string(targetCpu(target)),
                                "-mfloat-abi=soft"});
   } else
     return {};

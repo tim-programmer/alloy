@@ -1122,23 +1122,44 @@ class Backend {
                                 "alloy.shared." + StringRef(nodes[decl].value));
       word->setAlignment(Align(4));
     }
-    constexpr auto order = AtomicOrdering::SequentiallyConsistent;
     if (n.value == "atomic_load") {
       preempt();
-      auto load = b.CreateLoad(b.getInt32Ty(), word);
-      load->setAtomic(order);
-      return load;
+      return atomicLoad(word);
     }
     auto value = expr(c[1]);
-    preempt();
     if (n.value == "atomic_store") {
+      preempt();
+      if (a.target == Target::CortexM0) {
+        b.CreateFence(AtomicOrdering::SequentiallyConsistent,
+                      SyncScope::SingleThread);
+        auto store = b.CreateStore(value, word, true);
+        b.CreateFence(AtomicOrdering::SequentiallyConsistent,
+                      SyncScope::SingleThread);
+        return store;
+      }
       auto store = b.CreateStore(value, word);
-      store->setAtomic(order);
+      store->setAtomic(AtomicOrdering::SequentiallyConsistent);
       return store;
     }
-    return b.CreateAtomicRMW(n.value == "atomic_add" ? AtomicRMWInst::Add
-                                                     : AtomicRMWInst::Xchg,
-                             word, value, Align(4), order);
+    return modify(n.value == "atomic_add" ? AtomicRMWInst::Add
+                                          : AtomicRMWInst::Xchg,
+                  word, value);
+  }
+  // ARMv6-M has no exclusive accesses, and LLVM would call __atomic functions
+  // instead. With one core, an aligned word is read or written at once, and
+  // compiler barriers keep the order. See modify for the other operations.
+  Value *atomicLoad(Value *word) {
+    if (a.target != Target::CortexM0) {
+      auto load = b.CreateLoad(b.getInt32Ty(), word);
+      load->setAtomic(AtomicOrdering::SequentiallyConsistent);
+      return load;
+    }
+    b.CreateFence(AtomicOrdering::SequentiallyConsistent,
+                  SyncScope::SingleThread);
+    auto load = b.CreateLoad(b.getInt32Ty(), word, true);
+    b.CreateFence(AtomicOrdering::SequentiallyConsistent,
+                  SyncScope::SingleThread);
+    return load;
   }
   // Critical sections disable all interrupts with configurable priority by
   // setting PRIMASK. The memory clobber keeps other accesses inside.
@@ -1171,10 +1192,7 @@ class Backend {
       if (enter)
         before = readMask(true);
       else
-        b.CreateCall(
-            InlineAsm::get(FunctionType::get(b.getVoidTy(), {word}, false),
-                           "msr primask, $0", "r,~{memory}", true),
-            {fn->getArg(0)});
+        restoreMask(fn->getArg(0));
     } else {
       preempt();
       if (enter)
@@ -1420,8 +1438,24 @@ class Backend {
   }
   Value *modify(AtomicRMWInst::BinOp op, Value *word, Value *value) {
     preempt();
-    return b.CreateAtomicRMW(op, word, value, Align(4),
-                             AtomicOrdering::SequentiallyConsistent);
+    if (a.target != Target::CortexM0)
+      return b.CreateAtomicRMW(op, word, value, Align(4),
+                               AtomicOrdering::SequentiallyConsistent);
+    // On ARMv6-M, no interrupt can come between the load and the store.
+    auto mask = readMask(true);
+    auto before = b.CreateLoad(b.getInt32Ty(), word, true);
+    auto after = op == AtomicRMWInst::Add  ? b.CreateAdd(before, value)
+                 : op == AtomicRMWInst::Or ? b.CreateOr(before, value)
+                                           : value;
+    b.CreateStore(after, word, true);
+    restoreMask(mask);
+    return before;
+  }
+  void restoreMask(Value *mask) {
+    auto word = b.getInt32Ty();
+    b.CreateCall(InlineAsm::get(FunctionType::get(b.getVoidTy(), {word}, false),
+                                "msr primask, $0", "r,~{memory}", true),
+                 {mask});
   }
   std::map<std::string, GlobalVariable *> taskWords;
   GlobalVariable *zeroWord(const std::string &name) {
@@ -1518,9 +1552,7 @@ class Backend {
     }
     if (n.value == "task_ready") {
       preempt();
-      auto ready = b.CreateLoad(b.getInt32Ty(), taskWord("ready"));
-      ready->setAtomic(AtomicOrdering::SequentiallyConsistent);
-      return b.CreateICmpNE(ready, b.getInt32(0));
+      return b.CreateICmpNE(atomicLoad(taskWord("ready")), b.getInt32(0));
     }
     auto name = StringRef(n.value).drop_front(5);
     if (c.empty())
@@ -2663,10 +2695,11 @@ public:
       : nodes(tree.nodes), a(a), diag(diag) {
     // Match the layouts used by Clang for the freestanding ABIs before
     // creating loads, stores and stack allocations.
-    if (a.target == Target::CortexM4 || a.target == Target::CortexM33) {
-      module.setTargetTriple(Triple(a.target == Target::CortexM33
-                                        ? "thumbv8m.main-unknown-none-eabi"
-                                        : "thumbv7em-unknown-none-eabi"));
+    if (cortexM(a.target)) {
+      module.setTargetTriple(Triple(
+          a.target == Target::CortexM33  ? "thumbv8m.main-unknown-none-eabi"
+          : a.target == Target::CortexM4 ? "thumbv7em-unknown-none-eabi"
+                                         : "thumbv6m-unknown-none-eabi"));
       module.setDataLayout(
           "e-m:e-p:32:32-Fi8-i64:64-v128:64:128-a:0:32-n32-S64");
     } else if (a.target == Target::RV32IM) {
@@ -2846,12 +2879,28 @@ Text targetName(Target target) {
     return "thumbv8m.main-none-eabi";
   case Target::CortexM4:
     return "thumbv7em-none-eabi";
+  case Target::CortexM0:
+    return "thumbv6m-none-eabi";
   case Target::RV32IM:
     return "riscv32-unknown-elf";
   case Target::Host:
     return "host";
   }
   llvm_unreachable("unknown target");
+}
+Text targetCpu(Target target) {
+  switch (target) {
+  case Target::CortexM33:
+    return "cortex-m33";
+  case Target::CortexM4:
+    return "cortex-m4";
+  case Target::CortexM0:
+    return "cortex-m0plus";
+  case Target::RV32IM:
+  case Target::Host:
+    break;
+  }
+  return {};
 }
 bool lower(const Tree &tree, const Analysis &analysis, Diagnostics &diag,
            Id test, std::string &code) {

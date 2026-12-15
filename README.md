@@ -237,7 +237,8 @@ build/alloyc object --target=thumbv8m.main-none-eabi examples/layout.alloy build
 Use Clang built with ARM and RISC-V targets. The `object` command emits a
 relocatable ELF file without linking startup code, a C runtime or tests.
 No `main` function is required. Use a board-specific linker script, startup
-code and any required compiler support routines when linking firmware.
+code and the [runtime helpers](docs/projects.md#runtime-helpers) when linking
+firmware.
 
 ```sh
 build/alloyc test examples/embedded.alloy
@@ -248,11 +249,13 @@ llvm-objdump -d build/m4.o build/rv32.o
 
 | Target | CPU or ISA | ABI |
 |---|---|---|
+| `thumbv6m-none-eabi` | Cortex-M0 and M0+ Thumb | ARM EABI, soft float |
 | `thumbv7em-none-eabi` | Cortex-M4 Thumb | ARM EABI, soft float |
 | `thumbv8m.main-none-eabi` | Cortex-M33 Thumb | ARM EABI, soft float |
 | `riscv32-unknown-elf` | RV32IM | ILP32 |
 
-`check` and `ir` accept the same target option. The target controls the
+`check` and `ir` accept the same target option. For a complete Cortex-M0+
+image, see the [template](examples/cortex-m0plus/README.md). The target controls the
 pointer layout and the widths of `usize` and `isize`, including inside
 `#run`. The `test` command always runs on the host.
 

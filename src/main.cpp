@@ -64,6 +64,8 @@ static bool selectTarget(Text name, Target &target) {
     target = Target::CortexM4;
   else if (name == "thumbv8m.main-none-eabi")
     target = Target::CortexM33;
+  else if (name == "thumbv6m-none-eabi")
+    target = Target::CortexM0;
   else if (name == "riscv32-unknown-elf")
     target = Target::RV32IM;
   else {
@@ -415,8 +417,8 @@ int main(int argc, char **argv) {
            "--max-tasks=N (bytes)\n"
            "assumptions: --assume-stack=FUNCTION=BYTES "
            "--interrupt-nesting=N\n"
-           "targets: thumbv7em-none-eabi, thumbv8m.main-none-eabi, "
-           "riscv32-unknown-elf\n";
+           "targets: thumbv6m-none-eabi, thumbv7em-none-eabi, "
+           "thumbv8m.main-none-eabi, riscv32-unknown-elf\n";
     return mode == "--help" && argc == 2 ? 0 : 2;
   }
   auto path = first == argc ? "build.alloy" : argv[first];

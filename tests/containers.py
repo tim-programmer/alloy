@@ -9,7 +9,7 @@ import unittest
 
 compiler = Path(sys.argv.pop(1)).resolve()
 repo = Path(__file__).resolve().parents[1]
-targets = ("thumbv8m.main-none-eabi", "thumbv7em-none-eabi")
+targets = ("thumbv8m.main-none-eabi", "thumbv7em-none-eabi", "thumbv6m-none-eabi")
 
 # Every Owner adds its number to `made` and, when it is destroyed, to
 # `dropped`. The trace keeps the order of the latest drops.

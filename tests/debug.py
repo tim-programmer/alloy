@@ -38,7 +38,7 @@ main :: () -> i32 {
     run(root / "app")
     verify(root / "app", "main.alloy", "Point", "tag", "value", "p", "local")
     board = examples / "frdm-mcxn947"
-    for target in ("thumbv7em-none-eabi", "riscv32-unknown-elf"):
+    for target in ("thumbv7em-none-eabi", "thumbv6m-none-eabi", "riscv32-unknown-elf"):
         run(compiler, "object", "-g", "--target=" + target,
             board / "diagnostic.alloy", root / "app.o")
         verify(root / "app.o", "samples", "status", "values", "data", "len")

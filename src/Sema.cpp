@@ -574,8 +574,10 @@ class Checker {
     auto slot = magnitude(n.value);
     if (analysis.target == Target::RV32IM)
       error(id, "interrupt vectors require Cortex-M");
-    if (!slot || *slot < 15 || *slot > 255)
-      error(id, "expected Cortex-M vector 15 through 255");
+    // ARMv6-M has at most 32 external interrupts.
+    uint64_t last = analysis.target == Target::CortexM0 ? 47 : 255;
+    if (!slot || *slot < 15 || *slot > last)
+      error(id, "expected Cortex-M vector 15 through " + std::to_string(last));
     else if (!vectors.insert(*slot).second)
       error(id, "duplicate interrupt vector");
     else

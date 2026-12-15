@@ -115,11 +115,14 @@ class Embedded(unittest.TestCase):
     def test_standard_library(self):
         self.example("standard.alloy")
         with tempfile.TemporaryDirectory() as tmp:
-            for target in [m33, "thumbv7em-none-eabi", "riscv32-unknown-elf"]:
+            for target in [m33, "thumbv7em-none-eabi", "thumbv6m-none-eabi", "riscv32-unknown-elf"]:
                 obj = Path(tmp) / "standard.o"
                 subprocess.run([compiler, "object", "--target=" + target,
                                 root / "examples/standard.alloy", obj], check=True, timeout=15)
-                self.assertEqual(subprocess.check_output(["llvm-nm", "-u", obj]), b"")
+                # Only runtime helpers, such as division on the Cortex-M0+, are left to the linker.
+                undefined = subprocess.check_output(["llvm-nm", "-u", obj], text=True).split()[1::2]
+                self.assertTrue(all(name.startswith("__aeabi_") for name in undefined), undefined)
+                self.assertEqual(bool(undefined), target == "thumbv6m-none-eabi")
         for t, error in [("int", "cannot keep negative values"), ("u64", "without narrowing"), ("bool", "requires integers")]:
             self.compile("f :: (v:" + t + ") { widen(u32,v); }", error=error)
 
@@ -131,7 +134,7 @@ class Embedded(unittest.TestCase):
         self.assertIn("atomicrmw xchg", ir)
         self.assertIn("seq_cst", ir)
         with tempfile.TemporaryDirectory() as tmp:
-            for target in [m33, "thumbv7em-none-eabi"]:
+            for target in [m33, "thumbv7em-none-eabi", "thumbv6m-none-eabi"]:
                 obj = Path(tmp) / "irq.o"
                 subprocess.run([compiler, "object", "--target=" + target, "-", obj],
                                text=True, input=source, check=True, timeout=15)

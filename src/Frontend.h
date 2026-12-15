@@ -125,7 +125,11 @@ struct Shape {
 };
 // Spells a structural type the way the source does.
 std::string displayType(const std::vector<Shape> &shapes, Id type);
-enum class Target { Host, CortexM33, CortexM4, RV32IM };
+enum class Target { Host, CortexM33, CortexM4, CortexM0, RV32IM };
+inline bool cortexM(Target target) {
+  return target == Target::CortexM0 || target == Target::CortexM4 ||
+         target == Target::CortexM33;
+}
 int languageServer(Target target);
 struct Variant {
   uint64_t tag;
@@ -274,6 +278,8 @@ struct BuildPlan {
   std::vector<BuildStep> steps;
 };
 Text targetName(Target target);
+// The CPU that Clang compiles for, as in -mcpu=cortex-m4.
+Text targetCpu(Target target);
 std::vector<std::string> compilerOptions(std::string clang, Text optimization,
                                          bool debug, Target target);
 // Additions to an image: C, assembly, objects, archives and directories with

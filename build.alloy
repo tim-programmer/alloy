@@ -8,6 +8,11 @@
     } else {
         build_check("examples/type_info.alloy");
         build_object("examples/embedded.alloy", "embedded.o");
+        if (target() == "thumbv6m-none-eabi") {
+            dir := "examples/cortex-m0plus/";
+            build_test(dir + "main.alloy");
+            build_firmware(dir + "main.alloy", "m0plus", dir + "start.S", dir + "m0plus.ld");
+        }
         if (target() == "thumbv8m.main-none-eabi") {
             dir := "examples/frdm-mcxn947/";
             build_test(dir + "model.alloy");

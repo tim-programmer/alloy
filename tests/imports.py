@@ -20,7 +20,7 @@ class Imports(unittest.TestCase):
             out = Path(tmp) / "test"
             self.invoke("build", main, out, example / "sensor.c")
             subprocess.run([out], timeout=5, check=True)
-            for target in ("thumbv7em-none-eabi", "thumbv8m.main-none-eabi", "riscv32-unknown-elf"):
+            for target in ("thumbv6m-none-eabi", "thumbv7em-none-eabi", "thumbv8m.main-none-eabi", "riscv32-unknown-elf"):
                 self.invoke("object", "--target=" + target, main, out)
                 self.assertIn(b"calibrate", out.read_bytes())
             self.assertIn("i16 signext", self.invoke("ir", main))

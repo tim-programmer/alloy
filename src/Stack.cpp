@@ -354,12 +354,10 @@ class Firmware {
           at += size;
         }
       }
-      if (!f.frame && !pushed && !large)
-        f.frame = 0;
     }
     // Without a loop, each step runs at most once, so code claims at most
     // their sum. Compiled code has frame data, which also covers its loops.
-    if (!f.frame && pushed && !large && !loops)
+    if (!f.frame && !large && (!pushed || !loops))
       f.frame = pushed;
     if (!f.frame)
       fail(f, pushed || large ? "changes the stack pointer without frame data"

@@ -46,9 +46,15 @@ class Project(unittest.TestCase):
             self.assertEqual(subprocess.check_output(["llvm-nm", "-u", elf]), b"")
             image = elf.with_suffix(".bin").read_bytes()
             self.assertEqual(int.from_bytes(image[:4], "little"), 0x30008000)
-        for target in ["riscv32-unknown-elf", "thumbv7em-none-eabi"]:
+        for target in ["riscv32-unknown-elf", "thumbv7em-none-eabi", "thumbv6m-none-eabi"]:
             self.invoke(target=target)
             self.assertTrue((self.dest / target / "embedded.o").is_file())
+        # Every instruction exists on a Cortex-M0+, helpers included.
+        elf = self.dest / "thumbv6m-none-eabi/m0plus.elf"
+        self.assertEqual(subprocess.check_output(["llvm-nm", "-u", elf]), b"")
+        code = subprocess.check_output(["llvm-objdump", "-d", "--mcpu=cortex-m0plus", elf], text=True)
+        self.assertIn(" T __aeabi_uidiv\n", subprocess.check_output(["llvm-nm", elf], text=True))
+        self.assertNotIn("<unknown>", code)
 
     def test_failure_preserves_outputs(self):
         (self.root / "bad.alloy").write_text("#test bad :: () { #assert(false); }")
@@ -136,6 +142,55 @@ class Project(unittest.TestCase):
         self.assertNotIn("__aeabi_dmul", symbols)
         result = subprocess.run(args, text=True, capture_output=True, timeout=60)
         self.assertIn("cache hit  runtime compiler-rt", result.stdout)
+
+    def test_cortex_m0plus(self):
+        """Division, 64-bit and floating point helpers and atomics on an emulated Cortex-M0."""
+        try:
+            from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB, UC_MODE_MCLASS
+            from unicorn.arm_const import UC_ARM_REG_PC, UC_ARM_REG_SP, UC_CPU_ARM_CORTEX_M0
+        except ImportError:
+            self.skipTest("install unicorn to emulate a Cortex-M0")
+        example = repo / "examples/cortex-m0plus"
+        for name in ("start.S", "m0plus.ld"):
+            shutil.copy(example / name, self.root / name)
+        results = ["quotient", "remainder", "wide", "signed", "float", "atomic", "done"]
+        (self.root / "main.alloy").write_text(
+            "".join(f"#shared {name}: u32 = 0;\n" for name in results) +
+            "unknown :: (v: u32) -> u32 {\n    x := v;\n    return #unsafe volatile_load(&x);\n}\n"
+            "firmware :: () {\n"
+            "    atomic_store(quotient, unknown(1000003) / unknown(7));\n"
+            "    atomic_store(remainder, unknown(1000003) % unknown(7));\n"
+            "    big := widen(u64, unknown(0xFFFFFFFF)) * 1000003;\n"
+            "    atomic_store(wide, narrow(u32, big / widen(u64, unknown(0xFFFFF))));\n"
+            "    q := -widen(i32, narrow(u16, unknown(50000))) / widen(i32, narrow(u16, unknown(7)));\n"
+            "    atomic_store(signed, narrow(u32, -q));\n"
+            "    y := widen(f64, widen(f32, narrow(u16, unknown(3)))) * 0.5 + 0.25;\n"
+            "    if (y > 1.74 && y < 1.76) { atomic_store(float, 1); }\n"
+            "    atomic_add(atomic, 40);\n"
+            "    _ := atomic_exchange(atomic, atomic_load(atomic) + 2);\n"
+            "    atomic_store(done, 1);\n}\n")
+        self.invoke('build_firmware("main.alloy", "m0", "start.S", "m0plus.ld");', target="thumbv6m-none-eabi")
+        elf = self.dest / "thumbv6m-none-eabi/m0.elf"
+        symbols = {parts[2]: int(parts[0], 16) for parts in
+                   (line.split() for line in subprocess.check_output(["llvm-nm", elf], text=True).splitlines())
+                   if len(parts) == 3}
+        flash = elf.with_suffix(".bin").read_bytes()
+        cpu = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
+        cpu.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_M0)
+        cpu.mem_map(0, 64 * 1024)
+        cpu.mem_map(0x20000000, 8 * 1024)
+        cpu.mem_write(0, flash)
+        cpu.reg_write(UC_ARM_REG_SP, int.from_bytes(flash[:4], "little"))
+        def word(name):
+            return int.from_bytes(cpu.mem_read(symbols["alloy.shared." + name], 4), "little")
+        start = int.from_bytes(flash[4:8], "little")
+        for _ in range(100):
+            cpu.emu_start(start, 0xFFFFFFFF, count=1000)
+            start = cpu.reg_read(UC_ARM_REG_PC) | 1
+            if word("done"):
+                break
+        self.assertEqual([word(name) for name in results],
+                         [142857, 4, 0xFFFFFFFF * 1000003 // 0xFFFFF, 50000 // 7, 1, 42, 1])
 
     def test_validation(self):
         for body, reason in [

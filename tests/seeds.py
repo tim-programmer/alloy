@@ -16,7 +16,7 @@ valid = sorted((fuzz / "seeds/valid").glob("*.alloy"))
 invalid = sorted((fuzz / "seeds/invalid").glob("*.alloy"))
 syntax = sorted((fuzz / "seeds/syntax").glob("*.alloy"))
 regressions = sorted((fuzz / "regressions").glob("*.alloy"))
-targets = ["", "--target=thumbv8m.main-none-eabi", "--target=thumbv7em-none-eabi", "--target=riscv32-unknown-elf"]
+targets = ["", "--target=thumbv8m.main-none-eabi", "--target=thumbv7em-none-eabi", "--target=thumbv6m-none-eabi", "--target=riscv32-unknown-elf"]
 
 
 def run(*args, text=None):
