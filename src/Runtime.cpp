@@ -99,6 +99,8 @@ int buildRuntime(Target target, const std::string &output) {
       errs() << toString(member.takeError()) << "\n";
       return 2;
     }
+    // Without the temporary folder, so that every build is the same.
+    member->MemberName = sys::path::filename(object);
     members.push_back(std::move(*member));
   }
   if (auto error =

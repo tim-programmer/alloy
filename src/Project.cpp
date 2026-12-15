@@ -169,7 +169,8 @@ class Project {
       action.direct = quiet ? trace(files) : "the build prints messages";
     if (action.direct.empty()) {
       auto key = action.facts;
-      key.emplace_back("kind", kind);
+      // With the target, as results of other targets can have the same facts.
+      key.emplace_back("kind", action.kind);
       for (auto list : {&files.read, &files.consulted})
         for (auto &path : *list)
           key.emplace_back(path, content(path));
