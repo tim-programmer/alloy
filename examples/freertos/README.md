@@ -38,16 +38,17 @@ It prints `Alloy on FreeRTOS` and then counts. The image takes about 7 KiB, and
 
 - `rtos_task(&measure_task, 1)` passes an Alloy function to C, which hands it
   to the kernel. See [function pointers](../../docs/language.md#function-pointers).
-- `#c_import` does not read macros and structures. Much of the FreeRTOS API
-  consists of these, and Alloy cannot size the memory that the kernel needs
-  for a task, so a little C remains.
+- Much of the FreeRTOS API consists of macros that act as functions, which
+  `#c_import` does not read. They need wrappers, so a little C remains.
 - The kernel needs three handlers. The startup code puts `SVC_Handler` and
   `PendSV_Handler` into the vector table if C defines them. The tick is an
   `#interrupt(15)` function that calls the kernel.
 - A task never returns, and handles such as `BoardUart` belong to the task that
   opened them.
-- Alloy checks `#shared` data as usual, but knows nothing about task switches.
-  Exchange data through queues or atomic operations.
+- Alloy checks `#shared` and `#protected` data as usual, but knows nothing about
+  task switches. Exchange data through queues, atomic operations or short
+  [`critical` sections](../../docs/critical.md#use-an-rtos), which also keep other
+  tasks out.
 - All memory is static. The kernel sets a stack limit for each task, so an
   overflow ends in the fault handler, and a test reports `stack overflow`.
   `alloyc stack` lists the needs of each task function.

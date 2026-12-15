@@ -112,6 +112,74 @@ sections short, as their length adds to the latency of every interrupt.
 
 `interrupts_masked()` reads the current state. RV32IM is not supported.
 
+A section in an interrupt handler also delays more urgent handlers, which could
+otherwise interrupt it.
+
+## Use an RTOS
+
+On one core, `critical` also keeps other FreeRTOS tasks out, as the kernel
+switches tasks in an interrupt. A switch that becomes due waits for the end of
+the section. Tasks and handlers can share `#protected` state this way. Do not
+call the kernel inside a section.
+
+The critical sections of FreeRTOS only delay interrupts up to the priority in
+`configMAX_SYSCALL_INTERRUPT_PRIORITY` on cores with BASEPRI. Use them through C
+if more urgent interrupts must not wait. They are macros, so they need a wrapper.
+
+```c
+void rtos_enter(void) { taskENTER_CRITICAL(); }
+void rtos_exit(void) { taskEXIT_CRITICAL(); }
+```
+
+```alloy
+leave :: () { #unsafe rtos_exit(); }
+update :: () {
+    #unsafe rtos_enter();
+    defer leave();
+    // ...
+}
+```
+
+These two are for tasks. Handlers need `taskENTER_CRITICAL_FROM_ISR` and
+`taskEXIT_CRITICAL_FROM_ISR`, which return and take the previous mask. The
+compiler does not know about these sections, so `#protected` state still needs
+`critical` inside them. Locks for long work, queues and delays come from the
+kernel in the same way. See the [FreeRTOS example](../examples/freertos/README.md).
+
+## Threads on Linux and Windows
+
+**`critical` is not a lock between threads.** A host program has no interrupts
+to turn off, so a section only sets a variable for the simulation below, and the
+optimizer removes even that. Two threads can be in a section at once.
+
+Call the functions of the system for threads and locks, such as `pthread_create`
+on Linux and `CreateThread` on Windows. A small header of your own, with a C file
+for each system, keeps the Alloy code the same on both.
+
+```c
+// threads.h
+#include <stdbool.h>
+typedef void (*thread_fn)(void *argument);
+bool thread_start(thread_fn run, void *argument);
+void lock(void);
+void unlock(void);
+```
+
+```alloy
+#c_import "threads.h";
+#protected total: u32 = 0;
+
+release :: () { #unsafe unlock(); }
+add :: (value: u32) {
+    #unsafe lock();
+    defer release();
+    critical { total += value; }    // satisfies the checks, the lock excludes
+}
+```
+
+Every access needs the lock, which the compiler cannot check. For a single word,
+the atomic operations on `#shared` words also work between threads.
+
 ## Test interleavings on the host
 
 Host tests simulate the mask. Inside `#test` functions,
