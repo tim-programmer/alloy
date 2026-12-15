@@ -87,10 +87,9 @@ def run(code, args, memory=None):
         if re.fullmatch("it[te]*", op):
             first = conditions[text]
             block = [first if c == "t" else (lambda f, first=first: not first(f)) for c in "t" + op[2:]]
-            # The conditions are those before the first of the instructions.
-            block = [c(flags) for c in block]
             continue
-        skip = bool(block) and not block.pop(0)
+        # A comparison in the block changes the condition of those after it.
+        skip = bool(block) and not block.pop(0)(flags)
         m = shape.fullmatch(op)
         if not m:
             raise NotImplementedError(op + " " + text)
@@ -210,6 +209,14 @@ def limit(x, low, high):
     return max(low, min(high, x))
 
 
+def nested(a, b):
+    x = a
+    for _ in range(2):
+        if x & 63 < 6:
+            x += (8 if b > 2 else 0) + a
+    return x
+
+
 def steps(*values):
     """The last of several results, if each fits."""
     for value, bits, sign in values:
@@ -219,6 +226,8 @@ def steps(*values):
 
 
 functions = {
+    "nested": ("u32 u32", "u32", "mut x: u32 = a & 127; for (_ in 0..2) { if ((x & 63) < 6) { if (b > 2) { x += 8; } x += a & 127; } } return x;",
+               lambda a, b: nested(a & 127, b)),
     "before": ("u32", "u32", "mut b := a; if (b == 0) { b = 3; } b -= 1; return b;", lambda a: (a or 3) - 1),
     "before_signed": ("i32", "i32", "mut b := a; if (b <= 0) { b = 3; } b -= 1; return b;", lambda a: (a if a > 0 else 3) - 1),
     "difference": ("u32 u32", "u32", "mut h := a; mut l := b; if (a < b) { h = b; l = a; } return h - l;", lambda a, b: abs(a - b)),
