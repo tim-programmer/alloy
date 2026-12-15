@@ -108,6 +108,18 @@ class Evaluator {
         return x.shl(amount);
       return sign ? x.ashr(amount) : x.lshr(amount);
     }
+    if (op == "+%")
+      return x + y;
+    if (op == "-%")
+      return x - y;
+    if (op == "*%")
+      return x * y;
+    if (op == "+|")
+      return sign ? x.sadd_sat(y) : x.uadd_sat(y);
+    if (op == "-|")
+      return sign ? x.ssub_sat(y) : x.usub_sat(y);
+    if (op == "*|")
+      return sign ? x.smul_sat(y) : x.umul_sat(y);
     bool overflow = false;
     if (op == "+")
       x = sign ? x.sadd_ov(y, overflow) : x.uadd_ov(y, overflow);
@@ -414,6 +426,8 @@ class Evaluator {
         return compute(id);
       if (op == "!" || op == "~")
         return scalar(~expr(frame, c[0]));
+      if (op == "-%")
+        return scalar(-expr(frame, c[0]));
       if (op == "-") {
         auto x = expr(frame, c[0]);
         if (floating(id)) {

@@ -1069,6 +1069,18 @@ class Generator {
       return a / b;
     if (op == "%")
       return a % b;
+    if (op == "+%")
+      return a + b;
+    if (op == "-%")
+      return a - b;
+    if (op == "*%")
+      return a * b;
+    if (op == "+|")
+      return a <= UINT64_MAX - b ? a + b : UINT64_MAX;
+    if (op == "-|")
+      return a >= b ? a - b : 0;
+    if (op == "*|")
+      return !b || a <= UINT64_MAX / b ? a * b : UINT64_MAX;
     if (op == "+" && a <= UINT64_MAX - b)
       return a + b;
     if (op == "-" && a >= b)
@@ -1137,6 +1149,8 @@ class Generator {
       return !boolean(id, eval(c[0]));
     if (n.kind == "unary" && op == "~")
       return ~integer(id, eval(c[0]));
+    if (n.kind == "unary" && op == "-%")
+      return 0 - integer(id, eval(c[0]));
     if (n.kind == "binary") {
       auto x = eval(c.front());
       if (op == "&&")

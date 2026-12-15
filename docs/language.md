@@ -134,10 +134,11 @@ or [on a board](projects.md#tests-on-a-board).
 ## Host execution
 
 The experimental LLVM backend evaluates logical `&&` and `||` with
-short-circuit semantics. Integer addition, subtraction, multiplication
-and negation check for overflow. Integer division and remainder check both
-a zero divisor and the signed minimum divided by negative one. A violation
-traps in ordinary programs and fails the current test in the runner.
+short-circuit semantics. Integer addition, subtraction, multiplication and
+negation check for overflow, unless they [wrap or
+saturate](#wrapping-and-saturating-arithmetic). Integer division and remainder
+check both a zero divisor and the signed minimum divided by negative one. A
+violation traps in ordinary programs and fails the current test in the runner.
 Floating-point operations use LLVM floating-point instructions. On an embedded
 target they become calls of [runtime helpers](projects.md#runtime-helpers),
 unless [`--float-abi=hard`](projects.md#floating-point-and-the-fpu) selects
@@ -217,10 +218,11 @@ statement   = declaration | "defer" expr ";" | "return" [expr] ";" | ("#unsafe" 
             | conditional
             | "while" "(" expr ")" block | ("break" | "continue") ";"
             | "for" "(" name "in" (expr ".." expr | "&" ["mut"] unary) ")" block
-            | expr [("=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=" | "<<<=" | ">>>=") expr] ";" ;
+            | expr [("=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=" | "<<<=" | ">>>="
+              | "+%=" | "-%=" | "*%=" | "+|=" | "-|=" | "*|=") expr] ";" ;
 conditional = "if" "(" expr ")" block ["else" (block | conditional)] ;
 expr        = unary {binary unary} ;
-unary       = await | ("#run" | "~" | "-" | "!" | "*" | "&" ["mut"] | "#unsafe") unary
+unary       = await | ("#run" | "~" | "-" | "-%" | "!" | "*" | "&" ["mut"] | "#unsafe") unary
             | primary {postfix} ;
 await       = "await" (name "(" [expr {"," expr}] ")" | "until" "(" name "," expr ")"
             | "yield" "(" ")") {postfix} ;
@@ -246,8 +248,8 @@ Binary operators associate left. Precedence increases down the table.
 | 6 | `==` `!=` |
 | 7 | `<` `<=` `>` `>=` |
 | 8 | `<<` `>>` `<<<` `>>>` |
-| 9 | `+` `-` |
-| 10 | `*` `/` `%` |
+| 9 | `+` `-` `+%` `-%` `+\|` `-\|` |
+| 10 | `*` `/` `%` `*%` `*\|` |
 
 Postfix operations bind more tightly than unary operators, which bind more
 tightly than binary operators. Assignment is a statement. Checking whether
@@ -755,6 +757,32 @@ are limited to primitive numbers and booleans. A method can also return
 `void`. Default implementations are allowed. Dynamic calls are runtime
 operations and cannot be deferred directly. Trait objects cannot be passed
 directly across the C ABI.
+
+## Wrapping and saturating arithmetic
+
+Where overflow is expected, such as in checksums, counters and signal
+processing, the operators with `%` wrap around and those with `|` stop at the
+limit of the type:
+
+| Wraps | Saturates | Builtin |
+|---|---|---|
+| `a +% b` | `a +\| b` | `wrapping_add(a, b)`, `saturating_add(a, b)` |
+| `a -% b` | `a -\| b` | `wrapping_sub(a, b)`, `saturating_sub(a, b)` |
+| `a *% b` | `a *\| b` | `wrapping_mul(a, b)`, `saturating_mul(a, b)` |
+| `-%a` | | `wrapping_neg(a)` |
+
+```alloy
+elapsed := now -% start;
+level := sample *| gain;
+mut sum: u8 = 0;
+sum +%= byte;
+```
+
+They take integers of the same type, signed or unsigned, and never trap.
+`+%=`, `-%=`, `*%=`, `+|=`, `-|=` and `*|=` assign the result. Unsigned
+values saturate at zero and the maximum, signed ones at the minimum and the
+maximum. A Cortex-M4, M7 or M33 with DSP does some saturating operations in
+one instruction. Compile-time evaluation and generators give the same results.
 
 ## Enumerations and bit operations
 

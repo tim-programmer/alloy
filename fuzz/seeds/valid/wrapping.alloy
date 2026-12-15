@@ -1,0 +1,11 @@
+checksum :: (data: []u8) -> u8 {
+    mut sum: u8 = 0;
+    for (b in &data) { sum +%= *b; }
+    return -%sum;
+}
+gain :: (x: i16, k: i16) -> i16 { return saturating_add(x *| k, 1) -| x; }
+#test sums :: () {
+    data: [3]u8 = [200, 100, 1];
+    #assert(checksum(data[..]) == 211);
+    #assert(gain(30000, 2) == 2767);
+}

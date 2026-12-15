@@ -363,6 +363,22 @@ class Backend {
         return b.CreateShl(x, y);
       return sign ? b.CreateAShr(x, y) : b.CreateLShr(x, y);
     }
+    if (op == "+%")
+      return b.CreateAdd(x, y);
+    if (op == "-%")
+      return b.CreateSub(x, y);
+    if (op == "*%")
+      return b.CreateMul(x, y);
+    if (op == "+|" || op == "-|")
+      return b.CreateIntrinsic(
+          op == "+|" ? (sign ? Intrinsic::sadd_sat : Intrinsic::uadd_sat)
+                     : (sign ? Intrinsic::ssub_sat : Intrinsic::usub_sat),
+          {x->getType()}, {x, y});
+    // A fixed-point product without fraction bits.
+    if (op == "*|")
+      return b.CreateIntrinsic(sign ? Intrinsic::smul_fix_sat
+                                    : Intrinsic::umul_fix_sat,
+                               {x->getType()}, {x, y, b.getInt32(0)});
     if (op == "+" || op == "-" || op == "*") {
       auto intr = op == "+"   ? (sign ? Intrinsic::sadd_with_overflow
                                       : Intrinsic::uadd_with_overflow)
@@ -2244,6 +2260,8 @@ class Backend {
         return x;
       if (op == "!" || op == "~")
         return b.CreateNot(x);
+      if (op == "-%")
+        return b.CreateNeg(x);
       if (op != "-")
         fail(id, "reference and pointer operations are not lowered yet");
       if (x->getType()->isFloatingPointTy())

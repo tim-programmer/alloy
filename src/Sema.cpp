@@ -121,6 +121,11 @@ bool integer(Text n) {
 bool floating(Text n) { return n == "f32" || n == "f64"; }
 bool numeric(Text n) { return integer(n) || floating(n); }
 bool pointer(Text n) { return n == "*" || n == "*mut"; }
+// Wrapping and saturating arithmetic, which never overflows.
+bool wraps(Text op) {
+  return op == "+%" || op == "-%" || op == "*%" || op == "+|" || op == "-|" ||
+         op == "*|";
+}
 bool reference(Text n) { return n == "&" || n == "&mut"; }
 bool builtin(Text n) {
   return numeric(n) || n == "int" || n == "uint" || n == "bool" || n == "void";
@@ -962,7 +967,7 @@ class Checker {
       borrowed = arg;
     Value v = op == "-" && nodes[arg].kind == "literal"
                   ? literal(arg, hint, true)
-                  : expr(arg, op == "-" || op == "~" ? hint : 0);
+                  : expr(arg, op == "-" || op == "-%" || op == "~" ? hint : 0);
     analysis.typeIds[arg] = v.type;
     analysis.types[arg] = shapes[v.type].name;
     if (!v.type)
@@ -1004,7 +1009,7 @@ class Checker {
       return {s.element, true, s.name.ends_with("mut") && !shared, false,
               shared};
     }
-    if (op == "~") {
+    if (op == "~" || op == "-%") {
       if (!integer(s.name))
         return error(id, "expected integer operand");
       return {v.type, false, false, v.constant};
@@ -1074,7 +1079,7 @@ class Checker {
     else if ((!numeric(t) && !(equality && (t == "bool" || pointer(t) ||
                                             variants.contains(t)))) ||
              ((op == "%" || op == "&" || op == "|" || op == "^" || op == "<<" ||
-               op == ">>" || op == "<<<" || op == ">>>") &&
+               op == ">>" || op == "<<<" || op == ">>>" || wraps(op)) &&
               !integer(t)))
       return error(id, "invalid operands for '" + std::string(op) + "'");
     return {compare || logic ? intern("bool") : left.type, false, false,
@@ -1713,10 +1718,14 @@ class Checker {
       Value lhs = expr(c[0]);
       writable(c[0], lhs);
       convert(c[1], lhs.type, expr(c[1], lhs.type).type);
-      if ((n.value == "%=" || n.value == "&=" || n.value == "|=" ||
-           n.value == "^=" || n.value == "<<=" || n.value == ">>=" ||
-           n.value == "<<<=" || n.value == ">>>=") &&
-          lhs.type && !integer(shapes[lhs.type].name))
+      if (wraps(n.value.substr(0, n.value.size() - 1)) && lhs.type &&
+          !integer(shapes[lhs.type].name))
+        error(id, "wrapping or saturating assignment requires integer "
+                  "operands");
+      else if ((n.value == "%=" || n.value == "&=" || n.value == "|=" ||
+                n.value == "^=" || n.value == "<<=" || n.value == ">>=" ||
+                n.value == "<<<=" || n.value == ">>>=") &&
+               lhs.type && !integer(shapes[lhs.type].name))
         error(id, "bitwise or remainder assignment requires integer operands");
       else if (n.value != "=" && lhs.type && !numeric(shapes[lhs.type].name))
         error(id, "compound assignment requires numeric operands");

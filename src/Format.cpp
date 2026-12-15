@@ -23,11 +23,13 @@ class Spacing {
     return std::ranges::find(list, text) != list.end();
   }
   static bool binary(Text text) {
-    return in(text,
-              {"+",   "-",    "*",    "/",  "%",  "&",  "|",  "^",  "<<", ">>",
-               "<<<", ">>>",  "==",   "!=", "<",  ">",  "<=", ">=", "&&", "||",
-               "=",   "+=",   "-=",   "*=", "/=", "%=", "&=", "|=", "^=", "<<=",
-               ">>=", "<<<=", ">>>=", ":=", "::", "=>", "->"});
+    return in(
+        text,
+        {"+",   "-",    "*",    "/",   "%",   "&",   "|",   "^",   "<<", ">>",
+         "<<<", ">>>",  "==",   "!=",  "<",   ">",   "<=",  ">=",  "&&", "||",
+         "=",   "+=",   "-=",   "*=",  "/=",  "%=",  "&=",  "|=",  "^=", "<<=",
+         ">>=", "<<<=", ">>>=", ":=",  "::",  "=>",  "->",  "+%",  "-%", "*%",
+         "+|",  "-|",   "*|",   "+%=", "-%=", "*%=", "+|=", "-|=", "*|="});
   }
 
 public:
@@ -72,7 +74,7 @@ public:
   void push(const Token &t) {
     auto p = last.text, c = t.text;
     bool value = operand;
-    prefix = in(c, {"!", "~"}) || (in(c, {"-", "*", "&"}) && !value);
+    prefix = in(c, {"!", "~"}) || (in(c, {"-", "-%", "*", "&"}) && !value);
     switch (t.kind) {
     case Kind::Comment:
       // A comment does not change the meaning of what surrounds it.

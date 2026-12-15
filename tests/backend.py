@@ -9,6 +9,64 @@ compiler = sys.argv.pop(1)
 example = Path(__file__).resolve().parents[1] / "examples/math.alloy"
 
 
+WRAPPING = """\
+#test wrapping :: () {
+    a: u8 = 250;
+    #assert(a +% 10 == 4);
+    #assert(a -% 251 == 255);
+    #assert(a *% 2 == 244);
+    #assert(-%a == 6);
+    b: i8 = 127;
+    #assert(b +% 1 == -128);
+    #assert(-%(b +% 1) == -128);
+    #assert(wrapping_add(a, 10) == 4 && wrapping_sub(a, 251) == 255);
+    #assert(wrapping_mul(b, 2) == -2 && wrapping_neg(b) == -127);
+    mut c: u32 = 0xFFFFFFFF;
+    c +%= 2;
+    #assert(c == 1);
+    c -%= 2;
+    #assert(c == 0xFFFFFFFF);
+    c *%= 3;
+    #assert(c == 0xFFFFFFFD);
+}
+#test saturating :: () {
+    a: u8 = 250;
+    #assert(a +| 10 == 255 && a -| 251 == 0 && a *| 2 == 255 && a +| 1 == 251);
+    b: i8 = -100;
+    #assert(b +| -100 == -128 && b -| 100 == -128 && b *| 2 == -128 && b *| -2 == 127);
+    #assert(saturating_add(a, 10) == 255 && saturating_sub(b, 100) == -128 && saturating_mul(b, -2) == 127);
+    mut big: u64 = 0xFFFFFFFFFFFFFFF0;
+    big +|= 100;
+    #assert(big == 0xFFFFFFFFFFFFFFFF);
+    big *|= 2;
+    #assert(big == 0xFFFFFFFFFFFFFFFF);
+    mut s: i64 = 0x7FFFFFFFFFFFFFFF;
+    s *|= -2;
+    #assert(s == -0x7FFFFFFFFFFFFFFF - 1);
+    s -|= 1;
+    #assert(s == -0x7FFFFFFFFFFFFFFF - 1);
+}
+LIMIT: u8 : 200;
+WRAPPED: u8 : LIMIT +% 100;
+#assert(WRAPPED == 44);
+#assert(saturating_add(LIMIT, 100) == 255 && LIMIT -| 201 == 0);
+twice :: (x: i8) -> i8 { return x *| 2; }
+#assert(#run (twice(100) == 127 && twice(-100) == -128));
+"""
+
+GENERATED = """\
+#run {
+    x := 18446744073709551615 +% 2;
+    y := 3 -| 5;
+    z := 18446744073709551615 *| 2;
+    mut w := 0;
+    w -%= 1;
+    #insert "A: u64 : " + str(x) + "; B: u64 : " + str(y) + "; C: u64 : " + str(z) + "; D: u64 : " + str(w) + "; E: u64 : " + str(-%1) + ";";
+}
+#assert(A == 1 && B == 0 && C == 18446744073709551615 && D == 18446744073709551615 && E == D);
+"""
+
+
 class Backend(unittest.TestCase):
     def invoke(self, source, mode="test", *args, status=0):
         result = subprocess.run([compiler, mode, "-", *args], input=source,
@@ -314,6 +372,33 @@ SIGNED :: #run back(-127, -1);
             asm = subprocess.run(["llvm-objdump", "-d", "--no-show-raw-insn", out], check=True,
                                  capture_output=True, text=True).stdout
             self.assertRegex(asm, r"\brors?(\.w)?\b")
+
+    def test_wrapping_and_saturating(self):
+        """+% -% *% wrap around, +| -| *| stop at the limits, and so do their builtins."""
+        source = WRAPPING
+        self.assertIn("2 passed, 0 failed", self.invoke(source).stdout)
+        self.invoke(GENERATED, "check")
+        with tempfile.TemporaryDirectory() as directory:
+            path, out = Path(directory) / "s.alloy", Path(directory) / "s.o"
+            path.write_text("#export add :: (x: i32, y: i32) -> i32 { return x +| y; }")
+            subprocess.run([compiler, "object", "--target=thumbv7em-none-eabi", path, out], check=True)
+            asm = subprocess.run(["llvm-objdump", "-d", "--mcpu=cortex-m4", out], check=True,
+                                 capture_output=True, text=True).stdout
+            # The DSP extension of the Cortex-M4 saturates in one instruction.
+            self.assertIn("qadd", asm)
+        formatted = self.invoke("f :: (a: u8, b: u8) -> u8 {\n    mut c := a+%b*|-%a;\n    c -|=b;\n"
+                                "    return wrapping_neg( c ) +| -%  c;\n}\n", "fmt").stdout
+        self.assertEqual(formatted, "f :: (a: u8, b: u8) -> u8 {\n    mut c := a +% b *| -%a;\n    c -|= b;\n"
+                                    "    return wrapping_neg(c) +| -%c;\n}\n")
+        for body, message in [("x := 1.0 +% 2.0;", "invalid operands for '+%'"),
+                              ("x := true *| false;", "invalid operands for '*|'"),
+                              ("x := -%1.5;", "expected integer operand"),
+                              ("mut x := 1.0; x +|= 1.0;", "wrapping or saturating assignment requires integer operands"),
+                              ("x := wrapping_add(1);", "wrapping_add takes two arguments"),
+                              ("x := wrapping_neg(1, 2);", "wrapping_neg takes one argument"),
+                              ("a: u8 = 1; b: u16 = 2; x := a +% b;", "expected u8, found u16")]:
+            with self.subTest(body=body):
+                self.assertIn(message, self.invoke("f :: () { " + body + " }", "check", status=1).stderr)
 
     def test_negative_literal_first(self):
         self.invoke("""

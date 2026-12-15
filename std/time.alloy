@@ -1,11 +1,7 @@
 //! Tick counter arithmetic.
 
 /// Elapsed ticks modulo 2^32. At most one wrap between samples.
-ticks_since :: (now: u32, start: u32) -> u32 {
-    if (now >= start) { return now - start; }
-    last: u32 = 0xFFFFFFFF;
-    return (last - start) + 1 + now;
-}
+ticks_since :: (now: u32, start: u32) -> u32 { return now -% start; }
 
 /// SysTick LOAD is a 24-bit reload value, one less than the period.
 systick_reload :: (clock_hz: u32, tick_hz: u32) -> Option(u32) {

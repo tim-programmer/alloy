@@ -253,7 +253,7 @@ class Project(unittest.TestCase):
         example = repo / "examples/cortex-m0plus"
         for name in ("start.S", "m0plus.ld"):
             shutil.copy(example / name, self.root / name)
-        results = ["quotient", "remainder", "wide", "signed", "float", "atomic", "done"]
+        results = ["quotient", "remainder", "wide", "signed", "float", "atomic", "saturated", "wrapped", "done"]
         # Results go to the end of RAM through volatile stores, which the
         # optimizer keeps.
         (self.root / "main.alloy").write_text(
@@ -273,6 +273,12 @@ class Project(unittest.TestCase):
             "    atomic_add(counter, unknown(40));\n"
             "    _ := atomic_exchange(counter, atomic_load(counter) + 2);\n"
             "    reg_store(ATOMIC, atomic_load(counter));\n"
+            "    s := widen(i64, unknown(0x7FFFFFFF)) *| widen(i64, unknown(0x7FFFFFFF)) *| 4;\n"
+            "    m := widen(i64, unknown(5)) -| 0x7FFFFFFFFFFFFFFF -| 10;\n"
+            "    if (s == 0x7FFFFFFFFFFFFFFF && m == -0x7FFFFFFFFFFFFFFF - 1 &&\n"
+            "        unknown(0xFFFFFFF0) +| unknown(0x100) == 0xFFFFFFFF) { reg_store(SATURATED, 1); }\n"
+            "    w := widen(u64, unknown(0xFFFFFFFF)) *% widen(u64, unknown(0xFFFFFFFF)) +% 0xFFFFFFFF;\n"
+            "    reg_store(WRAPPED, narrow(u32, w >> 32) +% narrow(u32, w & 0xFFFFFFFF));\n"
             "    reg_store(DONE, 1);\n    }\n}\n")
         for target, model, cpu in (("thumbv6m-none-eabi", UC_CPU_ARM_CORTEX_M0, "cortex-m0plus"),
                                    ("thumbv7m-none-eabi", UC_CPU_ARM_CORTEX_M3, "cortex-m3"),
@@ -306,7 +312,8 @@ class Project(unittest.TestCase):
             if word("done"):
                 break
         self.assertEqual([word(name) for name in results],
-                         [142857, 4, 0xFFFFFFFF * 1000003 // 0xFFFFF, 50000 // 7, 1, 42, 1])
+                         [142857, 4, 0xFFFFFFFF * 1000003 // 0xFFFFF, 50000 // 7, 1, 42, 1,
+                          0xFFFFFFFF, 1])
 
     def test_validation(self):
         for body, reason in [

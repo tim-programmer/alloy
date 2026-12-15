@@ -21,11 +21,28 @@ int precedence(Text op) {
     return 7;
   if (op == "<<" || op == ">>" || op == "<<<" || op == ">>>")
     return 8;
-  if (op == "+" || op == "-")
+  if (op == "+" || op == "-" || op == "+%" || op == "-%" || op == "+|" ||
+      op == "-|")
     return 9;
-  if (op == "*" || op == "/" || op == "%")
+  if (op == "*" || op == "/" || op == "%" || op == "*%" || op == "*|")
     return 10;
   return 0;
+}
+
+// The operator that a wrapping or saturating builtin stands for. Negation
+// is "neg", as wrapping_sub is -% too.
+Text arithmetic(const Node &callee) {
+  if (callee.kind != "name")
+    return {};
+  static const std::pair<Text, Text> builtins[] = {
+      {"wrapping_add", "+%"},   {"wrapping_sub", "-%"},
+      {"wrapping_mul", "*%"},   {"wrapping_neg", "neg"},
+      {"saturating_add", "+|"}, {"saturating_sub", "-|"},
+      {"saturating_mul", "*|"}};
+  for (auto [name, op] : builtins)
+    if (callee.value == name)
+      return op;
+  return {};
 }
 
 class Parser {
@@ -306,8 +323,8 @@ class Parser {
     } else if (eat("(")) {
       left = expression();
       expect(")");
-    } else if (eat("-") || eat("~") || eat("!") || eat("*") || eat("&") ||
-               eat("#unsafe") || eat("#run")) {
+    } else if (eat("-") || eat("-%") || eat("~") || eat("!") || eat("*") ||
+               eat("&") || eat("#unsafe") || eat("#run")) {
       Text op = t.text;
       if (op == "&" && eat("mut"))
         op = "&mut";
@@ -356,6 +373,15 @@ class Parser {
                     callee == "task_cancel" || callee == "event_signal")) {
           args.erase(args.begin());
           left = node(start, "task-op", callee, std::move(args));
+        } else if (auto op = arithmetic(tree.nodes[left]); !op.empty()) {
+          // wrapping_add(a, b) is a +% b, and so on.
+          args.erase(args.begin());
+          bool negate = op == "neg";
+          if (args.size() != (negate ? 1u : 2u))
+            fail(std::string(callee) +
+                 (negate ? " takes one argument" : " takes two arguments"));
+          left = node(start, negate ? "unary" : "binary",
+                      negate ? Text("-%") : op, std::move(args));
         } else
           left = node(start, "call", {}, std::move(args));
       } else if (eat("?")) {
@@ -965,7 +991,8 @@ class Parser {
     Text op = at();
     if (eat("=") || eat("+=") || eat("-=") || eat("*=") || eat("/=") ||
         eat("%=") || eat("|=") || eat("&=") || eat("^=") || eat("<<=") ||
-        eat(">>=") || eat("<<<=") || eat(">>>=")) {
+        eat(">>=") || eat("<<<=") || eat(">>>=") || eat("+%=") || eat("-%=") ||
+        eat("*%=") || eat("+|=") || eat("-|=") || eat("*|=")) {
       Id rhs = expression();
       expect(";");
       return node(start, "assign", op, {lhs, rhs});

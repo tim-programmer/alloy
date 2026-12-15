@@ -338,8 +338,8 @@ class BorrowChecker {
     }
     if (n.kind == "slice" || n.kind == "member" || n.kind == "index" ||
         n.kind == "unary") {
-      if (n.kind == "unary" &&
-          (n.value == "!" || n.value == "-" || n.value == "~")) {
+      if (n.kind == "unary" && (n.value == "!" || n.value == "-" ||
+                                n.value == "-%" || n.value == "~")) {
         visit(loans, c[0]);
         return {};
       }
