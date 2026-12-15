@@ -1,5 +1,6 @@
 """Embedded primitives and board images."""
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -8,6 +9,8 @@ import unittest
 compiler = Path(sys.argv.pop(1)).resolve()
 root = Path(__file__).resolve().parents[1]
 m33 = "thumbv8m.main-none-eabi"
+# Windows adds .exe only to a name without an extension, such as ld.lld has.
+LLD = shutil.which("ld.lld") or "ld.lld"
 
 
 class Embedded(unittest.TestCase):
@@ -27,6 +30,7 @@ class Embedded(unittest.TestCase):
         subprocess.run([compiler, "test", path], check=True, timeout=15)
         return path.read_text()
 
+    @unittest.skipIf(sys.platform == "win32", "runs a shell script")
     def test_board(self):
         board = root / "examples/frdm-mcxn947"
         self.example("frdm-mcxn947/model.alloy")
@@ -87,7 +91,7 @@ class Embedded(unittest.TestCase):
                 subprocess.run([compiler, "object", *flags, tmp / "app.alloy", tmp / "app.o"],
                                check=True, timeout=15)
                 subprocess.run([*arm, board / start, "-o", tmp / "start.o"], check=True, timeout=15)
-                result = subprocess.run(["ld.lld", "-T", board / script, "--gc-sections",
+                result = subprocess.run([LLD, "-T", board / script, "--gc-sections",
                                          "--no-undefined", tmp / "start.o", tmp / "app.o",
                                          "-o", tmp / "app.elf"], capture_output=True, text=True, timeout=15)
                 self.assertEqual(result.returncode != 0, error is not None, result.stderr)

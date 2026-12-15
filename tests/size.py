@@ -27,8 +27,8 @@ with tempfile.TemporaryDirectory() as tmp:
     run("size", root / "math", error="ELF32")
     plan = root / "build.alloy"
     plan.write_text(f'''#run {{
-        build_flash("{board}/blink.alloy","app","{board}/flash_start.S","{board}/flash.ld");
-        build_firmware("{board}/diagnostic.alloy","ram","{board}/startup.S","{board}/ram.ld");
+        build_flash("{board.as_posix()}/blink.alloy","app","{board.as_posix()}/flash_start.S","{board.as_posix()}/flash.ld");
+        build_firmware("{board.as_posix()}/diagnostic.alloy","ram","{board.as_posix()}/startup.S","{board.as_posix()}/ram.ld");
     }}''')
     args = ["project", "--board=frdm-mcxn947", "--size"]
     dest = root / "build/alloy/frdm-mcxn947"

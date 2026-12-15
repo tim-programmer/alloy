@@ -46,9 +46,11 @@ std::string pathFromURI(StringRef uri) {
   if (path.size() >= 3 && path[2] == ':')
     path.erase(0, 1);
 #endif
+  // As the loader names files, so that an open document stands in for the
+  // file that another one imports.
   std::error_code ec;
   auto canonical = std::filesystem::weakly_canonical(path, ec);
-  return ec ? "" : canonical.generic_string();
+  return ec ? "" : canonical.string();
 }
 std::string fileURI(Text path) {
   std::string uri = "file://";

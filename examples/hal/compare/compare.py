@@ -7,6 +7,7 @@ HAL operation at -O2 makes the same accesses, is no larger and calls nothing.
 """
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -19,6 +20,8 @@ operations = ["pulse", "receive", "fault", "write", "step"]
 
 
 def run(*command, **options):
+    # Windows adds .exe only to a name without an extension, such as ld.lld has.
+    command = [shutil.which(command[0]) or command[0], *command[1:]]
     return subprocess.run(list(map(str, command)), check=True, capture_output=True,
                           timeout=60, **options).stdout
 

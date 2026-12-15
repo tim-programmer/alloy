@@ -275,19 +275,28 @@ A :: #run adjust();
         self.assertNotIn("sum_squares", result.stdout)
 
     def test_runtime_symbol_collision(self):
-        # The assertion makes the runner declare write and _Exit first.
-        self.invoke("""#foreign "C" {
-    write :: (fd: i32, data: *u8, count: usize) -> isize;
-    _Exit :: (status: i32);
-}
-#test calls :: () {
+        # The assertion makes the runner declare the functions it reports with
+        # first: write and _Exit, or on Windows GetStdHandle and ExitProcess.
+        if sys.platform == "win32":
+            handle, stop = "GetStdHandle(-12) != null", "ExitProcess(3)"
+            declarations = "GetStdHandle :: (which: i32) -> *u8;\n    ExitProcess :: (status: u32);"
+            failing = '#foreign "C" { GetStdHandle :: (which: i32) -> *u8; }\n' \
+                      "#test fails :: () { #assert(#unsafe GetStdHandle(-12) == null); }"
+        else:
+            handle, stop = "write(1, null, 0) == 0", "_Exit(3)"
+            declarations = "write :: (fd: i32, data: *u8, count: usize) -> isize;\n    _Exit :: (status: i32);"
+            failing = '#foreign "C" { write :: (fd: i32, data: *u8, count: usize) -> isize; }\n' \
+                      "#test fails :: () { #assert(#unsafe write(1, null, 0) == 1); }"
+        self.invoke(f"""#foreign "C" {{
+    {declarations}
+}}
+#test calls :: () {{
     x := 1;
     #assert(x == 1);
-    #assert(#unsafe write(1, null, 0) == 0);
-    if (x == 2) { #unsafe _Exit(3); }
-}""")
-        result = self.invoke("""#foreign "C" { write :: (fd: i32, data: *u8, count: usize) -> isize; }
-#test fails :: () { #assert(#unsafe write(1, null, 0) == 1); }""", status=1)
+    #assert(#unsafe {handle});
+    if (x == 2) {{ #unsafe {stop}; }}
+}}""")
+        result = self.invoke(failing, status=1)
         self.assertIn("assertion failed", result.stderr)
 
     def test_large_arrays(self):

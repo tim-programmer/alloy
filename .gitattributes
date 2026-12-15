@@ -1,0 +1,3 @@
+# Every text file has LF line endings, also in a checkout on Windows: lockfiles
+# hash the files, and the formatter and the tests compare text.
+* text=auto eol=lf

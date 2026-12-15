@@ -72,9 +72,13 @@ class Project(unittest.TestCase):
         result = subprocess.run(args, text=True, capture_output=True, timeout=60)
         self.assertEqual(result.returncode, 0, result)
         self.assertIn("cache miss object lib.alloy", result.stdout)
-        library = self.root / "liblookup.so"
-        subprocess.run(["clang", "-shared", self.dest / "host/lib.o", "-o", library], check=True, timeout=30)
-        self.assertIn("T lookup", subprocess.check_output(["nm", "-D", library], text=True))
+        if sys.platform == "win32":
+            # A DLL exports only what is marked for it, so read the object.
+            self.assertIn(" T lookup", subprocess.check_output(["llvm-nm", self.dest / "host/lib.o"], text=True))
+        else:
+            library = self.root / "liblookup.so"
+            subprocess.run(["clang", "-shared", self.dest / "host/lib.o", "-o", library], check=True, timeout=30)
+            self.assertIn("T lookup", subprocess.check_output(["nm", "-D", library], text=True))
         result = subprocess.run(args, text=True, capture_output=True, timeout=60)
         self.assertIn("cache hit  object lib.alloy", result.stdout)
 

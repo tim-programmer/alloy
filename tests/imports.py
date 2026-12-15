@@ -6,6 +6,12 @@ import tempfile
 import unittest
 
 compiler = sys.argv.pop(1)
+windows = sys.platform == "win32"
+
+
+def trapped(code):
+    """Whether a program stopped at a trap: by a signal, or on Windows by an exception."""
+    return code < 0 or code >= 0xC0000000
 example = Path(__file__).resolve().parents[1] / "examples/interop"
 shared = Path(__file__).resolve().parents[1] / "examples/shared-state"
 targets = ("thumbv6m-none-eabi", "thumbv7em-none-eabi", "thumbv7m-none-eabi", "thumbv8m.base-none-eabi",
@@ -285,9 +291,9 @@ view :: (p: *mut u8) -> *u8 { return p; }
             # The checks that remain at run time stop the program.
             for bounds in ("0..unknown(-1)", "unknown(3)..2"):
                 self.invoke("build", program(f"return narrow(i32, (#unsafe values()[{bounds}]).len);"), out, root / "api.c")
-                self.assertLess(subprocess.run([out], timeout=5).returncode, 0, bounds)
+                self.assertTrue(trapped(subprocess.run([out], timeout=5).returncode), bounds)
             self.invoke("build", program("return narrow(i32, (#unsafe nothing()[0..unknown(1)]).len);"), out, root / "api.c")
-            self.assertLess(subprocess.run([out], timeout=5).returncode, 0)
+            self.assertTrue(trapped(subprocess.run([out], timeout=5).returncode))
             for body, error in [("_ := values()[0..4];", "slicing a raw pointer requires #unsafe"),
                                 ("_ := #unsafe values()[0..];", "slicing a raw pointer requires an end"),
                                 ("_ := #unsafe values()[mut 0..4];", "mutable slice requires a writable pointer"),
@@ -324,12 +330,17 @@ view :: (p: *mut u8) -> *u8 { return p; }
                 with self.subTest(options=options):
                     obj = root / "lib.o"
                     self.invoke("object", *options, root / "lib.alloy", obj)
-                    self.assertEqual(obj.read_bytes()[16:18], b"\x01\x00")  # ET_REL
-                    library = root / "libreading.so"
-                    subprocess.run(["clang", "-shared", obj, "-o", library], check=True, timeout=30)
                     program = root / "use"
-                    subprocess.run(["clang", root / "use.c", library, "-Wl,-rpath," + tmp, "-o", program],
-                                   check=True, timeout=30)
+                    if windows:
+                        # A COFF object for x86-64, which a program links as it is.
+                        self.assertEqual(obj.read_bytes()[:2], b"\x64\x86")
+                        subprocess.run(["clang", root / "use.c", obj, "-o", program], check=True, timeout=30)
+                    else:
+                        self.assertEqual(obj.read_bytes()[16:18], b"\x01\x00")  # ET_REL
+                        library = root / "libreading.so"
+                        subprocess.run(["clang", "-shared", obj, "-o", library], check=True, timeout=30)
+                        subprocess.run(["clang", root / "use.c", library, "-Wl,-rpath," + tmp, "-o", program],
+                                       check=True, timeout=30)
                     self.assertEqual(subprocess.run([program], timeout=5).returncode, 0)
             # Also a program of its own, whose main C calls.
             (root / "main.alloy").write_text("main :: () -> i32 { return 3; }\n")

@@ -77,11 +77,13 @@ class Targets(unittest.TestCase):
                         text = sections(obj)
                         self.assertNotIn(".note.GNU-stack", text)
                         self.assertIn(".stack_sizes", text)
-            # Programs on the computer still ask for a stack that is not executable.
-            result = subprocess.run([compiler, "object", "-", obj], input=sample, text=True,
-                                    capture_output=True, timeout=15)
-            self.assertEqual(result.returncode, 0, result)
-            self.assertIn(".note.GNU-stack", sections(obj))
+            # Programs on the computer still ask for a stack that is not
+            # executable, where the computer reads ELF.
+            if sys.platform != "win32":
+                result = subprocess.run([compiler, "object", "-", obj], input=sample, text=True,
+                                        capture_output=True, timeout=15)
+                self.assertEqual(result.returncode, 0, result)
+                self.assertIn(".note.GNU-stack", sections(obj))
             archive = folder / "runtime.a"
             subprocess.run([compiler, "runtime", "--target=thumbv8m.main-none-eabi", archive],
                            check=True, timeout=120)
@@ -219,6 +221,7 @@ class Targets(unittest.TestCase):
             self.assertIn(b"".join((i*i).to_bytes(4, "little") for i in range(16)),
                           obj.read_bytes())
 
+    @unittest.skipIf(sys.platform == "win32", "runs a shell script")
     def test_ram_image(self):
         board = Path(__file__).resolve().parents[1] / "examples/frdm-mcxn947"
         with tempfile.TemporaryDirectory() as tmp:

@@ -10,6 +10,8 @@ import unittest
 
 compiler = Path(sys.argv.pop(1)).resolve()
 repo = Path(__file__).resolve().parents[1]
+# Windows adds .exe only to a name without an extension, such as ld.lld has.
+LLD = shutil.which("ld.lld") or "ld.lld"
 m33 = "thumbv8m.main-none-eabi"
 arm = ["--target=" + m33, "-mcpu=cortex-m33", "-mfloat-abi=soft"]
 riscv = ["--target=riscv32-unknown-elf", "-march=rv32im", "-mabi=ilp32"]
@@ -99,7 +101,7 @@ class Stack(unittest.TestCase):
             sizes = [level, "-ffreestanding", "-fstack-size-section", *([] if vectors else ["-DNO_VECTORS"])] if name == "a.c" else []
             subprocess.run(["clang", *flags, *sizes, "-c", name, "-o", name + ".o"],
                            cwd=self.root, check=True)
-        subprocess.run(["ld.lld", "a.c.o", "b.s.o", "-o", "a.elf", "--defsym=memcpy=leaf", "--defsym=memset=leaf",
+        subprocess.run([LLD, "a.c.o", "b.s.o", "-o", "a.elf", "--defsym=memcpy=leaf", "--defsym=memset=leaf",
                         "--defsym=__aeabi_memcpy=leaf", "--defsym=__aeabi_memcpy4=leaf"], cwd=self.root, check=True)
         path = self.root / "a.json"
         path.unlink(missing_ok=True)

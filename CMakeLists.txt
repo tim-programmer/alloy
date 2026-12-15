@@ -76,6 +76,9 @@ endif()
 # are UTF-8.
 if(MSVC)
   target_compile_options(alloyc PRIVATE /bigobj /utf-8)
+  # The 8 MB that Linux gives, for the nesting that the parser allows. Windows
+  # gives 1 MB.
+  target_link_options(alloyc PRIVATE /STACK:8388608)
 endif()
 # Some versions of GCC, such as that of Ubuntu, lose track of the width of an
 # inlined llvm::APInt when optimizing and warn of freeing a small value. Alloy

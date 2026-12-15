@@ -227,8 +227,8 @@ read :: () -> u16 { return #unsafe reg_load(EARLY_INHERIT) & EARLY_INHERIT_MID_M
         for text in ["Ctrl", "CTRL"]:
             line = next(i for i, l in enumerate(lines, 1) if f">{text}<" in l)
             column = lines[line - 1].index(text) + 1
-            self.assertIn(f"{self.root}/device.svd:{line}:{column}: note: generated from this input", error)
-        self.assertIn(f"{self.root}/main.alloy:3:9: note: called from here", error)
+            self.assertIn(f"{self.root / 'device.svd'}:{line}:{column}: note: generated from this input", error)
+        self.assertIn(f"{self.root / 'main.alloy'}:3:9: note: called from here", error)
         error = self.invoke(['"BASE", ["FLAGS", "FLAGS"], 0'], error="duplicate declaration")
         self.assertIn("previous declaration is here", error)
         # Both fields are shown for an overlap.

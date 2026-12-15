@@ -206,7 +206,9 @@ class Project {
             (c == '$' && next == '$')) {
           name += next;
           ++i;
-        } else if (c == ' ' || c == '\n' || (c == '\\' && next == '\n')) {
+        } else if (c == ' ' || c == '\n' || c == '\r' ||
+                   (c == '\\' && (next == '\n' || next == '\r'))) {
+          // Lines end in CR LF on Windows.
           if (!name.empty() && name != source)
             files.read.push_back(name);
           name.clear();

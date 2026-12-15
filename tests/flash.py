@@ -15,6 +15,18 @@ board = "--board=frdm-mcxn947"
 probe = "--probe=ALLOY_TEST_NO_HARDWARE"
 
 
+def program(path, text):
+    """Writes a Python script that runs as a program, and gives the path that runs it.
+    Windows runs no script by itself, so there a .cmd file starts it."""
+    path.write_text(text)
+    path.chmod(0o755)
+    if sys.platform != "win32":
+        return path
+    wrapper = path.with_suffix(".cmd")
+    wrapper.write_text(f'@"{sys.executable}" "{path}" %*\n')
+    return wrapper
+
+
 class Flash(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(prefix="alloy flash ")
@@ -26,8 +38,7 @@ class Flash(unittest.TestCase):
         shutil.copytree(repo / "examples", self.root / "examples", ignore=shutil.ignore_patterns("build", "kernel"))
         shutil.copytree(repo / "std", self.root / "std")
         self.log = self.root / "log"
-        self.tool = self.root / "LinkServer"
-        self.tool.write_text("""#!/usr/bin/env python3
+        self.tool = program(self.root / "LinkServer", """#!/usr/bin/env python3
 import json, os, sys
 from pathlib import Path
 args = sys.argv[1:]
@@ -38,7 +49,6 @@ if args[0] == "flash":
 if os.environ.get("FAIL") in args:
     sys.exit(1)
 """)
-        self.tool.chmod(0o755)
 
     def invoke(self, *args, failure="", error=None):
         env = dict(os.environ, ALLOY_LINKSERVER=str(self.tool), FAIL=failure)

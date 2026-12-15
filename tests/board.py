@@ -22,6 +22,18 @@ board = "--board=frdm-mcxn947"
 MAGIC = 0x414C4C59
 PASS = {0: 1, 4: MAGIC}
 
+
+def program(path, text):
+    """Writes a Python script that runs as a program, and gives the path that runs it.
+    Windows runs no script by itself, so there a .cmd file starts it."""
+    path.write_text(text)
+    path.chmod(0o755)
+    if sys.platform != "win32":
+        return path
+    wrapper = path.with_suffix(".cmd")
+    wrapper.write_text(f'@"{sys.executable}" "{path}" %*\n')
+    return wrapper
+
 SERVER = r'''#!/usr/bin/env python3
 import json, os, re, socket, sys
 args = sys.argv[1:]
@@ -124,9 +136,7 @@ class Board(unittest.TestCase):
         self.log = Path(tmp.name) / "log"
         self.temporary = Path(tmp.name) / "tmp"
         self.temporary.mkdir()
-        self.tool = Path(tmp.name) / "LinkServer"
-        self.tool.write_text(SERVER)
-        self.tool.chmod(0o755)
+        self.tool = program(Path(tmp.name) / "LinkServer", SERVER)
 
     def run_tests(self, source, outcomes, code=0, mode="", args=(), inputs=()):
         self.log.write_text("")
@@ -245,8 +255,12 @@ class Board(unittest.TestCase):
         # A server that never answers does not stay behind.
         _, err, log = self.run_tests(source, [], code=2, mode="mute")
         self.assertIn("the board does not answer", err)
-        with self.assertRaises(ProcessLookupError):
-            os.kill(log[1], 0)
+        if sys.platform == "win32":
+            # The compiler stops the .cmd file, which leaves the script running.
+            os.kill(log[1], 9)
+        else:
+            with self.assertRaises(ProcessLookupError):
+                os.kill(log[1], 0)
         # Nothing is started for a file without tests or with errors.
         out, _, log = self.run_tests("f :: () {}", [])
         self.assertEqual((out, log), ("0 passed, 0 failed\n", []))

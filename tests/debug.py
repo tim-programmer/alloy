@@ -53,8 +53,8 @@ main :: () -> i32 {
     target = "thumbv8m.main-none-eabi"
     plan = root / "build.alloy"
     plan.write_text(f'''#run {{
-        build_firmware("{board}/diagnostic.alloy", "demo",
-                       "{board}/startup.S", "{board}/ram.ld");
+        build_firmware("{board.as_posix()}/diagnostic.alloy", "demo",
+                       "{board.as_posix()}/startup.S", "{board.as_posix()}/ram.ld");
     }}''')
     run(compiler, "project", "--target=" + target, "-g", plan)
     image = root / "build/alloy" / target / "demo.elf"

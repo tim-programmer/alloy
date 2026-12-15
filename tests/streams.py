@@ -49,8 +49,8 @@ class Streams(Base):
     def test_serial_port(self):
         """Any SerialPort works as a stream, and its faults become errors."""
         self.passes(f"""
-#import "{repo}/std/io.alloy";
-#import "{repo}/examples/hal/sim.alloy";
+#import "{repo.as_posix()}/std/io.alloy";
+#import "{repo.as_posix()}/examples/hal/sim.alloy";
 #insert serial_poll_read(SimSerial) as sim_poll_read;
 #insert serial_poll_write(SimSerial) as sim_poll_write;
 #impl ByteSource for SimSerial {{ poll_read = sim_poll_read; }}
@@ -70,7 +70,7 @@ next :: (port: &mut SimSerial) -> u32 {{
 
     def test_codes(self):
         self.passes(f"""
-#import "{repo}/std/io.alloy";
+#import "{repo.as_posix()}/std/io.alloy";
 class :: (code: u32) -> u32 {{
     match (read_result(code)) {{ .Byte(b) => {{ return widen(u32, b); }}, .WouldBlock => {{ return 1000; }}, .Failed => {{ return 2000; }}, }}
 }}
@@ -115,8 +115,8 @@ def literal(data):
 
 
 IMPORTS = f"""
-#import "{repo}/std/frame.alloy";
-#import "{repo}/examples/telemetry/script.alloy";
+#import "{repo.as_posix()}/std/frame.alloy";
+#import "{repo.as_posix()}/examples/telemetry/script.alloy";
 """
 
 
@@ -321,7 +321,7 @@ f :: () { mut d := frame_decoder(); p := frame_payload(&d); frame_add(&mut d, 1)
     def test_checksum_pieces(self):
         data = bytes(range(0, 250, 3))
         self.passes(f"""
-#import "{repo}/std/crc.alloy";
+#import "{repo.as_posix()}/std/crc.alloy";
 #test pieces :: () {{
     data: [{len(data)}]u8 = {literal(data)};
     mut state := crc32_start();

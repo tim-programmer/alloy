@@ -3,6 +3,7 @@ import html
 import json
 import os
 from pathlib import Path
+import posixpath
 import random
 import re
 import shutil
@@ -229,13 +230,13 @@ class Lint(Base):
 
 class Doc(Base):
     def pages(self, root):
-        return {str(p.relative_to(root)): p.read_text() for p in sorted(root.rglob("*")) if p.is_file()}
+        return {p.relative_to(root).as_posix(): p.read_text() for p in sorted(root.rglob("*")) if p.is_file()}
 
     def check_links(self, pages):
         for name, text in pages.items():
             for target in re.findall(r'href="([^"]*)"', text):
                 path, _, anchor = target.partition("#")
-                page = os.path.normpath(os.path.join(os.path.dirname(name), path)) if path else name
+                page = posixpath.normpath(posixpath.join(posixpath.dirname(name), path)) if path else name
                 self.assertIn(page, pages, (name, target))
                 if anchor:
                     self.assertIn(f'id="{anchor}"', pages[page], (name, target))
