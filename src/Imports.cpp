@@ -202,8 +202,17 @@ class Bindings {
     case CXType_IncompleteArray:
       return fail(use == Use::Field ? "a flexible array member"
                                     : "an array without a length");
-    case CXType_Enum:
-      return fail("an enum");
+    case CXType_Enum: {
+      // Compilers agree on how to pass one, but not on its size in memory. GCC
+      // makes it as small as it can on Arm, and Clang does not.
+      if (use != Use::Value)
+        return fail("an enum");
+      auto decl = clang_getCursorDefinition(clang_getTypeDeclaration(t));
+      if (clang_Cursor_isNull(decl))
+        return fail("an enum without a definition here");
+      auto integer = clang_getEnumDeclIntegerType(decl);
+      return convert(integer, use, uses, why);
+    }
     default:
       break;
     }
@@ -746,7 +755,8 @@ class MacroReader {
         "#define alloyc_expand(...) alloyc_quote(__VA_ARGS__)\n"
         "static const char alloyc_text[] = alloyc_expand(" +
         name + ");\nstatic const char alloyc_call[] = alloyc_expand(" + name +
-        " ());\n#endif\n";
+        " ());\n#else\nstatic const __typeof__((" + name +
+        ")) alloyc_value = (" + name + ");\n#endif\n";
     auto file = (header.path.parent_path() / "alloy-macro.c").string();
     CXUnsavedFile source{file.c_str(), code.c_str(),
                          static_cast<unsigned long>(code.size())};
@@ -793,9 +803,22 @@ class MacroReader {
           return CXChildVisit_Continue;
         },
         &found);
-    if (clang_Cursor_isNull(found.text))
-      return {Macro::Undefined};
     Macro out{Macro::Other};
+    if (clang_Cursor_isNull(found.text)) {
+      // Only a member of an enum is a constant without being a macro.
+      if (!clang_Cursor_isNull(found.value))
+        clang_visitChildren(
+            found.value,
+            [](CXCursor c, CXCursor, CXClientData data) {
+              static_cast<Macro *>(data)->enumerator |=
+                  clang_getCursorKind(clang_getCursorReferenced(c)) ==
+                  CXCursor_EnumConstantDecl;
+              return CXChildVisit_Recurse;
+            },
+            &out);
+      if (!out.enumerator)
+        return {Macro::Undefined};
+    }
     auto type = clang_getCanonicalType(clang_getCursorType(found.value));
     bool integer = type.kind == CXType_Enum ||
                    (type.kind >= CXType_Bool && type.kind <= CXType_LongLong);
@@ -824,8 +847,8 @@ class MacroReader {
       }
       return out;
     };
-    if (out.kind == Macro::Other && text(found.text) == name &&
-        text(found.call) != name + " ()")
+    if (out.kind == Macro::Other && !out.enumerator &&
+        text(found.text) == name && text(found.call) != name + " ()")
       out.kind = Macro::Function;
     return out;
   }
@@ -863,7 +886,12 @@ public:
       if (out.kind == Macro::Undefined) {
         out = macro;
         first = path;
-      } else if (macro != out && out.conflict.empty()) {
+        continue;
+      }
+      // An enum in one header and a macro in the other can agree.
+      out.enumerator &= macro.enumerator;
+      if ((macro.kind != out.kind || macro.text() != out.text()) &&
+          out.conflict.empty()) {
         auto describe = [](const Macro &m, const fs::path &path) {
           return (m.kind == Macro::Integer ? m.text() : "no integer constant") +
                  " in " + path.filename().string();
@@ -962,15 +990,17 @@ class Loader {
   std::set<fs::path> active, loaded;
   Shared shared;
   // The #c_import of each module that comes from a header.
-  std::map<unsigned, Text> cSites;
+  std::map<unsigned, Text> &cSites = merged.headers.sites;
   // For each header, the structs that only have a name in Alloy.
   std::map<unsigned, std::map<std::string, std::string>> places;
   std::map<std::string, std::string> aliases;
   // Functions that cannot be imported, and those of them that only headers of
   // the system declare.
-  std::set<std::string> cMissing, systemMissing;
+  std::set<std::string, std::less<>> &cMissing = merged.headers.missing,
+                                     &systemMissing =
+                                         merged.headers.systemMissing;
   // Modules with the declarations of headers of the system.
-  std::set<unsigned> systemModules;
+  std::set<unsigned> &systemModules = merged.headers.system;
   std::shared_ptr<MacroReader> macros;
   Tree merged;
   fs::path entryDir;
@@ -1445,80 +1475,6 @@ class Loader {
     });
   }
 
-  // An Alloy function that a header declares replaces the prototype, and the
-  // checker compares the two. The many functions of the system give way to
-  // whatever else has their name, unless it is exported like them.
-  void pair() {
-    std::map<Text, Id> definitions, elsewhere;
-    for (Id item : items) {
-      auto &n = merged.nodes[item];
-      // The object of a module has the function, so C calls keep the prototype.
-      if (n.kind == "function" && n.elsewhere && n.exported)
-        elsewhere.emplace(n.symbol, item);
-      else if (n.kind == "function")
-        definitions.emplace(n.value, item);
-      if (n.kind == "unsafe")
-        for (Id fn : n.children)
-          definitions.emplace(merged.nodes[fn].value, fn);
-    }
-    std::set<Text> taken, compared;
-    for (Id item : items) {
-      auto &n = merged.nodes[item];
-      if (n.kind == "unsafe" ||
-          (n.kind == "foreign" && !systemModules.contains(n.module)))
-        for (Id fn : n.children)
-          taken.insert(merged.nodes[fn].value);
-      else if (n.kind == "insert" || n.kind == "test")
-        // #insert f(u8) as name;
-        taken.insert(merged.nodes[n.children.back()].value);
-      else if (n.kind != "foreign")
-        taken.insert(n.value);
-    }
-    auto exported = [&](Text name) {
-      auto it = definitions.find(name);
-      return it != definitions.end() && merged.nodes[it->second].exported;
-    };
-    std::vector<Node> checks;
-    for (Id item : items) {
-      auto &block = merged.nodes[item];
-      if (block.kind != "foreign" || !cSites.contains(block.module))
-        continue;
-      std::vector<Id> kept;
-      for (Id fn : block.children) {
-        auto name = merged.nodes[fn].value;
-        // The definition of an exported function is compared once.
-        if (systemModules.contains(block.module) &&
-            !(exported(name) ? compared : taken).insert(name).second)
-          continue;
-        if (auto it = elsewhere.find(merged.nodes[fn].value);
-            it != elsewhere.end())
-          checks.push_back({"prototype-check",
-                            merged.nodes[it->second].value,
-                            cSites.at(block.module),
-                            {fn}});
-        if (definitions.contains(merged.nodes[fn].value))
-          checks.push_back({"prototype-check",
-                            merged.nodes[fn].value,
-                            cSites.at(block.module),
-                            {fn}});
-        else
-          kept.push_back(fn);
-      }
-      block.children = std::move(kept);
-    }
-    for (auto &check : checks) {
-      items.push_back(merged.nodes.size());
-      merged.nodes.push_back(std::move(check));
-    }
-    for (auto &[name, id] : definitions)
-      if (auto it = merged.unavailable.find(name);
-          it != merged.unavailable.end() &&
-          (cMissing.contains(it->first) ||
-           (systemMissing.contains(it->first) && merged.nodes[id].exported)))
-        diag.error(merged.nodes[id].value, "cannot check " + std::string(name) +
-                                               " against its C prototype. " +
-                                               it->second);
-  }
   // Typedef names of imported structs, which must not name anything else.
   void alias() {
     std::map<std::string_view, Id> declared;
@@ -1561,7 +1517,7 @@ public:
       separate(file);
     if (!diag.errors) {
       yield();
-      pair();
+      pairPrototypes(merged, items, 0, diag);
       alias();
     }
     merged.root = merged.nodes.size();
@@ -1624,6 +1580,98 @@ public:
 std::vector<std::string> separateModules(Tree tree, Text path, Target target,
                                          Diagnostics &diag) {
   return Loader(diag, target, {}).separateModules(std::move(tree), path);
+}
+// The many functions of the system give way to whatever else has their name,
+// unless it is exported like them.
+void pairPrototypes(Tree &tree, std::vector<Id> &items, Id first,
+                    Diagnostics &diag) {
+  auto &c = tree.headers;
+  // Loader::separate has compared the exports that are written in files.
+  std::map<Text, Id> exports;
+  for (Id item : items) {
+    auto &n = tree.nodes[item];
+    if (!first || n.kind != "function" || !n.exported)
+      continue;
+    auto [it, fresh] = exports.emplace(n.elsewhere ? n.symbol : n.value, item);
+    auto &other = tree.nodes[it->second];
+    if (fresh || (!n.elsewhere && !other.elsewhere))
+      continue;
+    diag.error(n.value, "duplicate declaration of '" + std::string(it->first) +
+                            "', which another module exports as well");
+    diag.previous(other.value);
+  }
+  std::map<Text, Id> definitions, elsewhere;
+  for (Id item : items) {
+    if (item < first)
+      continue;
+    auto &n = tree.nodes[item];
+    // The object of a module has the function, so C calls keep the prototype.
+    if (n.kind == "function" && n.elsewhere && n.exported)
+      elsewhere.emplace(n.symbol, item);
+    else if (n.kind == "function")
+      definitions.emplace(n.value, item);
+    if (n.kind == "unsafe")
+      for (Id fn : n.children)
+        definitions.emplace(tree.nodes[fn].value, fn);
+  }
+  std::set<Text> taken, compared;
+  for (Id item : items) {
+    if (item < first)
+      continue;
+    auto &n = tree.nodes[item];
+    if (n.kind == "unsafe" ||
+        (n.kind == "foreign" && !c.system.contains(n.module)))
+      for (Id fn : n.children)
+        taken.insert(tree.nodes[fn].value);
+    else if (n.kind == "insert" || n.kind == "test")
+      // #insert f(u8) as name;
+      taken.insert(tree.nodes[n.children.back()].value);
+    else if (n.kind != "foreign")
+      taken.insert(n.value);
+  }
+  auto exported = [&](Text name) {
+    auto it = definitions.find(name);
+    return it != definitions.end() && tree.nodes[it->second].exported;
+  };
+  std::vector<Node> checks;
+  for (Id item : items) {
+    auto &block = tree.nodes[item];
+    if (block.kind != "foreign" || !c.sites.contains(block.module))
+      continue;
+    std::vector<Id> kept;
+    for (Id fn : block.children) {
+      auto name = tree.nodes[fn].value;
+      // The definition of an exported function is compared once.
+      if (c.system.contains(block.module) &&
+          !(exported(name) ? compared : taken).insert(name).second)
+        continue;
+      if (auto it = elsewhere.find(tree.nodes[fn].value); it != elsewhere.end())
+        checks.push_back({"prototype-check",
+                          tree.nodes[it->second].value,
+                          c.sites.at(block.module),
+                          {fn}});
+      if (definitions.contains(tree.nodes[fn].value))
+        checks.push_back({"prototype-check",
+                          tree.nodes[fn].value,
+                          c.sites.at(block.module),
+                          {fn}});
+      else
+        kept.push_back(fn);
+    }
+    block.children = std::move(kept);
+  }
+  for (auto &check : checks) {
+    items.push_back(tree.nodes.size());
+    tree.nodes.push_back(std::move(check));
+  }
+  for (auto &[name, id] : definitions)
+    if (auto it = tree.unavailable.find(name);
+        it != tree.unavailable.end() &&
+        (c.missing.contains(it->first) ||
+         (c.systemMissing.contains(it->first) && tree.nodes[id].exported)))
+      diag.error(tree.nodes[id].value, "cannot check " + std::string(name) +
+                                           " against its C prototype. " +
+                                           it->second);
 }
 Tree loadImports(Tree tree, Text path, Target target, Diagnostics &diag,
                  const std::vector<std::string> &cOptions) {

@@ -330,6 +330,128 @@ int32_t scale(fine_t *state, int16_t sample, const int16_t *table);
             main.write_text('#import "part.alloy";\n')
             self.assertIn("cannot read import part.alloy", self.invoke("check", *options, main, status=1))
 
+    def test_enums(self):
+        """C functions take and return enums by value, as the integer that Clang gives them."""
+        header = """
+#include <stdint.h>
+typedef enum { OK_STATUS = 0, BAD_STATUS = -1 } status_t;
+enum colour { RED, GREEN };
+enum large { LOW_PART, HIGH_PART = 1LL << 40 };
+typedef status_t (*handler_t)(enum colour c);
+struct hooks { handler_t handler; };
+status_t give_status(int32_t x);
+int32_t take_colour(enum colour c, status_t s);
+enum large give_large(enum large x);
+status_t run_hook(const struct hooks *h, enum colour c);
+status_t from_alloy(status_t s);
+void fill_status(status_t *s);
+enum colour *find_colour(void);
+enum later;
+void take_later(enum later *x);
+void pass_later(enum later x);
+enum early;
+enum early give_early(enum early x);
+enum early { EARLIEST = -2 };
+"""
+        driver = """
+#include "api.h"
+status_t give_status(int32_t x) { return x ? BAD_STATUS : OK_STATUS; }
+int32_t take_colour(enum colour c, status_t s) { return c == GREEN && s == BAD_STATUS ? 5 : 0; }
+enum early give_early(enum early x) { return x == EARLIEST ? 0 : EARLIEST; }
+enum large give_large(enum large x) { return x == HIGH_PART ? LOW_PART : HIGH_PART; }
+status_t run_hook(const struct hooks *h, enum colour c) { return from_alloy(h->handler(c)); }
+"""
+        # An enum without negative members is an int on Windows, where the target of Clang says so.
+        source = """#c_import "api.h";
+#run { if (PLAIN) { #insert "colour :: (x: i32) -> i32 { return x; }"; } else { #insert "colour :: (x: i32) -> u32 { return wrap(u32, x); }"; } }
+hook :: (c: KIND) -> i32 { if (c == 1) { return -1; } return 0; }
+#export from_alloy :: (s: i32) -> i32 { return s * 1; }
+main :: () -> i32 {
+    h := hooks.{&hook};
+    #unsafe {
+        if (give_status(1) != -1 || give_status(0) != 0) { return 1; }
+        if (take_colour(colour(1), -1) != 5) { return 2; }
+        if (wrap(i64, give_large(0)) != 1 << 40) { return 3; }
+        if (give_early(-2) != 0 || give_early(0) != -2) { return 5; }
+        if (run_hook(&h, 1) != -1 || run_hook(&h, 0) != 0) { return 4; }
+    }
+    return 0;
+}
+"""
+        windows = sys.platform == "win32"
+        source = source.replace("PLAIN", str(windows).lower()).replace("KIND", "i32" if windows else "u32")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "api.h").write_text(header)
+            (root / "api.c").write_text(driver)
+            main = root / "main.alloy"
+            main.write_text(source)
+            self.invoke("build", main, root / "program", root / "api.c")
+            self.assertEqual(subprocess.run([root / "program"], timeout=30).returncode, 0)
+            main.write_text(source.replace(str(windows).lower(), "false").replace("c: i32", "c: u32"))
+            for target in targets:
+                self.invoke("object", "--target=" + target, main, root / "main.o")
+            for code, message in (
+                    ("f :: () { #unsafe fill_status(null); }", "parameter 1 points to an enum"),
+                    ("f :: () { _ := #unsafe find_colour(); }", "its result points to an enum"),
+                    ("f :: () { #unsafe take_later(null); }", "parameter 1 points to an enum"),
+                    ("f :: () { #unsafe pass_later(0); }", "parameter 1 is an enum without a definition here"),
+                    ("#export from_alloy :: (s: u8) -> i32 { return 0; }",
+                     "parameter 1 of from_alloy is u8, but in its C prototype i32")):
+                main.write_text('#c_import "api.h";\n' + code + "\n")
+                with self.subTest(code=code):
+                    self.assertIn(message, self.invoke("check", main, status=1))
+
+    def test_generated_exports(self):
+        """A generated function replaces the C prototype like a written one, and is compared with it."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "api.h").write_text("#include <stdint.h>\nint32_t twice(int32_t x);\nint32_t other(int32_t x);\n"
+                                        "int32_t vary(int32_t x, ...);\n")
+            (root / "system.h").write_text("#include <stdlib.h>\n")
+            (root / "api.c").write_text('#include "api.h"\nint32_t other(int32_t x) { return twice(x) + 1; }\n')
+            main = root / "main.alloy"
+            good = '#insert syntax("#export twice :: (x: i32) -> i32 { return x * 2; }");'
+            main.write_text('#c_import "api.h";\n#run { if (c_defined("INT32_MAX")) { ' + good + " } }\n"
+                            "main :: () -> i32 { return twice(1) + #unsafe other(2); }\n")
+            self.invoke("build", main, root / "program", root / "api.c")
+            self.assertEqual(subprocess.run([root / "program"], timeout=30).returncode, 7)
+            for target in targets:
+                self.invoke("object", "--target=" + target, main, root / "main.o")
+                self.assertIn(b"twice", (root / "main.o").read_bytes())
+            # Generators still see the prototype, also after it has been replaced.
+            main.write_text('#c_import "api.h";\n#run { ' + good + ' }\n#run { #assert(decl("twice").kind == "prototype"); }\n')
+            self.invoke("check", main)
+            # The system gives way to other names, as it does to written ones.
+            main.write_text('#c_import "system.h";\n#run { #insert "labs :: (x: u8) -> u8 { return x; } abs: u8 : 3;"; }\n'
+                            "f :: () -> u8 { return labs(abs); }\n")
+            self.invoke("check", main)
+            # A module that is imported by name keeps its function in its own object.
+            (root / "part.alloy").write_text('#c_import "api.h";\n#run { ' + good + " }\n")
+            main.write_text('#import part;\n#c_import "api.h";\nf :: () -> i32 { return part.twice(1); }\n')
+            self.invoke("check", main)
+            # Two objects cannot both have it.
+            for other in ("#run { " + good + " }", "#export twice :: (x: i32) -> i32 { return x; }"):
+                (root / "second.alloy").write_text('#c_import "api.h";\n' + other + "\n")
+                for imports in ("#import part; #import second;", "#import second; #import part;"):
+                    main.write_text(imports + "\nf :: () -> i32 { return part.twice(1) + second.twice(1); }\n")
+                    self.assertIn("duplicate declaration of 'twice', which another module exports as well",
+                                  self.invoke("check", main, status=1))
+            for header, code, message in (
+                    ("api.h", "#export twice :: (x: i32) -> i64 { return 1; }", "twice returns i64, but its C prototype i32"),
+                    ("api.h", "#export twice :: () -> i32 { return 1; }", "twice takes 0 parameters, but its C prototype 1"),
+                    ("api.h", "twice :: (x: i32) -> i32 { return x; }", "twice needs #export, since a C header declares it"),
+                    ("api.h", "#export vary :: (x: i32) -> i32 { return x; }",
+                     "cannot check vary against its C prototype. C function vary cannot be imported: it is variadic"),
+                    ("system.h", "#export abs :: (x: u8) -> i32 { return 1; }", "parameter 1 of abs is u8, but in its C prototype i32")):
+                main.write_text(f'#c_import "{header}";\n#run {{ #insert syntax("{code}"); }}\n')
+                with self.subTest(code=code):
+                    error = self.invoke("check", main, status=1)
+                    self.assertIn(message, error)
+                    self.assertIn("main.alloy:2:", error)
+            main.write_text('#c_import "api.h";\n#run { ' + good + " }\n#export twice :: (x: i32) -> i32 { return x; }\n")
+            self.assertIn("duplicate declaration of 'twice'", self.invoke("check", main, status=1))
+
     def test_unions(self):
         """Alloy keeps C unions, and C and raw pointers get at their members."""
         header = """
@@ -594,6 +716,9 @@ make :: () { a := Spelled.{&ready}; b := Typed.{a.ready}; }
 #undef GONE
 enum { FIRST = 7 };
 #define FIRST FIRST
+typedef enum { LOWEST = -3, MIDDLE = 4, WIDE = DECIMATION * 2 } step_t;
+static const int32_t variable = 5;
+int32_t function(void);
 struct filter_state { void *next; int16_t input[DECIMATION]; };
 """
         checks = """#c_import "filter.h";
@@ -601,6 +726,9 @@ struct filter_state { void *next; int16_t input[DECIMATION]; };
     #assert(c_macro("DECIMATION") == 15 && c_macro("SLOTS") == 3 && c_macro("FIRST") == 7 && c_macro("ALLOY_TEXT") == 5);
     #assert(c_macro("HIGH") == 0xFFFFFFFFFFFFFFFF && c_macro("BYTE") == 44);
     #assert(c_macro("STATE_SIZE") == type_info("filter_state").size);
+    #assert(c_macro("OFFSET") == -5 && c_macro("OFFSET") + 6 == 1);
+    #assert(c_macro("LOWEST") == -3 && c_macro("WIDE") == 30 && !c_defined("LOWEST") && !c_defined("WIDE") && c_defined("FIRST"));
+    #insert constant_decl("STEP", "i8", c_macro("LOWEST"));
     #assert(c_defined("SCALE") && c_defined("GAIN") && !c_defined("GONE") && !c_defined("METER_B"));
     mut table := "SLOW";
     if (c_defined("METER_A") && c_macro("METER_A") == 1) { table = "FAST"; }
@@ -613,6 +741,9 @@ PER_SLOT: usize : 5;
 #export DECIMATION: usize : PER_SLOT * 3;
 #export SHIFT_BITS: i32 : 24;
 #export OFFSET: i8 : -5;
+#export LOWEST: i32 : -3;
+#export MIDDLE: u8 : 4;
+#assert(STEP == -3);
 #export HIGH: u64 : 0xFFFFFFFFFFFFFFFF;
 #test chosen :: () { #assert(limit() == LIMIT); }
 """
@@ -632,10 +763,12 @@ PER_SLOT: usize : 5;
                 result = subprocess.run([compiler, "check", "--target=" + target, main], text=True, capture_output=True)
                 self.assertEqual((result.stdout + result.stderr).strip(), arch)
 
-            (root / "other.h").write_text("#define DECIMATION 10\n#define GAIN 2\n#define SHIFT_BITS 24\n")
+            (root / "other.h").write_text("#define DECIMATION 10\n#define GAIN 2\n#define SHIFT_BITS 24\n"
+                                          "#define MIDDLE 9\n#define WIDE 30\n")
             (root / "user.alloy").write_text('#c_import "filter.h";\n')
             one, two = '#c_import "filter.h";', '#c_import "filter.h"; #c_import "other.h";'
-            main.write_text(two + '\n#export SHIFT_BITS :: 24;\n#run { #assert(c_macro("SHIFT_BITS") == 24); }\n')
+            main.write_text(two + '\n#export SHIFT_BITS :: 24;\n#run { #assert(c_macro("SHIFT_BITS") == 24); }\n'
+                            '#run { #assert(c_macro("WIDE") == 30 && c_defined("WIDE")); }\n')
             self.invoke("check", main)
             for imports, code, message in (
                     (one, '#run { x := c_macro("MISSING"); }', "C macro MISSING is not defined here. Test it with c_defined"),
@@ -647,7 +780,12 @@ PER_SLOT: usize : 5;
                     (one, '#run { x := c_macro("GAIN"); }', "C macro GAIN is not an integer constant"),
                     (one, '#run { x := c_macro("NAME"); }', "C macro NAME is not an integer constant"),
                     (one, '#run { x := c_macro("EMPTY"); }', "C macro EMPTY is not an integer constant"),
-                    (one, '#run { x := c_macro("OFFSET"); }', "C macro OFFSET is -5, and generator integers cannot be negative"),
+                    (one, '#run { x := c_macro("variable"); }', "C macro variable is not defined here"),
+                    (one, '#run { x := c_macro("function"); }', "C macro function is not defined here"),
+                    (one, '#run { x := c_macro("step_t"); }', "C macro step_t is not defined here"),
+                    (one, '#run { x := c_macro("int"); }', "C macro int is not defined here"),
+                    (two, '#run { x := c_macro("MIDDLE"); }', "C macro MIDDLE is 4 in filter.h but 9 in other.h"),
+                    (one, "#export LOWEST: i32 : 3;", "LOWEST is 3, but its C enum member is -3"),
                     (one, '#run { x := c_macro("A) + (1"); }', "expected the name of a C macro"),
                     (two, '#run { x := c_macro("DECIMATION"); }', "C macro DECIMATION is 15 in filter.h but 10 in other.h"),
                     (two, '#run { x := c_macro("GAIN"); }', "C macro GAIN is no integer constant in filter.h but 2 in other.h"),

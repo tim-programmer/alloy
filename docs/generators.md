@@ -46,6 +46,9 @@ for a generated lookup table as well.
    typed `#run expression` evaluation still happens after these checks.
    Generators, their scratch storage and the XML parser stay on the build host.
 
+A generated `#export` function takes the place of a C prototype with its name and
+is checked against it, like a [written one](language.md#import-c-headers).
+
 Generated identifiers resolve in ordinary module scope. Prefix generated
 names to avoid collisions. Use `identifier(text)` for data that becomes a
 name and `quote(text)` for data that becomes a string literal. Treat code
@@ -55,8 +58,8 @@ names or values come from a file.
 
 ## Writing a generator
 
-Generator values are checked as the block executes. They include unsigned
-64-bit integers, booleans, byte strings, lists, declaration references,
+Generator values are checked as the block executes. They include
+integers from -2^63 to 2^64 - 1, booleans, byte strings, lists, declaration references,
 XML elements, syntax trees and structured declarations. The interpreter supports the following
 statements inside generator blocks and helpers.
 
@@ -75,9 +78,10 @@ statements inside generator blocks and helpers.
   path. They cannot capture the caller's locals. Only the outer `#run`
   block may insert declarations.
 
-Integer addition, subtraction and multiplication check overflow. Division
-by zero and shifts of 64 or more are errors. Bitwise operations and rotates use 64-bit
-words. Logical operators short-circuit. String `+` concatenates bytes. Use
+Integer addition, subtraction and multiplication check overflow. Division rounds
+toward zero, and dividing by zero is an error. Shifts, rotates, bitwise and wrapping
+operations use 64-bit words without a sign, so a negative operand is an error, and
+so is a shift of 64 or more. Logical operators short-circuit. String `+` concatenates bytes. Use
 `.len` and `[index]` on strings and lists, and `[start..end]` on strings.
 A string index gives an unsigned byte. A slice copies the selected bytes.
 `[a, b]` makes a list of any values and `[]` an empty one. `+` joins two lists,
@@ -94,13 +98,13 @@ Alloy functions at compile time.
 | `float_abi()` | `"hard"` with `--float-abi=hard`, otherwise `"soft"` |
 | `basepri()` | The value of [`--basepri`](critical.md#let-urgent-interrupts-through), or 0 |
 | `cpu()` | The [core](projects.md#cores-and-extensions), such as `"cortex-m33+nodsp"`, or `""` on the host and RV32IM |
-| `c_macro("NAME")`, `c_defined("NAME")` | Value of an integer [C macro](#c-macros), and whether a macro is defined |
+| `c_macro("NAME")`, `c_defined("NAME")` | Value of an integer [C macro](#c-macros) or enum member, and whether a macro is defined |
 | `declarations()`, `decl("Packet")` | Original named module declarations in source order, or a single declaration |
 | `fields(Packet)`, `params(read)`, `variants(Mode)` | Struct fields, function parameters or enum/union variants in declaration order. A name string also works, and so does a [C typedef](language.md#imports) of a struct. |
 | `read_file(path)` | Binary contents of a regular file relative to the file containing this call |
 | `alloc(n)` | Zeroed byte buffer. Copies preserve independent values. |
 | `byte_array(data)` | Array literal source such as `[0,1,255]` |
-| `str(x)`, `parse_int(text)` | String form of an integer, boolean or bytes, and decimal or `0x` integer parsing |
+| `str(x)`, `parse_int(text)` | String form of an integer, boolean or bytes, and decimal or `0x` integer parsing, with `-` for negative ones |
 | `trim(s)`, `upper(s)`, `lower(s)` | Whitespace trimming and ASCII case conversion |
 | `contains(s, sep)`, `split(s, sep)`, `replace(s, sep, value)` | Substring test, list of pieces including empty ones, or all non-overlapping replacements. Separators must be nonempty. |
 | `identifier(s)`, `quote(s)`, `syntax(s)` | Validated identifier, escaped string literal source, or parsed declaration tree |
@@ -146,7 +150,7 @@ nested list, and strings become escaped literals. A type is a type name, a
 `type_info` descriptor or a reflected declaration, and a type string cannot
 contain anything that ends a declaration. It can be a function pointer such as
 `*(u32) -> bool`. Data passed to these builtins can
-therefore never add other code. Negative and floating-point values, functions
+therefore never add other code. Floating-point values, functions
 and attributes still need `syntax`.
 
 ## Error locations
@@ -231,9 +235,11 @@ value of a macro, and `c_defined("NAME")` tells whether there is one, as
   cannot ask. Each header counts as it is at its end, and if two of them
   disagree, `c_macro` is an error.
 - Clang evaluates the macro for the selected target, so it can use `sizeof`,
-  casts, enum members and other macros. The result must be an integer constant
-  that is not negative. Other macros, and those that take arguments, only work
+  casts, enum members and other macros. The result must be an integer constant.
+  Other macros, and those that take arguments, only work
   with `c_defined`.
+- `c_macro("GREEN")` also gives the value of a member of an enum. It is no macro,
+  so `c_defined("GREEN")` is false.
 - `c_macro` of an undefined macro is an error, while `#if` in C takes it as 0.
 - Macros are not names in Alloy. To check a constant against one, see
   [`#export`](language.md#imports).

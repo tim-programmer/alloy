@@ -105,6 +105,18 @@ read :: (h: &Header) -> u16 { return h.bytes[0]; }
     #assert(lower(replace("A-B", "-", "_")) == "a_b");
     #assert(parse_int("0xff") == 255 && (true || 1/0 == 0));
     #assert("a\0b".len == 3);
+    // Integers go from the lowest i64 to the highest u64.
+    #assert(3 - 5 == -2 && -2 + 5 == 3 && -3 * -4 == 12 && 3 * -4 == -12 && -(-7) == 7 && -0 == 0);
+    #assert(-7 / 2 == -3 && -7 % 2 == -1 && 7 / -2 == -3 && 7 % -2 == 1);
+    #assert(-1 < 0 && -2 < -1 && -1 <= 18446744073709551615 && 5 > -5 && -1 != 18446744073709551615);
+    #assert(-9223372036854775807 - 1 + 18446744073709551615 == 9223372036854775807);
+    #assert(str(-12) == "-12" && parse_int("-12") == -12 && parse_int("-0x10") == -16 && parse_int("-0") == 0);
+    #assert(parse_int("-9223372036854775808") < 0);
+    mut low := 2;
+    for i in -3..2 { low += i; }
+    #assert(low == -3);
+    low = 4;
+    #insert [constant_decl("LOW", "i32", -5), table_decl("AROUND", "i8", [-1, 0, 1]), constant_decl("PLAIN", "", 0 - 2)];
     #warning("table length " + str(bytes.len));
 }
 ''')
@@ -163,7 +175,24 @@ read :: (h: &Header) -> u16 { return h.bytes[0]; }
             ('x := alloc(2); x[0] = 9;', "mutable generator"),
             ('mut x := alloc(2); x[0] = 256;', "byte out of range"),
             ('mut x := alloc(2); x[2] = 1;', "out of bounds"),
-            ('x := 0 - 1;', "overflow"),
+            ('x := 0 - 9223372036854775807 - 2;', "overflow"),
+            ('x := 18446744073709551615 + 1;', "overflow"),
+            ('x := 18446744073709551615 * 18446744073709551615 * 1;', "overflow"),
+            ('x := -(18446744073709551615);', "overflow"),
+            ('x := parse_int("-9223372036854775809");', "overflow"),
+            ('x := parse_int("--1");', "invalid or out-of-range generator integer"),
+            ('x := parse_int("-");', "invalid or out-of-range generator integer"),
+            ('x := "abc"[0 - 1];', "expected an integer that is not negative, found -1"),
+            ('x := alloc(-1);', "expected an integer that is not negative, found -1"),
+            ('x := 1 << -1;', "expected an integer that is not negative, found -1"),
+            ('x := -8 >> 1;', "expected an integer that is not negative, found -8"),
+            ('x := -8 | 1;', "expected an integer that is not negative, found -8"),
+            ('mut x := alloc(1); x[0] = -1;', "expected an integer that is not negative, found -1"),
+            ('x := -"a";', "expected integer"),
+            ('x := -1 == "a";', "incompatible generator operands"),
+            ('mut x := -1; x = "a";', "assignment type mismatch"),
+            ('x := -1 / 0;', "division by zero"),
+            ('#insert constant_decl("V", "u8", -1);', "expected signed number"),
             ('x := 1/0;', "division by zero"),
             ('x := 2 << 64;', "shift out of range"),
             ('#assert((1 >>> 1) == 0x8000000000000000); #assert((3 <<< 65) == 6); #error("rotated");', "rotated"),

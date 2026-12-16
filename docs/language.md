@@ -674,7 +674,7 @@ included header, import it as well, as in `#c_import "driver.h"; #c_import
 "driver_types.h";`. Types that both mention stay the same. Parameter names are
 generated.
 Supported C types are fixed-width scalar equivalents, `size_t`, void, raw
-pointers with pointee constness, pointers to non-variadic functions of these
+pointers with pointee constness, enums by value, pointers to non-variadic functions of these
 types, which become [function pointers](#function-pointers), and pointers to
 imported structs. `size_t` is `usize`, also behind another typedef. Other C
 integers, such as `long` or `ptrdiff_t`, become the integer of their size on the
@@ -682,6 +682,12 @@ target. An array parameter is a pointer to its first element, as in C: `int p[4]
 and `int p[]` are `*mut i32`, or `*i32` with `const`, and a call passes
 `&mut values[0]` or `&values[0]`. Likewise, a parameter `int f(int)` is a function
 pointer.
+
+A function can take and return an enum, as the integer that Clang gives it: `i32`
+if a member is negative and otherwise `u32`, or `i32` on Windows. Larger values make it
+64 bits wide. Generators read the [members](generators.md#c-macros). A pointer to an enum
+or a field of that type is left out, because GCC for Arm uses one or two bytes for a
+small enum and Clang four.
 
 A C struct comes in under its tag and under each typedef that names it, as
 `halfband_state` and `halfband_state_t` for `typedef struct halfband_state
@@ -791,8 +797,8 @@ calls the Alloy function as declared. The [shared state
 example](../examples/shared-state/filters.alloy) defines filters whose state C
 owns, as a global and as a member of a larger struct.
 
-`#export` also keeps a copy of a C macro right. The constant must equal the
-macro of the same name in a header that its module imports, or the build stops:
+`#export` also keeps a copy of a C macro or enum member right. The constant must
+equal the one of the same name in a header that its module imports, or the build stops:
 
 ```alloy
 #c_import "filter.h";             // has #define SHIFT_BITS 24

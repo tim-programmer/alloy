@@ -51,8 +51,24 @@ using List = std::shared_ptr<Sequence>;
 using Syntax = std::shared_ptr<const Tree>;
 // Aliasing shared pointers keep the document alive for child nodes.
 using Element = std::shared_ptr<xmlNode>;
-using Value = std::variant<uint64_t, bool, Bytes, Decl, TypeInfo, List, Syntax,
-                           Element, Declaration>;
+// An integer below zero. Others are a uint64_t.
+struct Negative {
+  int64_t value;
+};
+using Value = std::variant<uint64_t, Negative, bool, Bytes, Decl, TypeInfo,
+                           List, Syntax, Element, Declaration>;
+// Wide enough for every sum, difference and product.
+using Wide = llvm::APInt;
+std::optional<Wide> wide(const Value &v) {
+  if (auto n = std::get_if<uint64_t>(&v))
+    return Wide(130, *n);
+  if (auto n = std::get_if<Negative>(&v))
+    return Wide(130, static_cast<uint64_t>(n->value), true);
+  return {};
+}
+bool sameKind(const Value &a, const Value &b) {
+  return a.index() == b.index() || (wide(a) && wide(b));
+}
 struct Sequence {
   std::vector<Value> items;
   unsigned nesting = 1;
@@ -173,7 +189,23 @@ class Generator {
     fail(id, what);
   }
   uint64_t integer(Id id, const Value &v) {
+    if (auto n = std::get_if<Negative>(&v))
+      fail(id, "expected an integer that is not negative, found " +
+                   std::to_string(n->value));
     return as<uint64_t>(id, v, "expected unsigned integer");
+  }
+  // Either kind of integer.
+  Wide number(Id id, const Value &v) {
+    if (auto n = wide(v))
+      return *n;
+    fail(id, "expected integer");
+  }
+  Value narrowed(Id id, const Wide &n) {
+    if (!n.isNegative() && n.getActiveBits() <= 64)
+      return n.getZExtValue();
+    if (n.isNegative() && n.getSignificantBits() <= 64)
+      return Negative{n.getSExtValue()};
+    fail(id, "generator integer overflow");
   }
   bool boolean(Id id, const Value &v) {
     return as<bool>(id, v, "expected boolean");
@@ -753,6 +785,8 @@ class Generator {
     step(id);
     if (auto n = std::get_if<uint64_t>(&v))
       extend(id, to, std::to_string(*n));
+    else if (auto n = std::get_if<Negative>(&v))
+      extend(id, to, std::to_string(n->value));
     else if (auto b = std::get_if<bool>(&v))
       extend(id, to, *b ? "true" : "false");
     else if (auto s = std::get_if<Bytes>(&v))
@@ -909,10 +943,10 @@ class Generator {
     if (found.kind == Macro::Unimported)
       fail(id, std::string(op) + " needs a #c_import in this module");
     if (op == "c_defined")
-      return found.kind != Macro::Undefined;
+      return found.kind != Macro::Undefined && !found.enumerator;
     if (!found.conflict.empty())
       fail(id, found.conflict);
-    auto label = "C macro " + name;
+    auto label = (found.enumerator ? "C enum member " : "C macro ") + name;
     if (found.kind == Macro::Undefined)
       fail(id, label + " is not defined here. Test it with c_defined");
     if (found.kind == Macro::Function)
@@ -920,8 +954,7 @@ class Generator {
     if (found.kind != Macro::Integer)
       fail(id, label + " is not an integer constant");
     if (found.negative)
-      fail(id, label + " is " + found.text() +
-                   ", and generator integers cannot be negative");
+      return Negative{static_cast<int64_t>(found.bits)};
     return found.bits;
   }
   Value call(Id id) {
@@ -990,6 +1023,8 @@ class Generator {
     if (op == "str") {
       if (auto n = std::get_if<uint64_t>(&arg))
         return string(id, std::to_string(*n));
+      if (auto n = std::get_if<Negative>(&arg))
+        return string(id, std::to_string(n->value));
       if (auto b = std::get_if<bool>(&arg))
         return string(id, *b ? "true" : "false");
       return as<Bytes>(id, arg, "expected scalar generator value");
@@ -1014,7 +1049,9 @@ class Generator {
     if (op == "syntax")
       return syntax(id, s);
     if (op == "parse_int")
-      return number(id, s, &s);
+      return Text(s).starts_with('-')
+                 ? narrowed(id, -Wide(130, number(id, Text(s).substr(1), &s)))
+                 : number(id, s, &s);
     if (op == "trim") {
       auto piece = llvm::StringRef(s).trim();
       return slice(id, s, piece.data() - s.data(), piece.size());
@@ -1078,15 +1115,15 @@ class Generator {
 
   Value binary(Id id, Text op, const Value &lhs, const Value &rhs) {
     if (op == "==" || op == "!=") {
-      if (lhs.index() != rhs.index())
+      if (!sameKind(lhs, rhs))
         fail(id, "incompatible generator operands");
       bool equal;
       if (auto b = std::get_if<bool>(&lhs))
         equal = *b == boolean(id, rhs);
       else if (auto t = std::get_if<TypeInfo>(&lhs))
         equal = t->type == std::get<TypeInfo>(rhs).type;
-      else if (auto n = std::get_if<uint64_t>(&lhs))
-        equal = *n == integer(id, rhs);
+      else if (auto n = wide(lhs))
+        equal = *n == *wide(rhs);
       else if (auto node = std::get_if<Element>(&lhs))
         equal = *node == std::get<Element>(rhs);
       else {
@@ -1110,15 +1147,29 @@ class Generator {
           append(id, out, item);
       return out;
     }
-    auto a = integer(id, lhs), b = integer(id, rhs);
+    auto x = number(id, lhs), y = number(id, rhs);
     if (op == "<")
-      return a < b;
+      return x.slt(y);
     if (op == ">")
-      return a > b;
+      return x.sgt(y);
     if (op == "<=")
-      return a <= b;
+      return x.sle(y);
     if (op == ">=")
-      return a >= b;
+      return x.sge(y);
+    if (op == "+")
+      return narrowed(id, x + y);
+    if (op == "-")
+      return narrowed(id, x - y);
+    if (op == "*")
+      return narrowed(id, x * y);
+    if ((op == "/" || op == "%") && !y)
+      fail(id, "generator division by zero");
+    if (op == "/")
+      return narrowed(id, x.sdiv(y));
+    if (op == "%")
+      return narrowed(id, x.srem(y));
+    // The others work on 64 bits without a sign.
+    auto a = integer(id, lhs), b = integer(id, rhs);
     if (op == "|")
       return a | b;
     if (op == "&")
@@ -1135,12 +1186,6 @@ class Generator {
       return a << b;
     if (op == ">>")
       return a >> b;
-    if ((op == "/" || op == "%") && !b)
-      fail(id, "generator division by zero");
-    if (op == "/")
-      return a / b;
-    if (op == "%")
-      return a % b;
     if (op == "+%")
       return a + b;
     if (op == "-%")
@@ -1153,13 +1198,7 @@ class Generator {
       return a >= b ? a - b : 0;
     if (op == "*|")
       return !b || a <= UINT64_MAX / b ? a * b : UINT64_MAX;
-    if (op == "+" && a <= UINT64_MAX - b)
-      return a + b;
-    if (op == "-" && a >= b)
-      return a - b;
-    if (op == "*" && (!b || a <= UINT64_MAX / b))
-      return a * b;
-    fail(id, "generator integer overflow");
+    fail(id, "unsupported generator expression");
   }
   Value eval(Id id) {
     step(id);
@@ -1229,6 +1268,8 @@ class Generator {
         fail(id, "generator slice out of bounds");
       return slice(id, s, begin, end - begin);
     }
+    if (n.kind == "unary" && op == "-")
+      return narrowed(id, -number(id, eval(c[0])));
     if (n.kind == "unary" && op == "!")
       return !boolean(id, eval(c[0]));
     if (n.kind == "unary" && op == "~")
@@ -1265,7 +1306,7 @@ class Generator {
       }
       if (!op.empty())
         rhs = binary(id, op, dest->value, rhs);
-      if (dest->value.index() != rhs.index())
+      if (!sameKind(dest->value, rhs))
         fail(id, "generator assignment type mismatch");
       dest->value = std::move(rhs);
       return;
@@ -1300,10 +1341,10 @@ class Generator {
       return repeat(n.children.back(), {{n.value, {std::move(v), false}}});
     };
     if (seq.kind == "range") {
-      auto first = integer(id, eval(seq.children[0]));
-      auto end = integer(id, eval(seq.children[1]));
-      for (auto i = first; i < end; ++i)
-        if (!iteration(i))
+      auto first = number(id, eval(seq.children[0]));
+      auto end = number(id, eval(seq.children[1]));
+      for (auto i = first; i.slt(end); ++i)
+        if (!iteration(narrowed(id, i)))
           break;
     } else {
       auto value = eval(n.children.front());
@@ -1517,6 +1558,7 @@ public:
     }
     for (auto &path : inputs)
       tree.addInput(path);
+    Id first = tree.nodes.size();
     tree.nodes.insert(tree.nodes.end(),
                       std::make_move_iterator(generated.begin()),
                       std::make_move_iterator(generated.end()));
@@ -1525,6 +1567,7 @@ public:
     Branches branches(*this, tree.nodes);
     for (auto id : items)
       branches.walk(id);
+    pairPrototypes(tree, items, first, diag);
     tree.nodes[tree.root].children = std::move(items);
   }
 };

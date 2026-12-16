@@ -653,9 +653,10 @@ class Evaluator {
       Macro own{Macro::Integer};
       own.negative = type.starts_with('i') && value.isNegative();
       own.bits = own.negative ? value.getSExtValue() : value.getZExtValue();
-      if (own != macro)
-        diag.error(n.value, name + " is " + own.text() +
-                                ", but its C macro is " + macro.text());
+      if (own.text() != macro.text())
+        diag.error(n.value, name + " is " + own.text() + ", but its C " +
+                                (macro.enumerator ? "enum member" : "macro") +
+                                " is " + macro.text());
     }
   }
 

@@ -135,6 +135,8 @@ struct Macro {
   // The value of an integer. Negative ones are sign-extended to 64 bits.
   uint64_t bits = 0;
   bool negative = false;
+  // This is no macro but a member of an enum.
+  bool enumerator = false;
   // Why it has no single meaning, if two headers disagree.
   std::string conflict = {};
   std::string text() const {
@@ -172,6 +174,15 @@ struct Tree {
   // Looks up a macro in the headers that a module imports itself. Empty if
   // the program imports none.
   std::function<Macro(unsigned module, Text name)> macro = {};
+  // What the headers of #c_import declare, for pairPrototypes.
+  struct Headers {
+    // The #c_import of each module that is a header, and which of these
+    // headers belong to the system.
+    std::map<unsigned, Text> sites;
+    std::set<unsigned> system;
+    // Functions that cannot be imported.
+    std::set<std::string, std::less<>> missing, systemMissing;
+  } headers = {};
   void addInput(const std::string &path);
   void dump() const;
 };
@@ -452,6 +463,11 @@ Tree expand(Tree tree, Diagnostics &diag, Target target);
 // directories.
 Tree loadImports(Tree tree, Text path, Target target, Diagnostics &diag,
                  const std::vector<std::string> &cOptions = {});
+// An Alloy function that a C header declares takes the place of the prototype,
+// and the checker compares the two. Does so for the functions among `items`
+// from the node `first` on, as generated ones come later.
+void pairPrototypes(Tree &tree, std::vector<Id> &items, Id first,
+                    Diagnostics &diag);
 // The files that `tree` imports by name, and their imports in turn, as far as
 // the program needs an object of them. Leaves out files that belong to the
 // program or to another module in the list. Does not read C headers.
