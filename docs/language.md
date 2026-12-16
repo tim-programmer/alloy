@@ -652,14 +652,44 @@ give what `sizeof`, `_Alignof` and `offsetof` give in C. Alloy code can create,
 read and write it like its own structs.
 
 What Alloy cannot lay out as C does, it leaves out: a struct with a bitfield, a
-flexible array member, a union, an enum, a volatile field or an anonymous
-member, or one that an attribute or `#pragma pack` packs or aligns. Unions are
-left out too, as are prototypes that are variadic, have no parameter list or
-pass a struct by value, and pointers to a struct that the headers only declare,
-such as an opaque handle. Using one of these, or a struct or prototype that
-uses one, is an error that gives the reason. Macros, enums, C data
-declarations, inline implementations and structs by value across the C ABI are
-outside this subset.
+flexible array member, an enum, a volatile field or an anonymous member, or one
+that an attribute or `#pragma pack` packs or aligns. Left out too are prototypes
+that are variadic, have no parameter list or pass a struct or union by value,
+and pointers to a struct that the headers only declare, such as an opaque
+handle. Using one of these, or a struct or prototype that uses one, is an error
+that gives the reason. Macros, enums, C data declarations, inline
+implementations and structs by value across the C ABI are outside this subset.
+
+A C union becomes a struct with one field, `storage`, an array that has the size
+and alignment of the union. Alloy does not know its members. C functions take a
+pointer to it, and a cast reaches a member:
+
+```alloy
+#c_import "reading.h";            // union reading { float volts; uint32_t raw; };
+
+volts :: (raw: u32) -> f32 {
+    r := reading.{[raw]};
+    return #unsafe *cast(*f32, &r);
+}
+```
+
+The elements of `storage` are as wide as the alignment, so a union of 40 bytes
+aligned to 8 has a `[5]u64`. If the size depends on the system, a generator can
+[write the count](generators.md), the size divided by the alignment:
+
+```alloy
+#run {
+    t := type_info(pthread_mutex_t);
+    #insert "WORDS: usize : " + str(t.size / t.alignment) + ";";
+}
+mut lock: pthread_mutex_t = pthread_mutex_t.{[0; WORDS]};
+```
+
+A struct field of an unnamed union type is such an array itself. Unions that are
+aligned to more than 8 bytes or have a volatile member are left out.
+
+If a tag has the same name as a typedef of another struct or union, only the
+typedef comes in.
 
 A header that has no declarations of its own, only macros and `#include` lines,
 brings in the system headers that it includes:
@@ -681,15 +711,17 @@ from a header of your own in three ways:
 - A declaration in Alloy comes before a function of the system with the same
   name, so a program can have its own `time` or `index`. Only a function with
   `#export` has to match the prototype. A `#foreign "C"` declaration also comes
-  first. Use one for a function that cannot be imported: the pthread types are
-  unions on Linux, so `pthread_create` needs a declaration that takes its
-  attributes as a `*void`. Structs do not give way: a second struct named `tm`
-  is an error.
+  first. Use one for a function that cannot be imported. Structs do not give
+  way: a second struct named `tm` is an error.
 - Only headers from the system folders of the compiler count, not those found
   through `-I`. Import these directly.
 
 The program still needs the library. `alloyc build` links only the C library, so
 the functions of `math.h` need `-lm` on Linux, in a link of your own.
+
+The types of `pthread.h` are unions on Linux. A mutex starts as zeros and
+`pthread_mutex_init`. It must stay where it is once C knows its address, so do
+not move or copy the struct that holds it.
 
 A function that its header gives another symbol with `__asm__("name")` is
 called by that symbol.

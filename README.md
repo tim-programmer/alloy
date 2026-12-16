@@ -356,8 +356,9 @@ Declare `mut x := 1;` to allow the assignment. See
 - A module constant or binding that holds a single number or pointer has no
   address. Arrays, structs and unions at module scope do.
 - `#c_import` reads functions, and structs of numbers, pointers, fixed arrays
-  and other such structs, with C's layout. Unions, enums, bitfields, macros and
-  structs passed by value do not come in.
+  and other such structs, with C's layout, and
+  C unions as blocks of memory. Enums, bitfields, macros and structs passed by
+  value do not come in.
 - A successful check does not establish memory safety. See the
   [limits of checking](docs/language.md#limits-of-checking).
 - Boards: the compiler builds for any Cortex-M or RV32IM chip, and runs and

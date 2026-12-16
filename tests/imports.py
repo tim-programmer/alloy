@@ -37,6 +37,20 @@ typedef struct grid {
     struct node nodes[2];
     int16_t tail;
 } grid_t;
+union bytes { uint8_t raw[5]; char letter; };
+union halves { uint16_t part[3]; uint8_t raw[5]; };
+typedef union { double gain; void *next; uint8_t raw[13]; } mixed_t;
+typedef union { unsigned flag : 3; uint32_t word; } word_t;
+union tight { uint8_t a; uint32_t b; } __attribute__((packed));
+typedef struct {
+    uint8_t tag;
+    mixed_t mixed;
+    union { uint16_t x; uint8_t y[3]; } part;
+    union bytes bytes;
+    word_t words[2];
+    union tight tight;
+    uint8_t end;
+} holder_t;
 """
 
 
@@ -99,6 +113,8 @@ class Imports(unittest.TestCase):
             "sample_t": ["re", "im"],
             "node": ["ready", "stamp", "level", "gain", "next", "table", "handler", "scale"],
             "grid_t": ["cells", "nodes", "tail"],
+            "bytes": [], "halves": [], "mixed_t": [], "word_t": [], "tight": [],
+            "holder_t": ["tag", "mixed", "part", "bytes", "words", "tight", "end"],
         }
         queries = []
         for name, fields in structs.items():
@@ -110,6 +126,7 @@ class Imports(unittest.TestCase):
             (root / "layouts.h").write_text('#include "filters.h"\n' + LAYOUTS)
             c = "#include <stddef.h>\n#include \"layouts.h\"\n#define size_of sizeof\n#define align_of _Alignof\n"
             c += "#define offset_of offsetof\ntypedef struct node node;\n"
+            c += "typedef union bytes bytes;\ntypedef union halves halves;\ntypedef union tight tight;\n"
             c += "unsigned long long layout[] = {" + ", ".join(queries) + "};\n"
             (root / "layout.c").write_text(c)
             options = ["-I", str(shared / "include"), "-D", "HISTORY_LENGTH=5"]
@@ -139,8 +156,19 @@ struct aligned { uint32_t a __attribute__((aligned(8))); };
 #pragma pack(push, 2)
 struct pushed { uint8_t a; uint32_t b; };
 #pragma pack(pop)
-union either { int32_t i; float f; };
-struct holder { union either value; };
+union wide { _Alignas(16) uint8_t raw[16]; };
+struct holder { union wide value; };
+struct unnamed { union { _Alignas(16) uint8_t raw[16]; } value; };
+union none {};
+typedef union { int32_t i; float f; } either_t;
+struct nameless { uint8_t a; union { uint8_t b; }; uint32_t c; };
+union later;
+union moving { volatile uint32_t word; };
+union inside { uint8_t a; struct { volatile uint8_t b[2]; } c; };
+union u8 { int32_t i; };
+union shared { int32_t i; };
+typedef struct { int32_t x; int32_t y; } shared;
+union match { int32_t i; };
 enum mode { OFF, ON };
 struct moded { enum mode mode; };
 struct shaky { volatile uint32_t status; };
@@ -149,6 +177,12 @@ struct pointing { struct bits *inner; };
 struct incomplete;
 typedef struct { int32_t v; } fine_t;
 void take_value(fine_t value);
+void take_union(either_t value);
+void take_later(union later *p);
+void take_u8(union u8 *p);
+void take_shared(union shared *p);
+void take_match(union match *p);
+void take_nameless(union { int32_t i; } *p);
 void take_incomplete(struct incomplete *p);
 void take_bits(struct bits *p);
 int32_t scale(fine_t *state, int16_t sample, const int16_t *table);
@@ -159,8 +193,13 @@ int32_t scale(fine_t *state, int16_t sample, const int16_t *table);
             "packed": "it is packed or aligned by an attribute",
             "aligned": "field 'a' is packed or aligned by an attribute",
             "pushed": "field 'b' is not where natural alignment puts it",
-            "either": "C union either cannot be imported",
-            "holder": "field 'value' is a union",
+            "wide": "C union wide cannot be imported: it is aligned to 16 bytes",
+            "holder": "C struct holder cannot be imported, since union wide cannot: it is aligned to 16 bytes",
+            "unnamed": "field 'value' is a union that is aligned to 16 bytes",
+            "none": "C union none cannot be imported: it has no fields",
+            "moving": "C union moving cannot be imported: it has a volatile member",
+            "inside": "C union inside cannot be imported: it has a volatile member",
+            "nameless": "it has an anonymous member",
             "moded": "field 'mode' is an enum",
             "shaky": "field 'status' is a volatile value",
             "outer": "C struct outer cannot be imported, since struct bits cannot: field 'flag' is a bitfield",
@@ -178,11 +217,19 @@ int32_t scale(fine_t *state, int16_t sample, const int16_t *table);
                 self.assertIn("main.alloy:2:", error)
                 self.assertIn(message, error)
             for call, message in (("take_value", "parameter 1 is a struct by value"),
+                                  ("take_union", "parameter 1 is a union by value"),
+                                  ("take_u8", "parameter 1 points to a union without a name that Alloy can use"),
+                                  ("take_match", "parameter 1 points to a union without a name that Alloy can use"),
+                                  ("take_shared", "since union shared cannot: a typedef of another type has the same name"),
+                                  ("take_later", "since union later cannot: it has no definition here"),
+                                  ("take_nameless", "parameter 1 points to a union without a name"),
                                   ("take_incomplete", "since struct incomplete cannot: it has no definition here"),
                                   ("take_bits", "since struct bits cannot")):
                 main.write_text(f'#c_import "api.h";\nf :: () {{ #unsafe {call}(null); }}\n')
                 self.assertIn(f"C function {call} cannot be imported", self.invoke("check", main, status=1))
                 self.assertIn(message, self.invoke("check", main, status=1))
+            main.write_text('#c_import "api.h";\nf :: () -> i32 { p := shared.{1, 2}; return p.y; }\n')
+            self.invoke("check", main)
             # A definition replaces the prototype if they agree.
             good = "(state: *mut fine_t, sample: i16, table: *i16) -> i32 { return widen(i32, sample); }"
             main.write_text(f'#c_import "api.h";\n#export #unsafe scale :: {good}\n')
@@ -208,6 +255,67 @@ int32_t scale(fine_t *state, int16_t sample, const int16_t *table);
                 error = self.invoke("check", main, status=1)
                 self.assertIn(message, error)
                 self.assertIn("main.alloy:2:", error)
+
+    def test_unions(self):
+        """Alloy keeps C unions, and C and raw pointers get at their members."""
+        header = """
+#include <stdint.h>
+typedef union { float f; uint32_t u; uint8_t raw[6]; } word_t;
+struct message { uint8_t kind; word_t word; union { uint16_t code; uint8_t raw[2]; } extra; };
+void set(word_t *word, float value);
+uint32_t sum(const struct message *m);
+"""
+        driver = """#include "api.h"
+void set(word_t *word, float value) { word->f = value; }
+uint32_t sum(const struct message *m) { return m->kind + m->word.u + m->extra.code; }
+"""
+        program = """#c_import "api.h";
+mut shared: word_t = word_t.{[0; 2]};
+main :: () -> i32 {
+    mut m := message.{1, word_t.{[7, 0]}, [300]};
+    if (#unsafe sum(&m) != 308) { return 1; }
+    #unsafe set(&mut m.word, 1.0f);
+    if (m.word.storage[0] != 0x3F800000 || #unsafe *cast(*f32, &m.word) != 1.0f) { return 2; }
+    #unsafe { *cast(*mut u32, &mut m.word) = 2; set(&mut shared, 2.0f); }
+    if (#unsafe sum(&m) != 303 || #unsafe shared.storage[0] != 0x40000000) { return 3; }
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "api.h").write_text(header)
+            (root / "driver.c").write_text(driver)
+            (root / "main.alloy").write_text(program)
+            for level in ("-O0", "-O2"):
+                self.invoke("build", level, root / "main.alloy", root / "main", root / "driver.c")
+                subprocess.run([root / "main"], timeout=5, check=True)
+            for target in targets:
+                self.invoke("object", "--target=" + target, root / "main.alloy", root / "main.o")
+            if sys.platform != "linux":
+                return
+            # A mutex of the system, in a struct that four threads share.
+            (root / "api.h").write_text("#include <pthread.h>\n")
+            (root / "main.alloy").write_text("""#c_import "api.h";
+Counter :: struct { lock: pthread_mutex_t; count: u32; }
+#run { t := type_info(pthread_mutex_t); #insert "COUNT: usize : " + str(t.size / t.alignment) + ";"; }
+work :: (arg: *mut void) -> *mut void {
+    c := #unsafe cast(*mut Counter, arg);
+    for (_i in 0..50000) {
+        #unsafe { pthread_mutex_lock(&mut (*c).lock); (*c).count += 1; pthread_mutex_unlock(&mut (*c).lock); }
+    }
+    return null;
+}
+main :: () -> i32 {
+    mut c := Counter.{pthread_mutex_t.{[0; COUNT]}, 0};
+    mut ids: [4]u64 = [0; 4];
+    #unsafe pthread_mutex_init(&mut c.lock, null);
+    for (i in 0..4) { if (#unsafe pthread_create(&mut ids[i], null, &work, &mut c) != 0) { return 1; } }
+    for (i in 0..4) { #unsafe pthread_join(ids[i], null); }
+    return narrow(i32, c.count / 5000);
+}
+""")
+            self.invoke("build", "-O2", root / "main.alloy", root / "main")
+            self.assertEqual(subprocess.run([root / "main"], timeout=20).returncode, 40)
 
     def test_generator_reflection(self):
         """Generators see imported structs by tag and typedef, also beside function pointers."""
@@ -665,8 +773,8 @@ view :: (p: *mut u8) -> *u8 { return p; }
             self.assertIn("unknown function 'strlen'", self.invoke("check", main, status=1))
             # The same for a target, with a header that says that it belongs to the system.
             (root / "sys.h").write_text(
-                "#pragma GCC system_header\n#include <stddef.h>\nint renamed(int);\nstruct tm { int hour; };\nunion value { int a; float b; };\n"
-                "int timer(const struct tm *t, size_t n);\nint get(union value *v);\nint print(const char *f, ...);\n"
+                "#pragma GCC system_header\n#include <stddef.h>\nint renamed(int);\nstruct tm { int hour; };\nstruct value;\n"
+                "int timer(const struct tm *t, size_t n);\nint get(struct value *v);\nint print(const char *f, ...);\n"
                 'int renamed(int x) __asm__("renamed_v2");\n')
             header.write_text('#define MODE 1\n#include "sys.h"\n')
             for target in ("thumbv6m-none-eabi", "thumbv8m.main-none-eabi", "riscv32-unknown-elf"):
@@ -677,7 +785,7 @@ view :: (p: *mut u8) -> *u8 { return p; }
                 self.assertNotIn("@renamed(", ir)
             for source, error in (
                     ("tm :: struct { a: u8; }", "duplicate declaration of 'tm'"),
-                    ("f :: () { #unsafe get(null); }", "C function get cannot be imported: parameter 1 points to a union"),
+                    ("f :: () { #unsafe get(null); }", "C function get cannot be imported, since struct value cannot: it has no definition here"),
                     ("#export print :: (_f: *i8) -> i32 { return 0; }", "cannot check print against its C prototype")):
                 with self.subTest(source=source):
                     main.write_text('#c_import "api.h";\n' + source)

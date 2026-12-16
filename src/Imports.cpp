@@ -34,6 +34,14 @@ struct Imported {
   std::string conflict;
 };
 
+// Whether a struct can have this name.
+bool isTypeName(const std::string &name) {
+  static const std::set<std::string> types{
+      "bool",  "i8",  "i16",  "i32",  "i64",    "u8",
+      "u16",   "u32", "u64",  "f32",  "f64",    "isize",
+      "usize", "int", "uint", "void", "c_long", "c_ulong"};
+  return isIdentifier(name) && !types.contains(name);
+}
 uint64_t alignUp(uint64_t value, uint64_t alignment) {
   return (value + alignment - 1) / alignment * alignment;
 }
@@ -50,7 +58,10 @@ class Bindings {
     std::string reason, owner;
     // Structs that it contains or points to, by USR.
     std::set<std::string> uses;
-    bool wanted = false;
+    bool wanted = false, isUnion = false;
+    std::string title() const {
+      return (isUnion ? "union " : "struct ") + name;
+    }
   };
   struct Function {
     std::string name, code, reason, owner;
@@ -67,7 +78,7 @@ class Bindings {
   std::map<std::string, std::vector<std::string>> typedefs;
   std::vector<Function> functions;
   std::set<std::string> seen;
-  std::map<std::string, std::string> unions, symbols;
+  std::map<std::string, std::string> symbols;
 
   // Whether a typedef is the size_t of the target, which is usize in Alloy.
   static bool isSize(CXCursor decl, CXType t) {
@@ -135,14 +146,18 @@ class Bindings {
                      why);
     case CXType_Record: {
       auto decl = clang_getTypeDeclaration(t);
-      if (clang_getCursorKind(decl) != CXCursor_StructDecl)
-        return fail("a union");
+      bool isUnion = clang_getCursorKind(decl) == CXCursor_UnionDecl;
       if (use == Use::Value)
-        return fail("a struct by value");
+        return fail(isUnion ? "a union by value" : "a struct by value");
       auto usr = record(t);
       auto &r = records.at(usr);
+      if (r.name.empty() && isUnion && use == Use::Field) {
+        auto type = block(t, why);
+        return type.empty() ? fail("a union that " + why) : type;
+      }
       if (r.name.empty())
-        return fail("a struct without a name");
+        return fail(isUnion ? "a union without a name that Alloy can use"
+                            : "a struct without a name that Alloy can use");
       uses.insert(usr);
       return r.name;
     }
@@ -227,8 +242,44 @@ class Bindings {
       return {};
     return result == "void" ? out : out + " -> " + result;
   }
-  // Finds a struct by the USR of its declaration. The first time, names it
-  // and checks that Alloy can lay it out as C does.
+  // Whether a type has a volatile part, which plain accesses would miss.
+  static bool changes(CXType t) {
+    for (t = clang_getCanonicalType(t);; t = clang_getArrayElementType(t)) {
+      if (clang_isVolatileQualifiedType(t))
+        return true;
+      if (t.kind != CXType_ConstantArray && t.kind != CXType_IncompleteArray)
+        break;
+    }
+    bool found = false;
+    if (t.kind == CXType_Record)
+      clang_Type_visitFields(
+          t,
+          [](CXCursor field, CXClientData data) {
+            if (!changes(clang_getCursorType(field)))
+              return CXVisit_Continue;
+            *static_cast<bool *>(data) = true;
+            return CXVisit_Break;
+          },
+          &found);
+    return found;
+  }
+  // The array with the size and alignment of a union, whose members Alloy does
+  // not know.
+  static std::string block(CXType t, std::string &why) {
+    auto size = clang_Type_getSizeOf(t), align = clang_Type_getAlignOf(t);
+    if (changes(t))
+      why = "has a volatile member";
+    else if (size <= 0)
+      why = "has no fields";
+    else if (align > 8)
+      why = "is aligned to " + std::to_string(align) + " bytes";
+    else
+      return "[" + std::to_string(size / align) + "]u" +
+             std::to_string(align * 8);
+    return {};
+  }
+  // Finds a struct or union by the USR of its declaration. The first time,
+  // names it and checks that Alloy can lay it out as C does.
   std::string record(CXType t) {
     auto decl = clang_getTypeDeclaration(t);
     auto usr = str(clang_getCursorUSR(decl));
@@ -237,21 +288,30 @@ class Bindings {
       return usr;
     order.push_back(usr);
     auto &r = it->second;
+    r.isUnion = clang_getCursorKind(decl) == CXCursor_UnionDecl;
     auto name = str(clang_getCursorSpelling(decl));
-    if (!clang_Cursor_isAnonymous(decl) && isIdentifier(name))
+    if (!clang_Cursor_isAnonymous(decl) && isTypeName(name))
       r.name = name;
     else if (typedefs.contains(usr))
       r.name = typedefs.at(usr).front();
     auto def = clang_getCursorDefinition(decl);
-    if (r.name.empty() || !isIdentifier(r.name))
+    if (r.name.empty() || !isTypeName(r.name))
       r.reason = "it has no name that Alloy can use";
     else if (clang_Cursor_isNull(def))
       r.reason = "it has no definition here";
     if (!r.reason.empty())
       return usr;
+    if (r.isUnion) {
+      std::string why;
+      auto type = block(t, why);
+      if (type.empty())
+        r.reason = "it " + why;
+      r.code = r.name + " :: struct { storage: " + type + "; }\n";
+      return usr;
+    }
     struct Scan {
       std::vector<CXCursor> fields;
-      bool attribute = false;
+      bool attribute = false, anonymous = false;
     } scan;
     auto visit = [](CXCursor c, CXCursor, CXClientData data) {
       auto &s = *static_cast<Scan *>(data);
@@ -260,11 +320,16 @@ class Bindings {
         s.fields.push_back(c);
       else if (kind == CXCursor_PackedAttr || kind == CXCursor_AlignedAttr)
         s.attribute = true;
+      else if ((kind == CXCursor_StructDecl || kind == CXCursor_UnionDecl) &&
+               clang_Cursor_isAnonymousRecordDecl(c))
+        s.anonymous = true;
       return CXChildVisit_Continue;
     };
     clang_visitChildren(def, visit, &scan);
     if (scan.attribute)
       r.reason = "it is packed or aligned by an attribute";
+    if (scan.anonymous && r.reason.empty())
+      r.reason = "it has an anonymous member";
     if (scan.fields.empty() && r.reason.empty())
       r.reason = "it has no fields";
     // The layout that Alloy gives the fields, which has to be C's.
@@ -399,10 +464,7 @@ public:
       return;
     auto decl = clang_getTypeDeclaration(t);
     auto name = str(clang_getCursorSpelling(cursor));
-    if (clang_getCursorKind(decl) == CXCursor_StructDecl)
-      typedefs[str(clang_getCursorUSR(decl))].push_back(name);
-    else if (owns(cursor))
-      unions.emplace(name, "C union " + name + " cannot be imported");
+    typedefs[str(clang_getCursorUSR(decl))].push_back(name);
   }
   void add(CXCursor cursor) {
     if (!owns(cursor))
@@ -413,21 +475,14 @@ public:
         prototype(cursor);
       break;
     case CXCursor_StructDecl:
+    case CXCursor_UnionDecl:
       if (clang_isCursorDefinition(cursor) && !clang_Cursor_isAnonymous(cursor))
         records.at(record(clang_getCursorType(cursor))).wanted = true;
-      break;
-    case CXCursor_UnionDecl:
-      if (!clang_Cursor_isAnonymous(cursor)) {
-        auto name = str(clang_getCursorSpelling(cursor));
-        unions.emplace(name, "C union " + name + " cannot be imported");
-      }
       break;
     case CXCursor_TypedefDecl: {
       auto t =
           clang_getCanonicalType(clang_getTypedefDeclUnderlyingType(cursor));
-      if (t.kind == CXType_Record &&
-          clang_getCursorKind(clang_getTypeDeclaration(t)) ==
-              CXCursor_StructDecl)
+      if (t.kind == CXType_Record)
         records.at(record(t)).wanted = true;
       break;
     }
@@ -445,6 +500,15 @@ public:
     for (auto &[usr, r] : records)
       if (r.reason.empty() && functionNames.contains(r.name))
         r.reason = "a C function has the same name";
+    // Tags and typedefs are apart in C, but not in Alloy.
+    std::map<std::string, std::string> named;
+    for (auto &[usr, names] : typedefs)
+      for (auto &name : names)
+        named.emplace(name, usr);
+    for (auto &[usr, r] : records)
+      if (auto it = named.find(r.name);
+          r.reason.empty() && it != named.end() && it->second != usr)
+        r.reason = "a typedef of another type has the same name";
     // A struct that uses one that cannot be imported cannot be either.
     for (bool changed = true; changed;) {
       changed = false;
@@ -453,15 +517,15 @@ public:
           if (auto &d = records.at(used);
               r.reason.empty() && !d.reason.empty()) {
             r.reason = d.reason;
-            r.owner = d.owner.empty() ? d.name : d.owner;
+            r.owner = d.owner.empty() ? d.title() : d.owner;
             changed = true;
           }
     }
     auto message = [](std::string what, const std::string &reason,
                       const std::string &owner) {
       return owner.empty() ? what + " cannot be imported: " + reason
-                           : what + " cannot be imported, since struct " +
-                                 owner + " cannot: " + reason;
+                           : what + " cannot be imported, since " + owner +
+                                 " cannot: " + reason;
     };
     std::string code = "#foreign \"C\" {\n";
     std::vector<std::string> pending;
@@ -469,7 +533,7 @@ public:
       for (auto &used : f.uses)
         if (auto &d = records.at(used); f.reason.empty() && !d.reason.empty()) {
           f.reason = d.reason;
-          f.owner = d.owner.empty() ? d.name : d.owner;
+          f.owner = d.owner.empty() ? d.title() : d.owner;
         }
       if (!f.reason.empty()) {
         out.unavailable[f.name] =
@@ -504,19 +568,19 @@ public:
         names.push_back(r.name);
       if (typedefs.contains(usr))
         for (auto &alias : typedefs.at(usr))
-          if (alias != r.name && isIdentifier(alias))
+          if (alias != r.name && isTypeName(alias))
             names.push_back(alias);
       if (!r.reason.empty()) {
         for (auto &name : names)
-          out.unavailable[name] =
-              message("C struct " + name, r.reason, r.owner);
+          out.unavailable[name] = message(
+              (r.isUnion ? "C union " : "C struct ") + name, r.reason, r.owner);
         continue;
       }
       auto [known, fresh] = shared.structs.try_emplace(r.name, r.code);
       if (fresh)
         code += r.code;
       else if (known->second != r.code)
-        out.conflict = "C struct " + r.name +
+        out.conflict = "C " + r.title() +
                        " differs from the one that another #c_import gave";
       for (size_t i = 1; i < names.size(); ++i) {
         auto [alias, added] = shared.aliases.try_emplace(names[i], r.name);
@@ -527,8 +591,6 @@ public:
                          " names another struct than in another #c_import";
       }
     }
-    for (auto &[name, reason] : unions)
-      out.unavailable.emplace(name, reason + ": Alloy has no C unions");
     return code;
   }
 };
