@@ -1249,17 +1249,20 @@ Handlers can wake `#async` tasks with `event_signal`. See
 
 Import each module by name, as in `#import "@std/bytes.alloy";` and
 [standard.alloy](../examples/standard.alloy). These routines use caller
-storage and require no allocation, except that boxes and
-lists take memory from the allocator that you choose.
+storage and require no allocation, except that boxes,
+lists and maps take memory from the allocator that you choose.
 
 | Module | Functions |
 |---|---|
-| [bytes](../std/bytes.alloy) | `bytes_fill`, `bytes_equal`, `bytes_copy` and `write_be32` (false without writing if short), `read_be32` |
+| [bytes](../std/bytes.alloy) | `bytes_fill`, `bytes_equal`, `bytes_hash`, `bytes_copy` and `write_be32` (false without writing if short), `read_be32` |
 | [bits](../std/bits.alloy) | `field_mask`, `field_read`, `field_write` on u32 words, with bit zero at the low end, and `low_byte` |
 | [vector](../std/vector.alloy) | A [vector with a fixed capacity](collections.md) |
 | [ring](../std/ring.alloy) | A [first-in, first-out queue](collections.md#ring) with a fixed capacity |
 | [heap](../std/heap.alloy) | `Box` and the `Allocator` trait for [values in a heap](heap.md) |
 | [list](../std/list.alloy) | A [list that grows](heap.md#lists) in memory from an allocator |
+| [map](../std/map.alloy) | A [hash map that grows](heap.md#maps) in memory from an allocator |
+| [table](../std/table.alloy) | A [hash map with a fixed capacity](collections.md#table) |
+| [key](../std/key.alloy) | The trait `Key` for the [keys of both](heap.md#keys) |
 | [heap_host](../std/heap_host.alloy) | `Host`, the [heap of the operating system](heap.md#the-heap-of-the-operating-system) |
 | [heap_pool](../std/heap_pool.alloy) | `pool` declares an [allocator with a fixed number of slots](heap.md#a-pool-for-firmware) |
 | [crc](../std/crc.alloy) | `crc32` over a byte slice, and `crc32_start`, `crc32_add` and `crc32_finish` for data in pieces |

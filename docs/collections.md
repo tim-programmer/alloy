@@ -1,8 +1,8 @@
 # Fixed-capacity collections
 
-For a list that grows, see [Lists](heap.md#lists).
+For collections that grow, see [lists](heap.md#lists) and [maps](heap.md#maps).
 
-`std/` contains a vector and a first-in, first-out ring that store a bounded
+`std/` contains a vector, a first-in, first-out ring and a hash table that store a bounded
 number of values without a heap. They own their elements, which follow the
 normal move and `Drop` rules, and their storage is part of the value itself. Put
 one in a local, a struct or a task.
@@ -61,6 +61,39 @@ At the end of its life a ring destroys its slots in reverse order of their
 index, which is not the order of arrival after a wraparound. Call `ring_clear`
 first if the order matters.
 
+## Table
+
+`Table(K, V, N)` from `@std/table.alloy` finds up to `N` values of type `V` by keys of
+type `K`. All integers are keys, and [other types](heap.md#keys) can be.
+
+```alloy
+#import "@std/table.alloy";
+#insert table_new(u16, u8, 8) as new_ports;
+
+#test finds_ports :: () {
+    mut ports := new_ports();
+    table_insert(&mut ports, 502, 1);
+    #assert(table_has(&ports, 502) && !table_has(&ports, 80));
+}
+```
+
+| Function | Result | Time |
+|---|---|---|
+| `table_new()` | An empty table | Capacity |
+| `table_len(&t)`, `table_capacity(&t)` | `usize` | Constant |
+| `table_find(&t, key)` | `.Some(position)`, or `.None` | Constant on average |
+| `table_has(&t, key)` | Whether the key is there | Constant on average |
+| `table_key(&t, i)`, `table_value(&t, i)`, `table_value_mut(&mut t, i)` | `&K`, `&V` or `&mut V`, traps from the length on | Constant |
+| `table_insert(&mut t, key, value)` | `.Ok(.Some(previous value))`, `.Ok(.None)` for a new key, or `.Err(value)` if full | Constant on average |
+| `table_remove(&mut t, key)` | `.Some(value)`, or `.None` without the key | Constant on average |
+| `table_clear(&mut t)` | Destroys all entries, the last one first | Capacity |
+
+Positions run from zero to the length in the order of insertion, until
+`table_remove` moves the last entry to the position of the removed one. A full
+table still replaces the values of its keys, and it destroys the key that it
+rejects. The capacity need not be a power of two, and a search has no division. If many keys share a
+bucket, it takes time proportional to their number.
+
 ## Borrowed elements
 
 A returned reference borrows the whole collection. While it is in use, the
@@ -90,7 +123,8 @@ the program without destroying anything.
 Each slot is an `Option(T)`, so an unused slot holds no value of `T` and none
 has to be invented. The tag costs one byte per slot, rounded up to the alignment
 of `T`. A slot for a `u8` takes 2 bytes and one for a `u32` takes 8. The vector
-adds one `usize` and the ring two. `size_of(Vector(u32, 8))` gives the total.
+adds one `usize` and the ring two. A table stores its keys and values
+together in such slots, and adds 4 bytes per slot and one `usize`. `size_of(Vector(u32, 8))` gives the total.
 
 A capacity of zero is valid. Such a collection is always both empty and full,
 so it hands every value back.
@@ -110,7 +144,7 @@ only its size in RAM, which is 136 bytes here.
 
 ## Limitations
 
-- The capacity is at most 65,536 and is part of the type.
+- The capacity is at most 65,536, or 65,535 for a table, and is part of the type.
 - Only one exclusive element reference can exist at a time, even for different
   positions. Two elements can be read together.
 - `for (x in &v)` does not work on a collection, as its slots are not plain

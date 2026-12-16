@@ -1,0 +1,52 @@
+// Counts how often each word occurs. The map owns its keys, and finds them by a
+// slice of the text, so only new words need memory.
+#import "@std/bytes.alloy";
+#import "@std/heap_host.alloy";
+#import "@std/list.alloy";
+#import "@std/map.alloy";
+
+#insert List(u8, Host) as Word;
+#insert list_new(u8, Host) as new_word;
+#insert list_slice(u8, Host) as word_bytes;
+#impl Key for Word { type Look = []u8; look = word_bytes; hash = bytes_hash; equal = bytes_equal; }
+#insert map_new(Word, u32, Host) as new_counts;
+
+count :: (counts: &mut Map(Word, u32, Host), word: []u8) {
+    if (word.len == 0) { return; }
+    match (map_find(&*counts, word)) {
+        .Some(at) => { *map_value_mut(counts, at) += 1; },
+        .None => {
+            mut key := new_word();
+            if (!list_append(&mut key, word)) { #trap("out of memory"); }
+            match (map_insert(counts, key, 1)) { .Ok(_) => {}, .Err(_) => { #trap("out of memory"); }, }
+        },
+    }
+}
+
+count_words :: (text: []u8) -> Map(Word, u32, Host) {
+    mut counts := new_counts();
+    mut start: usize = 0;
+    for (i in 0..text.len) {
+        if (text[i] == 32) {
+            count(&mut counts, text[start..i]);
+            start = i + 1;
+        }
+    }
+    count(&mut counts, text[start..]);
+    return counts;
+}
+
+times :: (counts: &Map(Word, u32, Host), word: []u8) -> u32 {
+    match (map_find(counts, word)) {
+        .Some(at) => { return *map_value(counts, at); },
+        .None => { return 0; },
+    }
+}
+
+#test counts_words :: () {
+    counts := count_words("to be or not to be");
+    #assert(map_len(&counts) == 4);
+    #assert(times(&counts, "to") == 2 && times(&counts, "not") == 1 && times(&counts, "is") == 0);
+    // In the order of their first use.
+    #assert(bytes_equal(word_bytes(map_key(&counts, 2)), "or"));
+}

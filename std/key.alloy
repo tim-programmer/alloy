@@ -1,0 +1,54 @@
+//! What the keys of `@std/map.alloy` and `@std/table.alloy` have to provide.
+//! Numbers are ready to use.
+
+/// A type with values that can be found again. A map stores the keys and is
+/// searched with a `Look`, which can be a cheaper form of the key. Text that
+/// owns its bytes is found with a `[]u8`, for example, and `@std/bytes.alloy` has
+/// the hash and the comparison for these. The results must not
+/// change while a map holds the key, or it is not found again.
+#trait Key {
+    /// A number, or a reference or slice from the key.
+    type Look;
+    /// What finds this key.
+    look :: (key: &Self) -> Self.Look;
+    /// The same number for equal values, and if possible others for different
+    /// ones. It does not have to look random, as maps mix its bits.
+    hash :: (look: Self.Look) -> u32;
+    equal :: (a: Self.Look, b: Self.Look) -> bool;
+}
+
+// Small numbers are their own hash. The upper half of a large one changes the
+// lower half.
+_hash_i64 :: (key: i64) -> u32 {
+    low := narrow(u32, key & 0xFFFFFFFF);
+    high := narrow(u32, (key >> 32) & 0xFFFFFFFF);
+    return low +% high *% 0x85EBCA6B;
+}
+_hash_u64 :: (key: u64) -> u32 { return narrow(u32, key & 0xFFFFFFFF) +% narrow(u32, key >> 32) *% 0x85EBCA6B; }
+_hash_usize :: (key: usize) -> u32 { return _hash_u64(narrow(u64, key)); }
+_hash_isize :: (key: isize) -> u32 { return _hash_i64(narrow(i64, key)); }
+_hash_u32 :: (key: u32) -> u32 { return key; }
+_hash_i32 :: (key: i32) -> u32 { return narrow(u32, widen(i64, key) & 0xFFFFFFFF); }
+_hash_u16 :: (key: u16) -> u32 { return widen(u32, key); }
+_hash_i16 :: (key: i16) -> u32 { return _hash_i32(widen(i32, key)); }
+_hash_u8 :: (key: u8) -> u32 { return widen(u32, key); }
+_hash_i8 :: (key: i8) -> u32 { return _hash_i32(widen(i32, key)); }
+#run {
+    for name in ["u8", "u16", "u32", "u64", "usize", "i8", "i16", "i32", "i64", "isize"] {
+        #insert syntax(
+            "_look_" + name + " :: (key: &" + name + ") -> " + name + " { return *key; }" +
+            "_equal_" + name + " :: (a: " + name + ", b: " + name + ") -> bool { return a == b; }" +
+            "#impl Key for " + name + " {" +
+            "    type Look = " + name + "; look = _look_" + name + "; hash = _hash_" + name + "; equal = _equal_" + name + ";" +
+            "}");
+    }
+}
+
+// The place in `size` buckets, which is not zero, for a hash. The product with
+// an odd number moves differences in any bits to the upper ones, which decide.
+_key_bucket :: (hash: u32, size: usize) -> usize {
+    mixed := hash *% 0x9E3779B9;
+    // For usual sizes, 32 bits are enough for the product.
+    if (size <= 0xFFFF) { return ((widen(usize, mixed) >> 16) * size) >> 16; }
+    return narrow(usize, (widen(u64, mixed) * widen(u64, size)) >> 32);
+}

@@ -1,0 +1,234 @@
+//! A hash map that grows, in memory from an allocator that its type names.
+//!
+//! Name the constructor once per key type, value type and allocator, for example
+//! `#insert map_new(u32, Sensor, Host) as new_sensors;`. The other functions find
+//! them from their arguments. The entries have positions from zero up to the
+//! length, in the order of insertion as long as nothing is removed. This order
+//! never depends on hashes or addresses.
+#import "heap.alloy";
+#import "key.alloy";
+
+// Memory for one entry, and one bucket of the hash table, which has as many
+// buckets as there is room for entries. Both links hold a position plus one, or
+// zero for none.
+#generic(K: type, V: type)
+_MapSlot :: struct {
+    // The first entry in the bucket. The rest only exists in slots in use.
+    first: u32;
+    // The next entry in the bucket of this one.
+    next: u32;
+    hash: u32;
+    key: K;
+    value: V;
+}
+
+/// Finds values of type `V` by keys of type `K`, which are all different, in
+/// memory from `A`. The end of its life destroys the entries, the last one
+/// first, and gives the memory back.
+#generic(K: Key, V: type, A: Allocator)
+#opaque Map :: struct {
+    // Memory for `room` slots, of which the first `used` hold entries. Null
+    // without any room.
+    slots: *mut _MapSlot(K, V);
+    used: usize;
+    room: usize;
+}
+#impl Drop for Map { drop = map_drop; }
+#generic(K: Key, V: type, A: Allocator)
+map_drop :: (m: &mut Map(K, V, A)) {
+    _map_destroy(&mut *m);
+    if (m.room == 0) { return; }
+    #unsafe A.release(cast(*mut void, m.slots), m.room * size_of(_MapSlot(K, V)), align_of(_MapSlot(K, V)));
+}
+
+/// An empty map. It allocates nothing until something is added.
+#generic(K: Key, V: type, A: Allocator)
+map_new :: () -> Map(K, V, A) { return Map(K, V, A).{null, 0, 0}; }
+
+/// The number of entries.
+#generic(K: Key, V: type, A: Allocator)
+map_len :: (m: &Map(K, V, A)) -> usize { return m.used; }
+
+/// The number of entries that fit without more memory.
+#generic(K: Key, V: type, A: Allocator)
+map_capacity :: (m: &Map(K, V, A)) -> usize { return m.room; }
+
+/// The position of the entry with the key, or `.None`. It stays valid until
+/// something is removed. Takes constant time on average.
+#generic(K: Key, V: type, A: Allocator)
+map_find :: (m: &Map(K, V, A), key: K.Look) -> Option(usize) { return _map_search(m, key, K.hash(key)); }
+
+/// Does the same with the hash of the key.
+#generic(K: Key, V: type, A: Allocator)
+_map_search :: (m: &Map(K, V, A), key: K.Look, hash: u32) -> Option(usize) {
+    if (m.used == 0) { return .None; }
+    slots := #unsafe m.slots[0..m.room];
+    mut link := slots[_key_bucket(hash, slots.len)].first;
+    while (link != 0) {
+        at := widen(usize, link - 1);
+        slot := &slots[at];
+        if (slot.hash == hash && K.equal(K.look(&slot.key), key)) { return .Some(at); }
+        link = slot.next;
+    }
+    return .None;
+}
+
+/// Whether there is an entry with the key.
+#generic(K: Key, V: type, A: Allocator)
+map_has :: (m: &Map(K, V, A), key: K.Look) -> bool {
+    match (map_find(m, key)) { .Some(_) => { return true; }, .None => { return false; }, }
+}
+
+/// Borrows the key at a position. Traps from the length on.
+#generic(K: Key, V: type, A: Allocator)
+map_key :: (m: &Map(K, V, A), position: usize) -> &K {
+    if (position >= m.used) { #trap("map position out of bounds"); }
+    return #unsafe &m.slots[0..m.used][position].key;
+}
+
+/// Borrows the value at a position. Traps from the length on.
+#generic(K: Key, V: type, A: Allocator)
+map_value :: (m: &Map(K, V, A), position: usize) -> &V {
+    if (position >= m.used) { #trap("map position out of bounds"); }
+    return #unsafe &m.slots[0..m.used][position].value;
+}
+
+/// Like `map_value`, with exclusive access to the value.
+#generic(K: Key, V: type, A: Allocator)
+map_value_mut :: (m: &mut Map(K, V, A), position: usize) -> &mut V {
+    if (position >= m.used) { #trap("map position out of bounds"); }
+    return #unsafe &mut m.slots[mut 0..m.used][position].value;
+}
+
+/// Changes the memory to hold `room` slots, which is not zero and more than now.
+/// False without memory, and the map is as before.
+#generic(K: Key, V: type, A: Allocator)
+_map_resize :: (m: &mut Map(K, V, A), room: usize) -> bool {
+    // The links have 32 bits.
+    if (widen(u64, room) > 0xFFFFFFFF) { return false; }
+    // Stops at the largest size if it overflows, which no allocator has.
+    size := room *| size_of(_MapSlot(K, V));
+    mut memory: *mut void = null;
+    if (m.room == 0) {
+        memory = A.allocate(size, align_of(_MapSlot(K, V)));
+    } else {
+        old := m.room * size_of(_MapSlot(K, V));
+        memory = #unsafe A.resize(cast(*mut void, m.slots), old, size, align_of(_MapSlot(K, V)));
+    }
+    if (memory == null) { return false; }
+    m.slots = #unsafe cast(*mut _MapSlot(K, V), memory);
+    m.room = room;
+    // Every entry can be in another bucket now.
+    slots := #unsafe m.slots[mut 0..room];
+    for (i in 0..slots.len) { slots[i].first = 0; }
+    for (i in 0..m.used) { _map_link(&mut *m, i); }
+    return true;
+}
+
+/// Puts the entry at `at` in front of its bucket.
+#generic(K: Key, V: type, A: Allocator)
+_map_link :: (m: &mut Map(K, V, A), at: usize) {
+    slots := #unsafe m.slots[mut 0..m.room];
+    bucket := _key_bucket(slots[at].hash, slots.len);
+    slots[at].next = slots[bucket].first;
+    slots[bucket].first = narrow(u32, at + 1);
+}
+
+/// Takes the entry at `at` out of its bucket.
+#generic(K: Key, V: type, A: Allocator)
+_map_unlink :: (m: &mut Map(K, V, A), at: usize) {
+    slots := #unsafe m.slots[mut 0..m.room];
+    bucket := _key_bucket(slots[at].hash, slots.len);
+    link := narrow(u32, at + 1);
+    next := slots[at].next;
+    if (slots[bucket].first == link) {
+        slots[bucket].first = next;
+        return;
+    }
+    mut before := widen(usize, slots[bucket].first - 1);
+    while (slots[before].next != link) { before = widen(usize, slots[before].next - 1); }
+    slots[before].next = next;
+}
+
+/// Makes room for `more` entries after those stored. False without memory, and
+/// the map is as before. Takes time proportional to the room if it has to grow.
+#generic(K: Key, V: type, A: Allocator)
+map_reserve :: (m: &mut Map(K, V, A), more: usize) -> bool {
+    if (more <= m.room - m.used) { return true; }
+    need := m.used +| more;
+    mut room := m.room *| 2;
+    if (room < 4) { room = 4; }
+    if (room > need && _map_resize(&mut *m, room)) { return true; }
+    return _map_resize(&mut *m, need);
+}
+
+/// Sets the value for a key. The result has the previous value, if any, whose
+/// entry keeps its position and its key. A new entry is the last one. Without
+/// memory for it, the map is unchanged, the error gives the value back and the
+/// key is destroyed. Call `map_reserve` first to keep it. Takes constant time on
+/// average.
+#generic(K: Key, V: type, A: Allocator)
+map_insert :: (m: &mut Map(K, V, A), key: K, value: V) -> Result(Option(V), V) {
+    hash := K.hash(K.look(&key));
+    match (_map_search(&*m, K.look(&key), hash)) {
+        .Some(at) => { return .Ok(.Some(#exchange(map_value_mut(m, at), value))); },
+        .None => {},
+    }
+    if (!map_reserve(&mut *m, 1)) { return .Err(value); }
+    slots := #unsafe m.slots[mut 0..m.room];
+    at := m.used;
+    slots[at].hash = hash;
+    #unsafe store(&mut slots[at].key, key);
+    #unsafe store(&mut slots[at].value, value);
+    _map_link(&mut *m, at);
+    m.used = at + 1;
+    return .Ok(.None);
+}
+
+/// Removes the entry with the key, destroys its key and returns its value, or
+/// `.None`. The last entry takes the position. Keeps the memory. Takes constant
+/// time on average.
+#generic(K: Key, V: type, A: Allocator)
+map_remove :: (m: &mut Map(K, V, A), key: K.Look) -> Option(V) {
+    match (map_find(&*m, key)) {
+        .Some(at) => {
+            last := m.used - 1;
+            _map_unlink(&mut *m, at);
+            if (at != last) { _map_unlink(&mut *m, last); }
+            slots := #unsafe m.slots[mut 0..m.room];
+            _old := #unsafe load(&mut slots[at].key);
+            value := #unsafe load(&mut slots[at].value);
+            if (at != last) {
+                slots[at].hash = slots[last].hash;
+                moved_key := #unsafe load(&mut slots[last].key);
+                #unsafe store(&mut slots[at].key, moved_key);
+                moved_value := #unsafe load(&mut slots[last].value);
+                #unsafe store(&mut slots[at].value, moved_value);
+                _map_link(&mut *m, at);
+            }
+            m.used = last;
+            return .Some(value);
+        },
+        .None => { return .None; },
+    }
+}
+
+/// Destroys the entries and leaves the buckets as they are.
+#generic(K: Key, V: type, A: Allocator)
+_map_destroy :: (m: &mut Map(K, V, A)) {
+    slots := #unsafe m.slots[mut 0..m.room];
+    while (m.used > 0) {
+        m.used -= 1;
+        #unsafe load(&mut slots[m.used].value);
+        #unsafe load(&mut slots[m.used].key);
+    }
+}
+
+/// Destroys all entries, the last one first. Keeps the memory. Takes time
+/// proportional to the capacity.
+#generic(K: Key, V: type, A: Allocator)
+map_clear :: (m: &mut Map(K, V, A)) {
+    _map_destroy(&mut *m);
+    slots := #unsafe m.slots[mut 0..m.room];
+    for (i in 0..slots.len) { slots[i].first = 0; }
+}

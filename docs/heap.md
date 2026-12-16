@@ -106,6 +106,80 @@ with `list_push`.
 A list of a [pool](#a-pool-for-firmware) grows inside one slot, so it cannot hold
 more than fits in there. [words.alloy](../examples/words.alloy) uses a list of lists.
 
+## Maps
+
+`Map(K, V, A)` from `@std/map.alloy` finds values of type `V` by keys of type `K`.
+A key occurs once. For a map without a heap, see
+[Table](collections.md#table).
+
+```alloy
+#import "@std/heap_host.alloy";
+#import "@std/map.alloy";
+#insert map_new(u32, u32, Host) as new_counts;
+
+count :: (counts: &mut Map(u32, u32, Host), id: u32) -> bool {
+    match (map_find(&*counts, id)) {
+        .Some(at) => { *map_value_mut(counts, at) += 1; return true; },
+        .None => {},
+    }
+    match (map_insert(counts, id, 1)) { .Ok(_) => { return true; }, .Err(_) => { return false; }, }
+}
+```
+
+`map_find` gives the position of an entry, and the position gives its key and
+value. The time is the average, as many keys can share a bucket.
+
+| Function | Result | Time |
+|---|---|---|
+| `map_new()` | An empty map, without memory yet | Constant |
+| `map_len(&m)`, `map_capacity(&m)` | `usize`: entries stored, and entries that fit without more memory | Constant |
+| `map_find(&m, key)` | `.Some(position)`, or `.None` | Constant |
+| `map_has(&m, key)` | Whether the key is there | Constant |
+| `map_key(&m, i)`, `map_value(&m, i)`, `map_value_mut(&mut m, i)` | `&K`, `&V` or `&mut V`, traps from the length on | Constant |
+| `map_insert(&mut m, key, value)` | `.Ok(.Some(previous value))`, `.Ok(.None)` for a new key, or `.Err(value)` without memory | Constant |
+| `map_remove(&mut m, key)` | `.Some(value)`, or `.None` without the key | Constant |
+| `map_clear(&mut m)` | Destroys all entries, the last one first, and keeps the memory | Capacity |
+| `map_reserve(&mut m, n)` | Makes room for `n` more entries. False without memory | Capacity |
+
+Positions run from zero to the length, so this visits all entries:
+
+```alloy
+for (i in 0..map_len(&counts)) { total += *map_value(&counts, i); }
+```
+
+The order is the one of insertion, until `map_remove` moves the last entry to the
+position of the removed one. It never depends on hashes or addresses, so the same
+program always visits the same order. Setting the value of a known key keeps its
+position.
+
+`map_insert` destroys the key if there is no memory. Call `map_reserve(&mut m, 1)`
+first to keep it. A map grows like a [list](#lists). An entry takes 12 bytes
+besides its key and value, and their padding.
+
+### Keys
+
+All integers are keys. For other types, implement the trait `Key` from
+`@std/key.alloy`, which `@std/map.alloy` imports. `Look` is what a search takes.
+It can be a number, or a reference or slice from the key.
+
+```alloy
+#insert List(u8, Host) as Word;
+#insert list_slice(u8, Host) as word_bytes;
+#impl Key for Word { type Look = []u8; look = word_bytes; hash = bytes_hash; equal = bytes_equal; }
+```
+
+A `Map(Word, u32, Host)` owns its words, and `map_find(&m, "text")` needs no memory.
+`bytes_hash` and `bytes_equal` are in `@std/bytes.alloy`. See
+[word_count.alloy](../examples/word_count.alloy).
+
+- `look` gives the `Look` of a key, `hash` a `u32` for it, and `equal` compares two.
+- Equal values need equal hashes. A hash does not have to look random, so a small
+  number can be its own hash.
+- The results must not change while a map holds the key. Otherwise the entry may not be
+  found again, and `table_remove` can stop the program. Memory stays intact.
+- Someone who chooses the keys can give many of them the same bucket, and each search
+  then takes time proportional to the length.
+
 ## The heap of the operating system
 
 `@std/heap_host.alloy` has the allocator `Host`, which uses `malloc`, `realloc`
@@ -164,7 +238,7 @@ methods take sizes in bytes, and the alignment as a power of two.
 | `#unsafe resize(memory, old, size, align)` | Changes the size and keeps the content. The result can be elsewhere. Null leaves `memory` as it was |
 | `#unsafe release(memory, size, align)` | Takes the memory back, with the size and alignment that it has |
 
-Lists use `resize`, and `Box` does not.
+Lists and maps use `resize`, and `Box` does not.
 
 The methods have no receiver, so an allocator keeps its state at module scope,
 and each one is a heap of its own. State that interrupt handlers use too belongs
@@ -172,8 +246,8 @@ in [`#protected` storage](critical.md).
 
 ## Limitations
 
-- Boxes and lists cannot hold references, slices or structs that contain them.
-- A plain module variable cannot hold a box or a list. [`#protected`
+- Boxes, lists and maps cannot hold references, slices or structs that contain them.
+- A plain module variable cannot hold any of them. [`#protected`
   storage](critical.md) can, as an `Option` that starts as `.None`.
 - `box_new` takes the value as an argument, so a large one is on the stack
   first unless the optimizer builds it in place.

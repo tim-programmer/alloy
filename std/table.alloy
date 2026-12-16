@@ -1,0 +1,175 @@
+//! A hash map with a fixed capacity that lives wherever its owner puts it.
+//!
+//! Name the constructor once per key type, value type and capacity, for example
+//! `#insert table_new(u32, Sensor, 16) as new_sensors;`. The other functions
+//! find them from their arguments. The entries have positions from zero up to
+//! the length, in the order of insertion as long as nothing is removed. None of
+//! the functions allocates.
+#import "key.alloy";
+
+/// The key and the value of an entry.
+#generic(K: type, V: type)
+_TableEntry :: struct { key: K; value: V; }
+
+/// Finds up to `N` values of type `V` by keys of type `K`, which are all
+/// different. `N` is at most 65,535. A table with capacity zero is valid.
+#generic(K: Key, V: type, N: usize)
+#opaque Table :: struct {
+    // The first entry in each bucket and the next one after each entry, as a
+    // position plus one, or zero for none.
+    first: [N]u16;
+    next: [N]u16;
+    // The first `used` entries hold a value and the others are .None.
+    entries: [N]Option(_TableEntry(K, V));
+    used: usize;
+}
+
+/// An empty table.
+#generic(K: Key, V: type, N: usize)
+table_new :: () -> Table(K, V, N) { return Table(K, V, N).{[0; N], [0; N], [.None; N], 0}; }
+
+/// The number of entries.
+#generic(K: Key, V: type, N: usize)
+table_len :: (t: &Table(K, V, N)) -> usize { return t.used; }
+
+/// The number of entries that fit.
+#generic(K: Key, V: type, N: usize)
+table_capacity :: (t: &Table(K, V, N)) -> usize {
+    // The links have 16 bits.
+    if (t.entries.len > 65535) { return 65535; }
+    return t.entries.len;
+}
+
+/// The position of the entry with the key, or `.None`. It stays valid until
+/// something is removed. Takes constant time on average.
+#generic(K: Key, V: type, N: usize)
+table_find :: (t: &Table(K, V, N), key: K.Look) -> Option(usize) {
+    if (t.used == 0) { return .None; }
+    mut link := t.first[_key_bucket(K.hash(key), t.first.len)];
+    while (link != 0) {
+        at := widen(usize, link - 1);
+        if (K.equal(K.look(table_key(t, at)), key)) { return .Some(at); }
+        link = t.next[at];
+    }
+    return .None;
+}
+
+/// Whether there is an entry with the key.
+#generic(K: Key, V: type, N: usize)
+table_has :: (t: &Table(K, V, N), key: K.Look) -> bool {
+    match (table_find(t, key)) { .Some(_) => { return true; }, .None => { return false; }, }
+}
+
+/// Borrows the key at a position. Traps from the length on.
+#generic(K: Key, V: type, N: usize)
+table_key :: (t: &Table(K, V, N), position: usize) -> &K {
+    match (&t.entries[position]) {
+        .Some(entry) => { return &entry.key; },
+        .None => { #trap("table position out of bounds"); },
+    }
+}
+
+/// Borrows the value at a position. Traps from the length on.
+#generic(K: Key, V: type, N: usize)
+table_value :: (t: &Table(K, V, N), position: usize) -> &V {
+    match (&t.entries[position]) {
+        .Some(entry) => { return &entry.value; },
+        .None => { #trap("table position out of bounds"); },
+    }
+}
+
+/// Like `table_value`, with exclusive access to the value.
+#generic(K: Key, V: type, N: usize)
+table_value_mut :: (t: &mut Table(K, V, N), position: usize) -> &mut V {
+    match (&mut t.entries[position]) {
+        .Some(entry) => { return &mut entry.value; },
+        .None => { #trap("table position out of bounds"); },
+    }
+}
+
+/// The bucket of the entry at `at`.
+#generic(K: Key, V: type, N: usize)
+_table_bucket :: (t: &Table(K, V, N), at: usize) -> usize {
+    return _key_bucket(K.hash(K.look(table_key(t, at))), t.first.len);
+}
+
+/// Puts the entry at `at` in front of its bucket.
+#generic(K: Key, V: type, N: usize)
+_table_link :: (t: &mut Table(K, V, N), at: usize) {
+    bucket := _table_bucket(&*t, at);
+    t.next[at] = t.first[bucket];
+    t.first[bucket] = narrow(u16, at + 1);
+}
+
+/// Takes the entry at `at` out of its bucket. Traps if the key has changed its
+/// hash.
+#generic(K: Key, V: type, N: usize)
+_table_unlink :: (t: &mut Table(K, V, N), at: usize) {
+    bucket := _table_bucket(&*t, at);
+    link := narrow(u16, at + 1);
+    if (t.first[bucket] == link) {
+        t.first[bucket] = t.next[at];
+        return;
+    }
+    mut before := widen(usize, t.first[bucket] - 1);
+    while (t.next[before] != link) { before = widen(usize, t.next[before] - 1); }
+    t.next[before] = t.next[at];
+}
+
+/// Sets the value for a key. The result has the previous value, if any, whose
+/// entry keeps its position and its key. A new entry is the last one. A full
+/// table without the key is left unchanged, the error gives the value back and
+/// the key is destroyed. Takes constant time on average.
+#generic(K: Key, V: type, N: usize)
+table_insert :: (t: &mut Table(K, V, N), key: K, value: V) -> Result(Option(V), V) {
+    match (table_find(&*t, K.look(&key))) {
+        .Some(at) => { return .Ok(.Some(#exchange(table_value_mut(t, at), value))); },
+        .None => {},
+    }
+    if (t.used == table_capacity(&*t)) { return .Err(value); }
+    at := t.used;
+    t.entries[at] = .Some(_TableEntry(K, V).{key, value});
+    t.used += 1;
+    _table_link(t, at);
+    return .Ok(.None);
+}
+
+/// Removes the entry with the key, destroys its key and returns its value, or
+/// `.None`. The last entry takes the position. Takes constant time on average.
+#generic(K: Key, V: type, N: usize)
+table_remove :: (t: &mut Table(K, V, N), key: K.Look) -> Option(V) {
+    match (table_find(&*t, key)) {
+        .Some(at) => {
+            last := t.used - 1;
+            _table_unlink(&mut *t, at);
+            if (at != last) { _table_unlink(&mut *t, last); }
+            match (&mut t.entries[at]) {
+                .Some(entry) => {
+                    // Both values leave the entry, so nothing is left to destroy.
+                    _old := #unsafe load(&mut entry.key);
+                    value := #unsafe load(&mut entry.value);
+                    #unsafe store(&mut t.entries[at], .None);
+                    t.used = last;
+                    if (at != last) {
+                        t.entries[at] = #exchange(&mut t.entries[last], .None);
+                        _table_link(t, at);
+                    }
+                    return .Some(value);
+                },
+                .None => { return .None; },
+            }
+        },
+        .None => { return .None; },
+    }
+}
+
+/// Destroys all entries, the last one first. Takes time proportional to the
+/// capacity.
+#generic(K: Key, V: type, N: usize)
+table_clear :: (t: &mut Table(K, V, N)) {
+    while (t.used > 0) {
+        t.used -= 1;
+        t.entries[t.used] = .None;
+    }
+    for (first in &mut t.first) { *first = 0; }
+}

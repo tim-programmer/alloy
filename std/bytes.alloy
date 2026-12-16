@@ -21,6 +21,16 @@ bytes_equal :: (a: []u8, b: []u8) -> bool {
     return true;
 }
 
+/// A number that is the same for equal bytes and usually differs for others, for
+/// keys of `@std/map.alloy`. Someone who chooses the bytes can make many hashes
+/// equal. Use `crc32` to find errors in data.
+bytes_hash :: (data: []u8) -> u32 {
+    // FNV-1a.
+    mut hash: u32 = 0x811C9DC5;
+    for (byte in &data) { hash = (hash ^ widen(u32, *byte)) *% 0x01000193; }
+    return hash;
+}
+
 bytes_fill :: (dest: []mut u8, value: u8) {
     mut i: usize = 0;
     while (i < dest.len) {
