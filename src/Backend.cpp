@@ -2521,6 +2521,9 @@ class Backend {
     }
     if (n.kind == "rounding")
       return rounding(n.value, expr(c[0]));
+    if (n.kind == "wrap")
+      return b.CreateIntCast(expr(c[1]), type(id),
+                             a.types[c[1]].starts_with('i'));
     if (n.kind == "narrow" && type(c[1])->isFloatingPointTy())
       return narrowFloat(id);
     if (n.kind == "narrow") {

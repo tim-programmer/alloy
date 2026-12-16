@@ -1,5 +1,6 @@
 #include "Frontend.h"
 #include <llvm/Support/SaveAndRestore.h>
+#include <set>
 #include <utility>
 
 namespace alloy {
@@ -51,6 +52,8 @@ class Parser {
   Tree tree;
   size_t pos = 0;
   bool generating = false;
+  // The types that the #generic around a declaration takes.
+  std::set<Text> typeParameters;
   unsigned depth = 0;
   // What break and continue would leave. A #for block is repeated by the
   // compiler and has no runtime loop.
@@ -267,8 +270,9 @@ class Parser {
       auto value = expression();
       expect(")");
       left = node(start, "exchange", {}, {place, value});
-    } else if (layout.empty() && (at() == "widen" || at() == "narrow") &&
-               at(1) == "(") {
+    } else if (layout.empty() &&
+               (((at() == "widen" || at() == "narrow") && at(1) == "(") ||
+                wrapping())) {
       auto conversion = at();
       pos += 2;
       auto target = type();
@@ -439,6 +443,19 @@ class Parser {
       }
     }
     return left;
+  }
+  // Whether this is wrap(type, x). Functions can have the name as well, so
+  // anything but the name of a type after the parenthesis is an argument.
+  bool wrapping() {
+    static constexpr Text numbers[] = {
+        "i8",   "i16", "i32",  "i64",    "isize",  "u8",
+        "u16",  "u32", "u64",  "usize",  "f32",    "f64",
+        "bool", "int", "uint", "c_long", "c_ulong"};
+    if (at() != "wrap" || at(1) != "(")
+      return false;
+    if (at(2) == "Self" || typeParameters.contains(at(2)))
+      return at(3) == "," || (at(3) == "." && at(5) == ",");
+    return at(3) == "," && std::ranges::contains(numbers, at(2));
   }
   void reserve(Text label) {
     if (label == "cast" || label == "load" || label == "store")
@@ -643,6 +660,7 @@ class Parser {
     }
     if (eat("#generic")) {
       Guard guard(*this);
+      llvm::SaveAndRestore types(typeParameters);
       expect("(");
       std::vector<Id> parts;
       do {
@@ -659,6 +677,7 @@ class Parser {
               bounds.push_back(node(bound, "bound", name()));
             } while (eat("+"));
           }
+          typeParameters.insert(key);
           parts.push_back(node(p, "type-param", key, std::move(bounds)));
         }
       } while (eat(","));

@@ -230,6 +230,61 @@ static uint64_t next(void) { state ^= state << 13; state ^= state >> 7; state ^=
                         if want:
                             self.assertIn(want, output)
 
+    def test_wrap(self):
+        """wrap gives what a cast gives in C, for all pairs of integer types and at compile time."""
+        widths = {f"{sign}{bits}": f"{'u' * (sign == 'u')}int{bits}_t" for sign in "iu" for bits in (8, 16, 32, 64)}
+        types = widths | {"usize": "uintptr_t", "isize": "intptr_t"}
+        samples = [0, 1, 0x7F, 0x80, 0xFF, 0x100, 0x7FFF, 0x8000, 0x12345678, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF,
+                   0x100000000, 0x123456789ABCDEF0, 0x7FFFFFFFFFFFFFFF, 0x8000000000000000, 0xFFFFFFFFFFFFFFFE]
+        alloy, c, checks = [], ["#include <stdint.h>"], []
+        for f, cf in types.items():
+            for t, ct in types.items():
+                alloy.append(f"#export {f}_{t} :: (x: {f}) -> {t} {{ return wrap({t}, x); }}")
+                c.append(f"{ct} {f}_{t}({cf});")
+                checks.append(f"if ({f}_{t}(({cf})x) != ({ct})({cf})x) return 1;")
+        c.append("int main(void) { static const uint64_t samples[] = {" + ", ".join(f"{x}u" for x in samples) + "};\n"
+                 "for (unsigned i = 0; i < sizeof samples / sizeof *samples; ++i) { uint64_t x = samples[i];\n" +
+                 "\n".join(checks) + "}\nreturn 0; }")
+
+        def fold(value, name):
+            bits = int(name[1:])
+            value &= (1 << bits) - 1
+            return value - (1 << bits) if name[0] == "i" and value >> (bits - 1) else value
+        for f in widths:
+            for t in widths:
+                for i, sample in enumerate(samples):
+                    x = fold(sample, f)
+                    # The smallest i64 has no literal.
+                    if min(x, fold(x, t)) > -(1 << 63):
+                        alloy.append(f"X{i}_{f}_{t}: {f} : {x};\n#assert(wrap({t}, X{i}_{f}_{t}) == {fold(x, t)});")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "wrap.alloy").write_text("\n".join(alloy))
+            (root / "main.c").write_text("\n".join(c))
+            for level in ("-O0", "-O2"):
+                self.run_tool("object", level, root / "wrap.alloy", root / "wrap.o")
+                subprocess.run(["clang", "-o", root / "wrap", root / "main.c", root / "wrap.o"], check=True, timeout=60)
+                subprocess.run([root / "wrap"], check=True, timeout=10)
+            for target in ("thumbv6m-none-eabi", "thumbv8m.main-none-eabi", "riscv32-unknown-elf"):
+                self.run_tool("object", "--target=" + target, root / "wrap.alloy", root / "wrap.o")
+        self.run_tool("check", "-", text="#generic(T: type) low :: (_like: &T, x: i64) -> T { return wrap(T, x); }\n"
+                      "#test t :: () { wrap: u8 = 0; #assert(low(&wrap, 300) == 44); }")
+        # A program can have a function of this name, also beside the conversion.
+        self.run_tool("test", "-", text="""
+wrap :: (x: i32, n: i32) -> i32 { return wrap(i32, widen(i64, x) * 10) + n; }
+#generic(T: type) both :: (x: T, n: i32) -> i32 { return wrap(n, 5) + wrap(i32, wrap(T, n)); }
+#run { #insert syntax("made :: (x: i64) -> u8 { return wrap(u8, x); }"); }
+#test t :: () { T := 1; #assert(wrap(2, 3) == 23 && wrap(T, 3) == 13 && both(wrap(u8, 0), 258) == 2587 && made(257) == 1); }
+""")
+        for source, error in (
+                ("f :: () -> i32 { return wrap(1, 2); }", "unknown function 'wrap'"),
+                ("f :: (x: f32) -> i32 { return wrap(i32, x); }", "wrap requires integers"),
+                ("f :: (x: i32) -> f32 { return wrap(f32, x); }", "wrap requires integers"),
+                ("f :: (x: bool) -> i32 { return wrap(i32, x); }", "wrap requires integers"),
+                ("f :: (x: i64) -> i32 { return wrap(i16, x); }", "expected i32, found i16")):
+            with self.subTest(source=source):
+                self.assertIn(error, self.run_tool("check", "-", text=source, code=1))
+
     def test_own_trunc(self):
         """A function that the program declares comes before the builtin."""
         for source in (

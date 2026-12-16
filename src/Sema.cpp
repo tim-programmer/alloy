@@ -1531,7 +1531,7 @@ class Checker {
       return error(id, "expression nesting limit exceeded");
     llvm::SaveAndRestore guard(depth, depth + 1);
     auto &n = nodes[id];
-    if (n.kind == "widen" || n.kind == "narrow") {
+    if (n.kind == "widen" || n.kind == "narrow" || n.kind == "wrap") {
       bool narrow = n.kind == "narrow";
       auto dst = type(n.children[0]);
       auto src = expr(n.children[1]);
@@ -1540,6 +1540,10 @@ class Checker {
       auto to = shapes[dst].name, from = shapes[src.type].name;
       std::string op(n.kind);
       bool sign = from.front() == 'i';
+      if (op == "wrap")
+        return integer(to) && integer(from)
+                   ? Value{dst, false, false, src.constant}
+                   : error(id, "wrap requires integers");
       if (!narrow && floating(to) && numeric(from)) {
         unsigned exact = to == "f32" ? 24 : 53;
         if (floating(from) ? bits(from) > bits(to) : bits(from) - sign > exact)

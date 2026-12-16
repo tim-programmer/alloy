@@ -222,7 +222,8 @@ class Resolver {
       return typeOf(c[0]);
     if (n.kind == "await" || n.kind == "rounding")
       return typeOf(c[0]);
-    if (n.kind == "widen" || n.kind == "narrow" || n.kind == "raw-cast")
+    if (n.kind == "widen" || n.kind == "narrow" || n.kind == "wrap" ||
+        n.kind == "raw-cast")
       return c[0];
     if (n.kind == "propagate")
       return payload(typeOf(c[0]), "Some");

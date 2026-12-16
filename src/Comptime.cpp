@@ -376,6 +376,12 @@ class Evaluator {
                                                  : Float::rmTowardZero);
       return scalar(value.bitcastToAPInt());
     }
+    if (n.kind == "wrap") {
+      auto value = expr(frame, c[1]);
+      auto bits = width(id, a.types[id]);
+      return scalar(a.types[c[1]].starts_with('i') ? value.sextOrTrunc(bits)
+                                                   : value.zextOrTrunc(bits));
+    }
     if (n.kind == "narrow" && floating(c[1])) {
       Float value(format(c[1]), expr(frame, c[1]));
       llvm::APSInt out(width(id, a.types[id]), a.types[id].starts_with('u'));

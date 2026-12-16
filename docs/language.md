@@ -103,7 +103,7 @@ for `while (true)`.
   that it would become zero, is an error. So is one with more than 2000
   characters. Typed numeric values require matching
   types. There is no automatic widening or narrowing. Use
-  [`widen` and `narrow`](#convert-numbers).
+  [`widen`, `narrow` and `wrap`](#convert-numbers).
 - Strings have type `[]u8`. The literal `null` needs a raw pointer context.
   A pointer to `void` is permitted but cannot be dereferenced. A `*mut T`
   can be passed, returned, assigned or stored where a `*T` is expected.
@@ -244,7 +244,7 @@ unary       = await | ("#run" | "~" | "-" | "-%" | "!" | "*" | "&" ["mut"] | "#u
 await       = "await" (name "(" [expr {"," expr}] ")" | "until" "(" name "," expr ")"
             | "yield" "(" ")") {postfix} ;
 primary     = name | integer | float | string | "true" | "false" | "null"
-            | "#exchange" "(" expr "," expr ")" | ("widen" | "narrow" | "cast") "(" type "," expr ")" | ("trunc" | "floor" | "ceil" | "round") "(" expr ")" | "dyn" "(" name "," expr ")"
+            | "#exchange" "(" expr "," expr ")" | ("widen" | "narrow" | "wrap" | "cast") "(" type "," expr ")" | ("trunc" | "floor" | "ceil" | "round") "(" expr ")" | "dyn" "(" name "," expr ")"
             | "." name ["(" expr ")"]
             | name ["(" argument {"," argument} ")"] "." "{" [expr {"," expr} [","]] "}"
             | [layout] "[" [expr {"," expr} [","]] "]"
@@ -1329,10 +1329,11 @@ volts: f32 = widen(f32, sample) * 0.1;
 count := narrow(u32, total);               // traps if negative
 code := narrow(i16, trunc(volts * 1000.0)); // like (int16_t) in C, but checked
 level := narrow(u8, round(volts * 10.0f));  // the nearest, 2.5 gives 3
+hash := wrap(i32, product);                // the low 32 bits of an i64
 ```
 
-Both keep the value. `widen` cannot fail. `narrow` traps if the value does not
-fit, and in `#run` it fails compilation.
+`widen` and `narrow` keep the value. `widen` cannot fail. `narrow` traps if the
+value does not fit, and in `#run` it fails compilation.
 
 `widen` takes a destination that holds every value of the source on the
 selected target: a wider integer, an unsigned integer in a wider signed one, an
@@ -1346,6 +1347,15 @@ target and traps if the `i32` is negative. `narrow` from `usize` and `isize`
 takes any integer type as well. An alias counts as its type once a value has it
 or a generic function gets it as `T`, so go through `i64` to convert a `c_long`
 to `u64`.
+
+`wrap` takes any integer to any integer type, as a cast between integers does in
+C. It never traps. A smaller type keeps the low bits, so `wrap(u8, 300)` is 44
+and `wrap(i8, x)` is negative if bit 7 of `x` is set. A larger type repeats the
+sign of a signed source: `wrap(u32, x)` for an `i8` of -1 is `0xFFFFFFFF`.
+
+`wrap` is not reserved: a program can have a function of this name. Only a call
+whose first argument is the name of a number type or of a type parameter, as in
+`wrap(T, x)`, is the conversion.
 
 `narrow` also takes `f32` and `f64` to any integer type. It traps if the value
 has a fraction, is out of range or is not a number, and a test or `#run` says
