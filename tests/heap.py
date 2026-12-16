@@ -198,4 +198,170 @@ go :: () {
             self.assertNotIn("malloc", subprocess.check_output(["llvm-nm", "-u", obj], text=True))
 
 
+POOL = f'#import "{std.as_posix()}/heap_pool.alloy";' + """
+Token :: struct { id: u32; }
+#shared dropped: u32 = 0;
+token_drop :: (t: &mut Token) { atomic_add(dropped, t.id); }
+#impl Drop for Token { drop = token_drop; }
+#run { #insert pool("Tokens", "Token", 3); }
+#insert box_new(Token, Tokens) as new_token;
+token :: (id: u32) -> Box(Token, Tokens) {
+    match (new_token(Token.{id})) { .Ok(b) => { return b; }, .Err(_) => { #trap("no memory"); }, }
+}
+full :: () -> bool { match (new_token(Token.{0})) { .Ok(_) => { return false; }, .Err(_) => { return true; }, } }
+peak :: () -> usize { critical { return pool_peak(&tokens_pool); } }
+"""
+
+
+class Pool(unittest.TestCase):
+    def invoke(self, source, *args, code=0):
+        result = subprocess.run([compiler, *args, "-"], input=POOL + source, text=True, capture_output=True, timeout=60)
+        self.assertEqual(result.returncode, code, (source, result))
+        return result
+
+    def passes(self, source, count=1):
+        self.assertIn(f"{count} passed, 0 failed", self.invoke(source, "test").stdout)
+        for target in targets[:2]:
+            self.invoke(source, "ir", "--target=" + target)
+
+    def rejects(self, source, reason):
+        self.assertIn(reason, self.invoke(source, "check", code=1).stderr)
+
+    def test_slots(self):
+        """Slots are reused in any order, and no two boxes share one."""
+        self.passes("""
+#test check :: () {
+    #assert(peak() == 0);
+    for (round in 0..4) {
+        mut a := token(1);
+        b := token(2);
+        mut c := token(3);
+        #assert(full() && peak() == 3);
+        a = c;
+        d := token(4);
+        #assert(full() && box_get(&a).id == 3 && box_get(&b).id == 2 && box_get(&d).id == 4);
+        box_take(b);
+        e := token(5);
+        #assert(box_get(&a).id == 3 && box_get(&d).id == 4 && box_get(&e).id == 5);
+    }
+    // Three rejected tokens have the number zero.
+    #assert(atomic_load(dropped) == 60 && peak() == 3 && !full());
+    critical { #assert(pool_capacity(&tokens_pool) == 3); }
+}""")
+
+    def test_types(self):
+        """Small, large and recursive values, and the largest alignment."""
+        self.passes("""
+Nothing :: struct {}
+Big :: struct { words: [4]u64; byte: u8; }
+Node :: struct { id: u8; next: Option(Box(Node, Nodes)); }
+#run {
+    #insert pool("Bytes", "u8", 5);
+    #insert pool("Nothings", "Nothing", 2);
+    #insert pool("Bigs", "Big", 2);
+    #insert pool("Nodes", "Node", 4);
+    #insert pool("None_", "u8", 0);
+}
+#insert box_new(u8, Bytes) as new_byte;
+#insert box_new(Nothing, Nothings) as new_nothing;
+#insert box_new(Big, Bigs) as new_big;
+#insert box_new(Node, Nodes) as new_node;
+#insert box_new(u8, None_) as new_none;
+byte :: (x: u8) -> Box(u8, Bytes) { match (new_byte(x)) { .Ok(b) => { return b; }, .Err(_) => { #trap("full"); }, } }
+big :: (x: u64) -> Box(Big, Bigs) { match (new_big(Big.{[x, x, x, x], 7})) { .Ok(b) => { return b; }, .Err(_) => { #trap("full"); }, } }
+#test bytes :: () {
+    a := byte(1); b := byte(2); c := byte(3); d := byte(4); e := byte(5);
+    #assert(*box_get(&a) == 1 && *box_get(&b) == 2 && *box_get(&c) == 3 && *box_get(&d) == 4 && *box_get(&e) == 5);
+}
+#test others :: () {
+    a := big(1); b := big(2);
+    #assert(box_get(&a).words[3] == 1 && box_get(&a).byte == 7 && box_get(&b).words[0] == 2);
+    match (new_nothing(Nothing.{})) { .Ok(_) => {}, .Err(_) => { #assert(false); }, }
+    match (new_none(1)) { .Ok(_) => { #assert(false); }, .Err(x) => { #assert(x == 1); }, }
+}
+#test list :: () {
+    for (round in 0..3) {
+        mut list: Option(Box(Node, Nodes)) = .None;
+        for (i in 0..4) {
+            match (new_node(Node.{narrow(u8, i), list})) { .Ok(b) => { list = .Some(b); }, .Err(_) => { #trap("full"); }, }
+        }
+    }
+}""", 3)
+
+    def test_interrupts(self):
+        """A handler allocates at every point of what the main program does."""
+        self.passes("""
+#shared kept: u32 = 0;
+#interrupt(16) Handler :: () {
+    match (new_token(Token.{100})) { .Ok(b) => { atomic_add(kept, box_get(&b).id); }, .Err(_) => { #trap("no memory"); }, }
+}
+#test check :: () {
+    mut delay: u32 = 0;
+    mut pending := false;
+    while (!pending) {
+        simulate_interrupt(Handler, delay);
+        delay += 1;
+        a := token(1);
+        b := token(1);
+        #assert(box_get(&a).id == 1 && box_get(&b).id == 1);
+        box_take(a);
+        c := token(1);
+        #assert(box_get(&b).id == 1 && box_get(&c).id == 1);
+        simulate_mask(true);
+        pending = simulate_pending(Handler);
+        simulate_mask(false);
+    }
+    #assert(delay > 15 && atomic_load(kept) == delay * 100 && peak() == 3);
+}""")
+
+    def test_resize(self):
+        self.passes("""
+#test check :: () {
+    p := tokens_pool_allocate(4, 4);
+    #assert(p != null && tokens_pool_allocate(100, 4) == null && tokens_pool_allocate(4, 64) == null);
+    #unsafe {
+        #assert(tokens_pool_resize(p, 4, 0, 4) == p && tokens_pool_resize(p, 4, 8, 4) == p);
+        #assert(tokens_pool_resize(p, 4, 100, 4) == null);
+        tokens_pool_release(p, 4, 4);
+    }
+    #assert(tokens_pool_allocate(4, 4) == p && peak() == 1);
+}""")
+
+    def test_errors(self):
+        # A second pool in place of one in use would hand out its slots again.
+        self.rejects("f :: () { critical { tokens_pool = tokens_pool_empty(); } }", "call requires #unsafe")
+        self.rejects("f :: () { critical { p := tokens_pool; } }", "cannot move out of protected state")
+        self.rejects("f :: () { critical { tokens_pool.fresh = 0; } }", "opaque")
+        self.rejects("f :: (p: *mut void) { critical { pool_release(&mut tokens_pool, p); } }", "call requires #unsafe")
+        # The destructor of the box uses the pool.
+        self.rejects("f :: (b: Box(Token, Tokens)) { critical { p := &mut tokens_pool; box_take(b); pool_peak(&*p); } }",
+                     "can reach protected state that is still borrowed")
+        self.rejects('#run { #insert pool("a b", "u8", 1); }', "invalid")
+        self.rejects('#run { #insert pool("Tokens", "u8", 1); }', "duplicate")
+        result = subprocess.run([compiler, "check", "--target=riscv32-unknown-elf", "-"], input=POOL, text=True, capture_output=True)
+        self.assertIn("RV32IM", result.stderr)
+
+    def test_code(self):
+        """The state starts as zeros, and the operations need no division or check."""
+        source = f'#import "{std.as_posix()}/heap_pool.alloy";' + """
+Node :: struct { a: u32; b: u32; c: u32; }
+#run { #insert pool("Nodes", "Node", 20); }
+#export take :: () -> *mut void { return nodes_pool_allocate(12, 4); }
+#export #unsafe give :: (p: *mut void) { #unsafe nodes_pool_release(p, 12, 4); }
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            obj = Path(tmp) / "a.o"
+            for target in targets[:2]:
+                subprocess.run([compiler, "object", "--target=" + target, "-", obj], input=source, text=True, check=True, timeout=60)
+                sizes = dict(line.split()[:2] for line in subprocess.check_output(["llvm-size", "-A", obj], text=True).splitlines()
+                             if line.startswith("."))
+                # A word for each slot, and two for the pool.
+                self.assertEqual(int(sizes[".bss"]), 20 * 16 + 8)
+                self.assertNotIn(".data", sizes)
+                self.assertLessEqual(int(sizes[".text.take"]), 64, target)
+                self.assertLessEqual(int(sizes[".text.give"]), 32, target)
+                code = subprocess.check_output(["llvm-objdump", "-d", "--no-show-raw-insn", obj], text=True)
+                self.assertNotIn("trap", code)
+
+
 unittest.main()

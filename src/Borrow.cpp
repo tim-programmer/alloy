@@ -218,14 +218,23 @@ class BorrowChecker {
   // critical sections do not exclude each other, so a call must not reach
   // state that the caller is still borrowing.
   std::map<Id, Set> reaches;
-  void reach(Id id, Set &state, Set &calls) const {
-    if (nodes[id].kind == "name" &&
-        nodes[a.declarations[id]].kind == "protected")
+  void reach(Id id, Set &state, Set &calls, bool assigned = false) const {
+    auto &n = nodes[id];
+    // size_of and the like only name a type.
+    if (n.kind == "query")
+      return;
+    if (n.kind == "name" && nodes[a.declarations[id]].kind == "protected")
       state.insert(a.declarations[id]);
     callTargets(tree, a, id, calls);
-    dropTargets(tree, a, a.typeIds[id], calls);
-    for (auto child : nodes[id].children)
-      reach(child, state, calls);
+    // Nothing moves out of a field, an element or a dereference, so only
+    // assigning to one destroys a value there.
+    bool place = n.kind == "member" || n.kind == "index" || n.kind == "slice" ||
+                 (n.kind == "unary" && n.value == "*");
+    if (!place || assigned)
+      dropTargets(tree, a, a.typeIds[id], calls);
+    for (auto child : n.children)
+      reach(child, state, calls,
+            n.kind == "assign" && child == n.children.front());
   }
   void reachability() {
     if (std::ranges::none_of(nodes,

@@ -148,12 +148,42 @@ go :: () { a := Box(u32).{1}; b := Box(Box(u8)).{Box(u8).{2}}; c := Named.{3}; d
         self.invoke(box + "f :: (b: Box(u8)) { b; } g :: (b: Box(u8)) { f(b); f(b); }", error="use of moved value")
         self.invoke(box + "#insert Box(u64) as Named; d :: (b: &mut Named) {} #impl Drop for Named { drop = d; }",
                     error="duplicate trait implementation")
-        same = "Drop for a generic struct requires a generic function with the same parameters"
+        same = "Drop for a generic struct requires a safe generic function with the same parameters"
         struct = "#generic(T: type) Box :: struct { item: T; } #impl Drop for Box { drop = d; } f :: (b: &Box(u8)) {} "
         self.invoke(struct + "d :: (b: &mut u8) {}", error=same)
         self.invoke(struct + "#generic(T: type, N: usize) d :: (b: &mut Box(T)) {}", error=same)
         self.invoke(struct + "#generic(T: type) d :: (b: &Box(T)) {}", error="expected drop function (&mut Box(u8))")
         self.invoke(place + struct + "#generic(T: Place) d :: (b: &mut Box(T)) {}", error="type does not implement 'Place'")
+        self.invoke(struct + "#generic(T: type) #unsafe d :: (b: &mut Box(T)) {}", error=same)
+
+    def test_unsafe_generics(self):
+        get = "#generic(T: type) #unsafe get :: (p: *T) -> T { return #unsafe load(p); }\n"
+        self.passes(get + """#insert get(u8) as get_byte;
+#test t :: () { x: u32 = 7; y: u8 = 9; #assert((#unsafe get(cast(*u32, &x))) == 7 && (#unsafe get_byte(cast(*u8, &y))) == 9); }""")
+        self.invoke(get + "f :: (p: *u32) -> u32 { return get(p); }", error="call requires #unsafe")
+        self.invoke(get + "#insert get(u8) as g; f :: (p: *u8) -> u8 { return g(p); }", error="call requires #unsafe")
+        # The body needs its own marks, as in other unsafe functions.
+        self.invoke("#generic(T: type) #unsafe get :: (p: *T) -> T { return load(p); } f :: (p: *u8) { #unsafe get(p); }",
+                    error="load requires #unsafe")
+        self.invoke("#generic(T: type) #unsafe S :: struct { x: T; }", error="expected '('")
+        text = "#generic(T: type)\n#unsafe f :: (x: T) {}\n"
+        self.assertEqual(self.invoke(text, "fmt"), text)
+
+    def test_null_in_run(self):
+        self.passes("""
+P :: struct { at: *mut u32; n: u32; }
+make :: () -> P { p := P.{null, 3}; if (p.at == null) { return p; } return P.{null, 4}; }
+#unsafe some :: () -> Option(*mut u32) { return .Some(null); }
+G : P : #run make();
+#protected state: P = #run make();
+#protected option: Option(*mut u32) = #run #unsafe some();
+#test t :: () {
+    #assert(G.n == 3 && G.at == null);
+    critical {
+        #assert(state.at == null && state.n == 3);
+        match (&option) { .Some(p) => { #assert(*p == null); }, .None => { #assert(false); }, }
+    }
+}""")
 
 
 unittest.main()

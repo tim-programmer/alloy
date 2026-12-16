@@ -11,6 +11,9 @@ repo = Path(__file__).resolve().parents[1]
 m33, m4, rv32 = "thumbv8m.main-none-eabi", "thumbv7em-none-eabi", "riscv32-unknown-elf"
 state = "S :: struct { a: u32; b: [2]u32; }\n#protected s: S = S.{0, [1, 2]};\n#protected n: u32 = 3;\n"
 
+# A value whose destructor uses the protected word.
+OWNING = ("O :: struct { x: u32; } #impl Drop for O { drop = gone; } gone :: (o: &mut O) { critical { n = 1; } }\n"
+          "H :: struct { o: O; many: [2]O; }\n")
 rejected = {
     "outside": ("f :: () { s.a = 1; }", "protected state requires a critical section"),
     "after the section": ("f :: () -> u32 { critical { n = 1; } return n; }", "requires a critical section"),
@@ -49,6 +52,18 @@ rejected = {
                             "gone :: (o: &mut O) { critical { n = 1; } }\n"
                             "f :: (c: bool) { critical { r := &mut n; if (c) { o := O.{1}; } *r = 2; } }",
                             "destructor can reach protected state that is still borrowed"),
+    "assigned field": (OWNING + "g :: (h: &mut H) { h.o = O.{1}; } f :: (h: &mut H) { critical { r := &mut n; g(h); *r = 1; } }",
+                       "call can reach protected state that is still borrowed"),
+    "assigned element": (OWNING + "g :: (h: &mut H) { h.many[1] = O.{1}; }\n"
+                         "f :: (h: &mut H) { critical { r := &mut n; g(h); *r = 1; } }",
+                         "call can reach protected state that is still borrowed"),
+    "assigned reference": (OWNING + "g :: (o: &mut O) { *o = O.{1}; } f :: (o: &mut O) { critical { r := &mut n; g(o); *r = 1; } }",
+                           "call can reach protected state that is still borrowed"),
+    "exchanged field": (OWNING + "g :: (h: &mut H) { #exchange(&mut h.o, O.{1}); }\n"
+                        "f :: (h: &mut H) { critical { r := &mut n; g(h); *r = 1; } }",
+                        "call can reach protected state that is still borrowed"),
+    "loaded value": (OWNING + "g :: (o: *mut O) { #unsafe load(o); } f :: (o: *mut O) { critical { r := &mut n; g(o); *r = 1; } }",
+                     "call can reach protected state that is still borrowed"),
     "reference state": ('#protected p: []u8 = "x";', "protected state cannot contain a borrow"),
     "nested reference state": ('V :: struct { v: []u8; } #protected p: V = V.{"x"};',
                                "protected state cannot contain a borrow"),
@@ -64,6 +79,9 @@ rejected = {
                      "unsupported or unsafe #run statement"),
 }
 accepted = [
+    # Looking at a value does not destroy it, and neither does naming its type.
+    OWNING + "g :: (h: &H) -> usize { o := &h.many[0]; return size_of(O) + h.many.len + widen(usize, h.o.x + o.x); }\n"
+    "f :: (h: &H) { critical { r := &mut n; g(h); *r = 1; } }",
     # Only functions of the type of the pointer count.
     "bump :: (by: u32) { critical { n += by; } } P: *(u32) : &bump;\n"
     "f :: (p: *(i32)) { critical { r := &mut n; #unsafe p(1); *r = 1; } }",

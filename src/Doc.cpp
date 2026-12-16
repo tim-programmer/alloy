@@ -452,7 +452,7 @@ class Site {
     auto heading = [&](Text name) {
       details += "<h4>" + std::string(name) + "</h4>\n";
     };
-    bool unsafe = n.kind == "unsafe" || item.foreign;
+    bool unsafe = n.kind == "unsafe" || inner.unsafe || item.foreign;
     if (item.generated)
       tags += tag("generated");
     if (unsafe)

@@ -203,7 +203,7 @@ module      = { declaration | foreign | "#unsafe" function | "#test" function
 generator_block = "{" { generator_statement } "}" ;
 enumeration = name "::" "enum" [name] "{" member {"," member} [","] "}" ;
 member      = name ["=" integer] ;
-generic     = "#generic" "(" formal {"," formal} ")" (structure | ["#async"] function) ;
+generic     = "#generic" "(" formal {"," formal} ")" (structure | ["#async" | "#unsafe"] function) ;
 formal      = name ":" ("type" | "usize" | name {"+" name}) ;
 trait       = "#trait" name "{" {["#unsafe"] signature (";" | block) | "type" name ";"} "}" ;
 implementation = "#impl" name "for" name "{" {name "=" name ";" | "type" name "=" type ";"} "}" ;
@@ -438,10 +438,11 @@ subset, helper functions, reflection and file access.
 
 `#run` evaluates its unary operand at compile time, including calls.
 Parenthesize a whole expression to include binary operations. The evaluator
-supports numbers, booleans and enums, and structs, unions and arrays of them,
+supports numbers, booleans, enums and `null`, and structs, unions and arrays of them,
 also nested. It runs local bindings, assignments to variables, fields and
 elements, branches, `match`, `?`, loops over ranges and calls to ordinary
-value-returning functions. It rejects references, unsafe operations, foreign
+value-returning functions. An `#unsafe` function can be called as in
+`#run #unsafe f()`. It rejects references, other unsafe operations, foreign
 calls and reads of runtime bindings. Evaluation is limited to 100,000 steps and 256 nested expressions per
 directive. Results are substituted in LLVM IR. See
 [comptime.alloy](../examples/comptime.alloy). Array lengths cannot use
@@ -802,7 +803,8 @@ Buffer :: struct { data: [N]T; }
 ```
 
 `#generic` accepts named type and unsigned integer parameters on a
-function or struct. Use `#insert` at module scope with type arguments or
+function or struct. An unsafe function takes its mark after them, as in
+`#generic(T: type) #unsafe take :: (p: *mut T) -> T { ... }`. Use `#insert` at module scope with type arguments or
 integers and a fresh declaration name. The compiler clones the
 syntax tree, substitutes arguments, and redirects recursive calls to the
 generated name. Each specialization follows the same safety checks as
@@ -1255,6 +1257,7 @@ memory from the allocator that you choose.
 | [ring](../std/ring.alloy) | A [first-in, first-out queue](collections.md#ring) with a fixed capacity |
 | [heap](../std/heap.alloy) | `Box` and the `Allocator` trait for [values in a heap](heap.md) |
 | [heap_host](../std/heap_host.alloy) | `Host`, the [heap of the operating system](heap.md#the-heap-of-the-operating-system) |
+| [heap_pool](../std/heap_pool.alloy) | `pool` declares an [allocator with a fixed number of slots](heap.md#a-pool-for-firmware) |
 | [crc](../std/crc.alloy) | `crc32` over a byte slice, and `crc32_start`, `crc32_add` and `crc32_finish` for data in pieces |
 | [io](../std/io.alloy) | `ByteSource` and `ByteSink` traits for [nonblocking byte streams](streams.md) |
 | [frame](../std/frame.alloy) | A [codec for messages](streams.md#frames) of up to 64 bytes with a length and CRC |

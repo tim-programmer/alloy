@@ -181,7 +181,8 @@ diagnostics and limits. The host compiler uses libxml2 for XML input.
 
 [Boxes](docs/heap.md) own a value in memory from an allocator that their type
 names. Programs that name none cannot allocate. [The tree](examples/tree.alloy)
-keeps its nodes in the heap of the operating system.
+keeps its nodes in the heap of the operating system. Firmware can use a
+[pool](docs/heap.md#a-pool-for-firmware) with a fixed number of slots instead.
 
 ```sh
 build/alloyc test examples/tree.alloy

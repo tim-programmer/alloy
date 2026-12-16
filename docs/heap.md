@@ -65,6 +65,44 @@ has no such functions, and importing it makes the linker look for them.
 `Host` has no memory for types that need a larger alignment than two words, which
 no type in Alloy does.
 
+## A pool for firmware
+
+`@std/heap_pool.alloy` declares allocators with a fixed number of slots, each for
+one value of one type.
+
+```alloy
+#import "@std/heap_pool.alloy";
+
+Node :: struct { id: u32; next: Option(Box(Node, Nodes)); }
+#run { #insert pool("Nodes", "Node", 16); }
+#insert box_new(Node, Nodes) as new_node;
+```
+
+`pool(name, type, count)` takes the name of the new allocator and the type as
+strings. Allocating and releasing take constant time, and the pool cannot
+fragment. If all slots are in use, `box_new` gives the value back.
+
+The state is the `#protected` variable `nodes_pool`, named after the allocator in
+lower case. Interrupt handlers and the main program can therefore share the pool,
+and both can create and destroy boxes. The critical sections are only a few
+instructions long, and the destructor of the value runs outside of them. As with
+all protected state, `urgent` handlers cannot use the pool, and RV32IM is not
+supported.
+
+```alloy
+critical { most := pool_peak(&nodes_pool); }
+```
+
+`pool_peak` gives the largest number of slots that were in use at the same time,
+which shows how many the program needs. `pool_capacity` gives their number.
+
+The pool starts as zeros, so it takes RAM but no flash. A slot takes the size of
+the value, rounded up to whole words, and one word more, or eight bytes more if
+the type contains 64-bit numbers. The pool itself adds two words.
+
+[message_pool.alloy](../examples/message_pool.alloy) passes messages from an
+interrupt handler to the main program, and moves only pointers.
+
 ## Write an allocator
 
 An allocator is a type that implements `Allocator` from `@std/heap.alloy`. All
@@ -89,4 +127,3 @@ in [`#protected` storage](critical.md).
   [`#protected` storage](critical.md) can.
 - `box_new` takes the value as an argument, so a large one is on the stack
   first unless the optimizer builds it in place.
-- There is no allocator for firmware in `std/` yet.

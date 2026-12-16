@@ -999,6 +999,9 @@ class Backend {
       return ConstantFP::get(
           context,
           APFloat(t->getFltSemantics(), APInt(t->getScalarSizeInBits(), bits)));
+    // Only null pointers exist at compile time.
+    if (t->isPointerTy())
+      return Constant::getNullValue(t);
     return ConstantInt::get(t, bits);
   }
   AllocaInst *scratch(Type *t) {

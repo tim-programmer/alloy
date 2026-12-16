@@ -1,0 +1,58 @@
+// An interrupt handler puts messages into boxes and the main program takes
+// them. The memory is an array of fixed size.
+#import "@std/heap_pool.alloy";
+#import "@std/ring.alloy";
+
+Message :: struct { number: u32; data: [8]u8; }
+#run { #insert pool("Messages", "Message", 3); }
+#insert box_new(Message, Messages) as new_message;
+
+// The queue moves pointers, not messages.
+#insert ring_new(Box(Message, Messages), 4) as empty_inbox;
+#protected inbox: Ring(Box(Message, Messages), 4) = #run empty_inbox();
+#shared arrived: u32 = 0;
+#shared lost: u32 = 0;
+
+#interrupt(16) Receive_IRQHandler :: () {
+    match (new_message(Message.{atomic_add(arrived, 1), [0; 8]})) {
+        .Ok(message) => { critical { ring_enqueue(&mut inbox, message); } },
+        .Err(_) => { atomic_add(lost, 1); },
+    }
+}
+
+next_message :: () -> Option(Box(Message, Messages)) {
+    critical { return ring_dequeue(&mut inbox); }
+}
+
+#test messages_arrive_in_order :: () {
+    // Try every moment at which the interrupt can arrive.
+    mut delay: u32 = 0;
+    mut expected: u32 = 0;
+    mut pending := false;
+    while (!pending) {
+        simulate_interrupt(Receive_IRQHandler, delay);
+        delay += 1;
+        for (_ in 0..3) {
+            match (next_message()) {
+                .Some(message) => {
+                    #assert(box_get(&message).number == expected);
+                    expected += 1;
+                },
+                .None => {},
+            }
+        }
+        simulate_mask(true);
+        pending = simulate_pending(Receive_IRQHandler);
+        simulate_mask(false);
+    }
+    #assert(delay > 5 && expected + 2 > delay && atomic_load(lost) == 0);
+}
+
+#test full_pool_loses_messages :: () {
+    for (_ in 0..5) {
+        simulate_interrupt(Receive_IRQHandler, 0);
+        atomic_load(arrived);
+    }
+    #assert(atomic_load(arrived) == 5 && atomic_load(lost) == 2);
+    critical { #assert(pool_peak(&messages_pool) == 3); }
+}

@@ -663,6 +663,14 @@ class Parser {
         }
       } while (eat(","));
       expect(")");
+      if (at() == "#unsafe") {
+        auto p = pos++;
+        auto key = name();
+        expect("::");
+        parts.push_back(function(p, key, false));
+        tree.nodes[parts.back()].unsafe = true;
+        return node(start, "generic", key, std::move(parts));
+      }
       if (at() != "#opaque" && at() != "#async" &&
           (current().kind != Kind::Name || at(1) != "::"))
         fail("expected generic function or struct");

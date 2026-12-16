@@ -43,7 +43,7 @@ take `&mut Stats` as usual. The compiler rejects the following.
 - Calls that can reach borrowed state. This follows the called functions,
   every implementation of a trait object method, every function that a
   [function pointer](language.md#function-pointers) of that type can hold, and
-  destructors.
+  destructors of values that a function holds or assigns to.
 
 ```alloy
 critical {

@@ -104,7 +104,7 @@ struct Node {
   bool exported = false;
   // An #interrupt that a critical section does not delay.
   bool urgent = false;
-  // A trait function that only #unsafe code can call.
+  // A trait or generic function that only #unsafe code can call.
   bool unsafe = false;
   // From a module whose object is linked separately, see Scope.
   bool elsewhere = false;

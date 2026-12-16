@@ -1,0 +1,100 @@
+//! Memory for boxes in firmware, from a fixed number of equal slots.
+//!
+//! `#run { #insert pool("Nodes", "Node", 16); }` declares the allocator `Nodes`
+//! with room for 16 values of type `Node`. `Box(Node, Nodes)` is then a box in
+//! one of them. Every operation takes constant time.
+#import "heap.alloy";
+
+/// The content of a slot, aligned for an address as well. A slot is an option of
+/// this, but never used as one. It only has enough room, and consists of zeros
+/// without a value. A free slot that was in use before holds the address of the
+/// next one.
+#generic(T: type)
+PoolItem :: struct {
+    link: [0]usize;
+    value: T;
+}
+
+/// The memory and state of a pool. An empty one consists of zeros.
+#generic(T: type, N: usize)
+#opaque Pool :: struct {
+    // A list of the slots that were given back.
+    free: *mut void;
+    // The slots from here on were never in use.
+    fresh: usize;
+    slots: [N]Option(PoolItem(T));
+}
+
+/// An empty pool. `pool` calls it.
+///
+/// # Safety
+/// The result may only initialize the state of one allocator. Replacing a pool
+/// that has slots in use hands them out again.
+#generic(T: type, N: usize)
+#unsafe pool_new :: () -> Pool(T, N) { return Pool(T, N).{null, 0, [.None; N]}; }
+
+/// The number of slots.
+#generic(T: type, N: usize)
+pool_capacity :: (p: &Pool(T, N)) -> usize { return p.slots.len; }
+
+/// The largest number of slots that were in use at the same time.
+#generic(T: type, N: usize)
+pool_peak :: (p: &Pool(T, N)) -> usize { return p.fresh; }
+
+/// Whether a slot has room for `size` bytes at a multiple of `align`.
+#generic(T: type, N: usize)
+pool_fits :: (_p: &Pool(T, N), size: usize, align: usize) -> bool {
+    return size <= size_of(Option(PoolItem(T))) && align <= align_of(Option(PoolItem(T)));
+}
+
+/// Takes a slot, or gives null if all are in use or too small.
+#generic(T: type, N: usize)
+pool_allocate :: (p: &mut Pool(T, N), size: usize, align: usize) -> *mut void {
+    if (!pool_fits(&*p, size, align)) { return null; }
+    slot := p.free;
+    if (slot != null) {
+        p.free = #unsafe load(cast(*mut *mut void, slot));
+        return slot;
+    }
+    if (p.fresh >= p.slots.len) { return null; }
+    p.fresh += 1;
+    return #unsafe cast(*mut void, &mut p.slots[p.fresh - 1]);
+}
+
+/// Takes back a slot.
+///
+/// # Safety
+/// The slot has to come from this pool and be in use, and nothing may use it
+/// afterwards.
+#generic(T: type, N: usize)
+#unsafe pool_release :: (p: &mut Pool(T, N), slot: *mut void) {
+    #unsafe store(cast(*mut *mut void, slot), p.free);
+    p.free = slot;
+}
+
+/// Declares the allocator `name` with `count` slots for the type `item`, both
+/// strings. Its state is the `#protected` variable `name` in lower case with
+/// `_pool`, so interrupt handlers can allocate too.
+#meta pool :: (name, item, count) {
+    id := identifier(name);
+    state := lower(id) + "_pool";
+    type := "Pool(" + item + ", " + str(count) + ")";
+    sizes := "size: usize, align: usize";
+    return syntax(
+        id + " :: struct {}" +
+        "#insert pool_new(" + item + ", " + str(count) + ") as " + state + "_empty;" +
+        "#protected " + state + ": " + type + " = #run #unsafe " + state + "_empty();" +
+        state + "_allocate :: (" + sizes + ") -> *mut void {" +
+        "    critical { return pool_allocate(&mut " + state + ", size, align); }" +
+        "}" +
+        "#unsafe " + state + "_resize :: (memory: *mut void, _old: usize, " + sizes + ") -> *mut void {" +
+        "    critical { if (pool_fits(&" + state + ", size, align)) { return memory; } }" +
+        "    return null;" +
+        "}" +
+        "#unsafe " + state + "_release :: (memory: *mut void, _" + sizes + ") {" +
+        "    critical { #unsafe pool_release(&mut " + state + ", memory); }" +
+        "}" +
+        "#impl Allocator for " + id + " {" +
+        "    allocate = " + state + "_allocate; resize = " + state + "_resize; release = " + state + "_release;" +
+        "}");
+}

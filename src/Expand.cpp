@@ -554,9 +554,11 @@ class Expander {
     };
     if (target == templates.end() ||
         nodes[nodes[target->second].children.back()].kind != "function" ||
+        nodes[nodes[target->second].children.back()].unsafe ||
         kinds(target->second) != kinds(found->second))
-      fail(name, "Drop for a generic struct requires a generic function with "
-                 "the same parameters");
+      fail(name,
+           "Drop for a generic struct requires a safe generic function with "
+           "the same parameters");
     destructors[item.value] = id;
     return true;
   }
@@ -613,6 +615,8 @@ class Expander {
     substitutions.clear();
     dispatch.clear();
     projections.clear();
+    if (std::exchange(out.nodes[generated].unsafe, false))
+      return push({"unsafe", {}, out.nodes[generated].span, {generated}});
     return generated;
   }
 

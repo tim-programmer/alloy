@@ -27,7 +27,7 @@ class Evaluator {
   unsigned steps = 0, depth = 0;
   // Set while a break or continue is on its way to the enclosing loop.
   enum class Exit { None, Break, Continue } leaving = Exit::None;
-  std::set<Id> active, restricted;
+  std::set<Id> active;
 
   [[noreturn]] void fail(Id id, Text why) {
     diag.error(nodes[id].span, llvm::StringRef(why));
@@ -48,9 +48,9 @@ class Evaluator {
       return a.pointerBits();
     if (t == "i64" || t == "u64" || t == "f64")
       return 64;
-    fail(id,
-         "#run supports numbers, booleans and enums, and structs, unions and "
-         "arrays of them");
+    fail(id, "#run supports numbers, booleans, enums and null, and structs, "
+             "unions and "
+             "arrays of them");
   }
   bool floating(Id id) const {
     return a.types[id] == "f32" || a.types[id] == "f64";
@@ -402,6 +402,8 @@ class Evaluator {
         fail(id, "value does not fit in narrower type");
       return scalar(value.zextOrTrunc(bits));
     }
+    if (n.kind == "literal" && n.value == "null")
+      return scalar(Int(a.pointerBits(), 0));
     if (n.kind == "literal") {
       auto bits = width(id, a.types[id]);
       if (floating(id)) {
@@ -432,8 +434,6 @@ class Evaluator {
       fail(id, "#exchange requires runtime execution");
     if (n.kind == "call") {
       auto &fn = nodes[a.declarations[c[0]]];
-      if (restricted.contains(a.declarations[c[0]]))
-        fail(id, "unsafe function during #run");
       if (fn.kind != "function")
         fail(id, "foreign call during #run");
       Frame args;
@@ -464,6 +464,11 @@ class Evaluator {
     if (n.kind == "unary") {
       if (op == "#run")
         return compute(id);
+      // The evaluator rejects what is unsafe in an #unsafe function, so such
+      // a call can only break a rule of that function.
+      if (op == "#unsafe" && nodes[c[0]].kind == "call" &&
+          nodes[a.declarations[nodes[c[0]].children[0]]].kind == "function")
+        return eval(frame, c[0]);
       if (op == "!" || op == "~")
         return scalar(~expr(frame, c[0]));
       if (op == "-%")
@@ -652,9 +657,6 @@ public:
   Evaluator(const Tree &tree, Analysis &a, Diagnostics &diag)
       : tree(tree), nodes(tree.nodes), a(a), diag(diag) {}
   void run() {
-    for (auto &n : nodes)
-      if (n.kind == "unsafe")
-        restricted.insert(n.children[0]);
     for (Id id = 0; id < nodes.size(); ++id) {
       if (nodes[id].kind == "static-assert") {
         Frame frame;
