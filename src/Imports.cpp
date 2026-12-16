@@ -102,6 +102,8 @@ class Bindings {
   std::vector<Function> functions;
   std::set<std::string> seen;
   std::map<std::string, std::string> symbols;
+  // Typedefs that give a struct another alignment, so do not mean the same.
+  std::set<std::string> realigned;
 
   // Whether a typedef is the size_t of the target, which is usize in Alloy.
   static bool isSize(CXCursor decl, CXType t) {
@@ -172,6 +174,9 @@ class Bindings {
       bool isUnion = clang_getCursorKind(decl) == CXCursor_UnionDecl;
       if (use == Use::Value)
         return fail(isUnion ? "a union by value" : "a struct by value");
+      if (clang_Type_getAlignOf(input) != clang_Type_getAlignOf(t))
+        return fail(std::string(isUnion ? "a union" : "a struct") +
+                    " whose typedef changes its alignment");
       auto usr = record(t);
       auto &r = records.at(usr);
       if (r.name.empty() && isUnion && use == Use::Field) {
@@ -348,15 +353,20 @@ class Bindings {
     auto name = str(clang_getCursorSpelling(decl));
     if (!clang_Cursor_isAnonymous(decl) && isTypeName(name))
       r.name = name;
-    else if (typedefs.contains(usr))
-      r.name = typedefs.at(usr).front();
-    else if (auto known = places.find(usr); known != places.end())
+    else if (typedefs.contains(usr)) {
+      auto &names = typedefs.at(usr);
+      auto same = std::ranges::find_if(
+          names, [&](auto &name) { return !realigned.contains(name); });
+      r.name = same == names.end() ? names.front() : *same;
+    } else if (auto known = places.find(usr); known != places.end())
       std::tie(r.name, r.place) = known->second;
     auto def = clang_getCursorDefinition(decl);
     if (r.name.empty() || !isTypeName(r.name))
       r.reason = "it has no name that Alloy can use";
     else if (clang_Cursor_isNull(def))
       r.reason = "it has no definition here";
+    else if (realigned.contains(r.name))
+      r.reason = "its typedef changes its alignment";
     if (!r.reason.empty())
       return usr;
     if (r.isUnion) {
@@ -384,13 +394,14 @@ class Bindings {
       return CXChildVisit_Continue;
     };
     clang_visitChildren(def, visit, &scan);
-    if (scan.attribute)
-      r.reason = "it is packed or aligned by an attribute";
-    if (scan.anonymous && r.reason.empty())
+    if (scan.anonymous)
       r.reason = "it has an anonymous member";
     if (scan.fields.empty() && r.reason.empty())
       r.reason = "it has no fields";
-    // The layout that Alloy gives the fields, which has to be C's.
+    // The layout that Alloy gives the fields, which has to be C's. Attributes
+    // only matter if they change it.
+    std::string attribute =
+        scan.attribute ? "it is packed or aligned by an attribute" : "";
     uint64_t offset = 0, alignment = 1;
     std::string code = r.name + " :: struct {";
     for (auto field : scan.fields) {
@@ -409,20 +420,24 @@ class Bindings {
         r.reason = quoted + "has a name that Alloy reserves";
       else if (clang_Cursor_isBitField(field))
         r.reason = quoted + "is a bitfield";
-      else if (inner.attribute)
-        r.reason = quoted + "is packed or aligned by an attribute";
       else if (type.empty())
         r.reason = quoted + why;
       if (!r.reason.empty())
         break;
       auto fieldType = clang_getCursorType(field);
       auto size = clang_Type_getSizeOf(fieldType);
-      auto align = clang_Type_getAlignOf(fieldType);
+      // A typedef can have an alignment of its own, which Alloy types do not.
+      auto align = clang_Type_getAlignOf(clang_getCanonicalType(fieldType));
+      if (inner.attribute && attribute.empty() &&
+          align == clang_Type_getAlignOf(fieldType))
+        attribute = quoted + "is packed or aligned by an attribute";
       offset = alignUp(offset, align);
       if (size < 0 || align <= 0 ||
           clang_Cursor_getOffsetOfField(field) !=
               static_cast<long long>(offset * 8)) {
-        r.reason = quoted + "is not where natural alignment puts it";
+        r.reason = attribute.empty()
+                       ? quoted + "is not where natural alignment puts it"
+                       : attribute;
         break;
       }
       offset += size;
@@ -433,7 +448,9 @@ class Bindings {
         (clang_Type_getSizeOf(t) !=
              static_cast<long long>(alignUp(offset, alignment)) ||
          clang_Type_getAlignOf(t) != static_cast<long long>(alignment)))
-      r.reason = "its size or alignment differs from natural alignment";
+      r.reason = attribute.empty()
+                     ? "its size or alignment differs from natural alignment"
+                     : attribute;
     r.code = code + " }\n";
     return usr;
   }
@@ -524,6 +541,9 @@ public:
     auto decl = clang_getTypeDeclaration(t);
     auto name = str(clang_getCursorSpelling(cursor));
     typedefs[key(decl)].push_back(name);
+    if (clang_Type_getAlignOf(clang_getCursorType(cursor)) !=
+        clang_Type_getAlignOf(t))
+      realigned.insert(name);
   }
   void add(CXCursor cursor) {
     if (!owns(cursor))
@@ -635,8 +655,14 @@ public:
         names.push_back(r.name);
       if (typedefs.contains(usr))
         for (auto &alias : typedefs.at(usr))
-          if (alias != r.name && isTypeName(alias))
-            names.push_back(alias);
+          if (alias != r.name && isTypeName(alias)) {
+            if (r.reason.empty() && realigned.contains(alias))
+              out.unavailable[alias] =
+                  refusal("C typedef " + alias,
+                          "it changes the alignment of " + r.title(), "");
+            else
+              names.push_back(alias);
+          }
       if (!r.reason.empty()) {
         for (auto &name : names)
           out.unavailable[name] = refusal(
@@ -850,16 +876,22 @@ public:
   }
 };
 
+std::vector<std::string>
+includeFolders(const std::vector<std::string> &cOptions) {
+  std::vector<std::string> folders;
+  for (auto &option : cOptions)
+    if (llvm::StringRef(option).starts_with("-I"))
+      folders.push_back(option.substr(2));
+  return folders;
+}
+
 std::unique_ptr<llvm::MemoryBuffer>
 header(const fs::path &path, Target target,
        const std::vector<std::string> &cOptions, Text site, Diagnostics &diag,
        Tree &tree, Shared &shared, Imported &imported) {
   auto command = headerCommand(target, cOptions);
   auto args = pointers(command);
-  std::vector<std::string> folders;
-  for (auto &option : cOptions)
-    if (llvm::StringRef(option).starts_with("-I"))
-      folders.push_back(option.substr(2));
+  auto folders = includeFolders(cOptions);
   auto index = clang_createIndex(0, 0);
   CXTranslationUnit unit = nullptr;
   clang_parseTranslationUnit2FullArgv(
@@ -1025,8 +1057,16 @@ class Loader {
           return;
         }
       } else {
-        merged.consulted.push_back((path.parent_path() / name).string());
-        file = fs::canonical(path.parent_path() / name, ec);
+        std::vector<fs::path> folders{path.parent_path()};
+        if (n.kind == "c-import")
+          for (auto &folder : includeFolders(cOptions))
+            folders.push_back(folder);
+        for (auto &folder : folders) {
+          merged.consulted.push_back((folder / name).string());
+          file = fs::canonical(folder / name, ec);
+          if (!ec && fs::is_regular_file(file, ec))
+            break;
+        }
       }
       if (ec || !fs::is_regular_file(file, ec)) {
         diag.error(n.span, "cannot read import " + std::string(name));

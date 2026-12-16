@@ -180,6 +180,15 @@ class Cache(unittest.TestCase):
         self.assertIn("cache hit", self.compile(main, *options))
         self.write("first/size.h", "#define EXTRA 3\n")
         self.assertIn("size.h appeared", self.compile(main, *options))
+        # The same for the header of #c_import itself.
+        main.write_text('#c_import "direct.h";\n#export firmware :: () -> usize { return size_of(direct_t); }\n')
+        self.write("inc/direct.h", "typedef struct { int a; } direct_t;\n")
+        self.compile(main, *options)
+        self.assertIn("cache hit", self.compile(main, *options))
+        self.write("first/direct.h", "typedef struct { int a, b; } direct_t;\n")
+        self.assertIn("direct.h appeared", self.compile(main, *options))
+        self.write("direct.h", "typedef struct { int a, b, c; } direct_t;\n")
+        self.assertIn("direct.h appeared", self.compile(main, *options))
 
     def test_macros(self):
         """Macros that a generator reads follow options and headers."""

@@ -51,6 +51,11 @@ typedef struct {
     union tight tight;
     uint8_t end;
 } holder_t;
+// Attributes that leave the layout as it is.
+typedef struct { uint32_t a[3]; } __attribute__((packed, aligned(4))) snug_t;
+typedef struct { uint8_t a; uint8_t b[2]; } __attribute__((packed)) small_t;
+typedef uint32_t word32_t __attribute__((aligned(4)));
+struct spaced { uint8_t a; word32_t b; uint32_t c __attribute__((aligned(8))); uint64_t d; snug_t snug[2]; small_t small; };
 """
 
 
@@ -115,6 +120,7 @@ class Imports(unittest.TestCase):
             "grid_t": ["cells", "nodes", "tail"],
             "bytes": [], "halves": [], "mixed_t": [], "word_t": [], "tight": [],
             "holder_t": ["tag", "mixed", "part", "bytes", "words", "tight", "end"],
+            "snug_t": ["a"], "small_t": ["a", "b"], "spaced": ["a", "b", "c", "d", "snug", "small"],
         }
         queries = []
         for name, fields in structs.items():
@@ -126,7 +132,7 @@ class Imports(unittest.TestCase):
             (root / "layouts.h").write_text('#include "filters.h"\n' + LAYOUTS)
             c = "#include <stddef.h>\n#include \"layouts.h\"\n#define size_of sizeof\n#define align_of _Alignof\n"
             c += "#define offset_of offsetof\ntypedef struct node node;\n"
-            c += "typedef union bytes bytes;\ntypedef union halves halves;\ntypedef union tight tight;\n"
+            c += "typedef union bytes bytes;\ntypedef union halves halves;\ntypedef union tight tight;\ntypedef struct spaced spaced;\n"
             c += "unsigned long long layout[] = {" + ", ".join(queries) + "};\n"
             (root / "layout.c").write_text(c)
             options = ["-I", str(shared / "include"), "-D", "HISTORY_LENGTH=5"]
@@ -153,6 +159,21 @@ struct bits { uint8_t flag : 1; };
 struct flexible { uint32_t count; int32_t data[]; };
 struct packed { uint8_t a; uint32_t b; } __attribute__((packed));
 struct aligned { uint32_t a __attribute__((aligned(8))); };
+struct late { uint8_t a; uint32_t b __attribute__((packed)); };
+struct lone { uint16_t a; } __attribute__((packed));
+struct loose { uint8_t a; struct lone b; };
+typedef uint32_t high_t __attribute__((aligned(8)));
+typedef uint64_t low_t __attribute__((aligned(4)));
+struct raised { high_t a; };
+struct lowered { uint32_t a; low_t b; };
+typedef struct { uint32_t a; } moved_t __attribute__((aligned(16)));
+typedef union { uint32_t a; } joined_t __attribute__((aligned(8)));
+struct moving_in { moved_t a; };
+struct twice { uint8_t a; high_t b __attribute__((aligned(4))); };
+struct plain { uint32_t a; };
+typedef struct plain wide_plain_t __attribute__((aligned(16)));
+int32_t take_plain(struct plain *p);
+int32_t take_wide(wide_plain_t *p);
 #pragma pack(push, 2)
 struct pushed { uint8_t a; uint32_t b; };
 #pragma pack(pop)
@@ -161,6 +182,7 @@ struct holder { union wide value; };
 struct unnamed { union { _Alignas(16) uint8_t raw[16]; } value; };
 union none {};
 typedef union { int32_t i; float f; } either_t;
+typedef either_t wide_either_t __attribute__((aligned(8)));
 struct nameless { uint8_t a; union { uint8_t b; }; uint32_t c; };
 union later;
 union moving { volatile uint32_t word; };
@@ -192,6 +214,17 @@ int32_t scale(fine_t *state, int16_t sample, const int16_t *table);
             "flexible": "field 'data' is a flexible array member",
             "packed": "it is packed or aligned by an attribute",
             "aligned": "field 'a' is packed or aligned by an attribute",
+            "late": "field 'b' is packed or aligned by an attribute",
+            "lone": "it is packed or aligned by an attribute",
+            "loose": "since struct lone cannot: it is packed or aligned by an attribute",
+            "raised": "its size or alignment differs from natural alignment",
+            "lowered": "field 'b' is not where natural alignment puts it",
+            "moved_t": "its typedef changes its alignment",
+            "joined_t": "its typedef changes its alignment",
+            "moving_in": "field 'a' is a struct whose typedef changes its alignment",
+            "twice": "field 'b' is not where natural alignment puts it",
+            "wide_plain_t": "C typedef wide_plain_t cannot be imported: it changes the alignment of struct plain",
+            "wide_either_t": "C typedef wide_either_t cannot be imported: it changes the alignment of union either_t",
             "pushed": "field 'b' is not where natural alignment puts it",
             "wide": "C union wide cannot be imported: it is aligned to 16 bytes",
             "holder": "C struct holder cannot be imported, since union wide cannot: it is aligned to 16 bytes",
@@ -226,11 +259,15 @@ int32_t scale(fine_t *state, int16_t sample, const int16_t *table);
                                   ("take_later", "since union later cannot: it has no definition here"),
                                   ("take_nameless", "parameter 1 points to a union without a name"),
                                   ("take_incomplete", "since struct incomplete cannot: it has no definition here"),
+                                  ("take_wide", "parameter 1 points to a struct whose typedef changes its alignment"),
                                   ("take_bits", "since struct bits cannot")):
                 main.write_text(f'#c_import "api.h";\nf :: () {{ #unsafe {call}(null); }}\n')
                 self.assertIn(f"C function {call} cannot be imported", self.invoke("check", main, status=1))
                 self.assertIn(message, self.invoke("check", main, status=1))
             main.write_text('#c_import "api.h";\nf :: () -> i32 { p := shared.{1, 2}; return p.y; }\n')
+            self.invoke("check", main)
+            # The tag still works if only a typedef changes the alignment.
+            main.write_text('#c_import "api.h";\nf :: () -> i32 { mut p := plain.{1}; return #unsafe take_plain(&mut p); }\n')
             self.invoke("check", main)
             # A definition replaces the prototype if they agree.
             good = "(state: *mut fine_t, sample: i16, table: *i16) -> i32 { return widen(i32, sample); }"
@@ -257,6 +294,40 @@ int32_t scale(fine_t *state, int16_t sample, const int16_t *table);
                 error = self.invoke("check", main, status=1)
                 self.assertIn(message, error)
                 self.assertIn("main.alloy:2:", error)
+
+    def test_header_folders(self):
+        """#c_import looks next to the file first and then in the -I folders, in their order."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for folder in ("one", "two", "src"):
+                (root / folder / "sub").mkdir(parents=True)
+            (root / "two/inner.h").write_text("typedef struct { int a; } inner_t;\nint inner_function(inner_t *p);\n")
+            (root / "src/outer.h").write_text('#include "inner.h"\nint outer_function(inner_t *p);\n')
+            main = root / "src/main.alloy"
+            options = ["-I", str(root / "one"), "-I", str(root / "two")]
+            # Both headers, as an included one does not bring in its functions.
+            main.write_text('#c_import "outer.h";\n#c_import "inner.h";\n'
+                            "f :: (p: *mut inner_t) -> i32 { return #unsafe (inner_function(p) + outer_function(p)); }\n")
+            for target in (None, *targets):
+                self.invoke("check", *([f"--target={target}"] if target else []), *options, main)
+            main.write_text('#c_import "missing.h";\n')
+            self.assertIn("main.alloy:1:1: error: cannot read import missing.h",
+                          self.invoke("check", *options, main, status=1))
+            main.write_text('#c_import "sub/size.h";\n#export SIZE: i32 : 2;\n')
+            (root / "two/sub/size.h").write_text("#define SIZE 2\n")
+            self.invoke("check", *options, main)
+            # A folder with the name of the header is none.
+            (root / "one/sub/size.h").mkdir()
+            self.invoke("check", *options, main)
+            (root / "one/sub/size.h").rmdir()
+            (root / "one/sub/size.h").write_text("#define SIZE 1\n")
+            self.assertIn("SIZE is 2, but its C macro is 1", self.invoke("check", *options, main, status=1))
+            (root / "src/sub/size.h").write_text("#define SIZE 3\n")
+            self.assertIn("SIZE is 2, but its C macro is 3", self.invoke("check", *options, main, status=1))
+            # Only headers are looked for there.
+            (root / "two/part.alloy").write_text("X :: 1;\n")
+            main.write_text('#import "part.alloy";\n')
+            self.assertIn("cannot read import part.alloy", self.invoke("check", *options, main, status=1))
 
     def test_unions(self):
         """Alloy keeps C unions, and C and raw pointers get at their members."""

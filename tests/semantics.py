@@ -28,6 +28,13 @@ class Semantics(unittest.TestCase):
             "small: i8 = -128; big: u64 = 0xffffffffffffffff; p: *void = null;",
             "a :: 3; b :: a + 2; c := b;",
             "f :: (n: u16) -> u16 { return 1 + n; }",
+            # Arithmetic on literals takes the type of the other operand too.
+            "f :: (n: i64) -> i32 { return wrap(i32, (1 << 62) / n); }",
+            "f :: (n: i64) { x: i64 = (1 + 2) * n; y := n * (1 + 2); z := -(1 + 2) * n; b := 1 + 2 < n; }",
+            "f :: (n: u32) -> u32 { return (1 << 4 | ~(3 + 1)) | n; }",
+            "f :: (n: f32) { x := (1.5 + 2.0) * n; y: f32 = x; }",
+            "f :: (n: usize) { for (i in 2 * 3..n) { j: usize = i; } for (i in n..2 * 30) { j: usize = i; } }",
+            "x := 2 * 3 + 1; y: i32 = x;",
             "f :: () { x := 0; if (true) { mut x := x; x += 1; } }",
             """main :: () -> int { return fib(8); }
                fib :: (n: int) -> int {
@@ -73,6 +80,9 @@ class Semantics(unittest.TestCase):
             ("x: i32 = true;", "expected i32, found bool"),
             ("x := 32.0f; y: i32 = x;", "found f32"),
             ("x := 1 + false;", "expected i32"),
+            ("f :: (n: i64, m: i32) -> i64 { return (1 + m) * n; }", "expected i64, found i32"),
+            ("f :: (n: u8) -> bool { return (300 - 1) > n; }", "integer literal out of range for u8"),
+            ("f :: (n: i64) { x := (1 < 2) == n; }", "expected"),
             ("x := 1; y :: x;", "constant initializer"),
             ("f :: () { while (1) {} }", "expected bool"),
             ("f :: (a: [2]int) { a[2]; }", "out of bounds"),

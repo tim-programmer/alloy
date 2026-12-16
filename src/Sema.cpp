@@ -124,6 +124,11 @@ bool integer(Text n) {
 }
 bool floating(Text n) { return n == "f32" || n == "f64"; }
 bool numeric(Text n) { return integer(n) || floating(n); }
+// Comparisons and logic, whose result is a bool whatever the operands are.
+bool truth(Text op) {
+  return op == "&&" || op == "||" || op == "==" || op == "!=" || op == "<" ||
+         op == ">" || op == "<=" || op == ">=";
+}
 bool pointer(Text n) { return n == "*" || n == "*mut"; }
 // Wrapping and saturating arithmetic, which never overflows.
 bool wraps(Text op) {
@@ -1218,20 +1223,25 @@ class Checker {
     return {intern("*", functionType(sig.params, sig.result)), false, false,
             true};
   }
-  // Literals, including negated or complemented ones, adopt an expected type.
-  bool adaptable(Id id) const {
-    while (nodes[id].kind == "unary" &&
-           (nodes[id].value == "-" || nodes[id].value == "~"))
-      id = nodes[id].children[0];
-    return nodes[id].kind == "literal";
+  // Literals and arithmetic on them alone adopt an expected type.
+  bool adaptable(Id id, unsigned nesting = 0) const {
+    auto &n = nodes[id];
+    if (nesting >= 256)
+      return false;
+    if (n.kind == "unary")
+      return (n.value == "-" || n.value == "-%" || n.value == "~") &&
+             adaptable(n.children[0], nesting + 1);
+    if (n.kind == "binary")
+      return !truth(n.value) && adaptable(n.children[0], nesting + 1) &&
+             adaptable(n.children[1], nesting + 1);
+    return n.kind == "literal";
   }
   Value binary(Id id, Type hint) {
     auto &n = nodes[id];
     Text op = n.value;
     bool logic = op == "&&" || op == "||";
     bool equality = op == "==" || op == "!=";
-    bool compare =
-        equality || op == "<" || op == ">" || op == "<=" || op == ">=";
+    bool compare = truth(op) && !logic;
     Id a = n.children[0], b = n.children[1];
     // Check the typed operand first so that 1 + byte and byte + 1 agree.
     if ((adaptable(a) && !adaptable(b)) ||

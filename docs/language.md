@@ -98,6 +98,8 @@ for `while (true)`.
   The size types have the selected pointer width, 32 bits on the three
   supported embedded targets. Integer literals default to `i32` and can take an expected
   integer type from a declaration, return, call, assignment or binary operand.
+  Arithmetic on literals alone does the same, so `(1 << 40) / n` is an `i64` if
+  `n` is one.
 - Floats default to `f64`. An `f` suffix selects `f32`. An unsuffixed float can
   also take an expected `f32` type. A literal too large for its type, or so small
   that it would become zero, is an error. So is one with more than 2000
@@ -632,7 +634,10 @@ without the module, so only one module can export `twice`.
 
 `#c_import "driver.h";` reads the external prototypes and the structs that the
 header itself declares, and the structs that these use from headers it
-includes. Included headers can supply typedefs. Parameter names are generated.
+includes. Included headers can supply typedefs. To call the functions of an
+included header, import it as well, as in `#c_import "driver.h"; #c_import
+"driver_types.h";`. Types that both mention stay the same. Parameter names are
+generated.
 Supported C types are fixed-width scalar equivalents, `size_t`, void, raw
 pointers with pointee constness, pointers to non-variadic functions of these
 types, which become [function pointers](#function-pointers), and pointers to
@@ -654,8 +659,10 @@ read and write it like its own structs.
 
 What Alloy cannot lay out as C does, it leaves out: a struct with a bitfield, a
 flexible array member, an enum, a volatile field or an anonymous member, as in
-`struct { struct { int p; }; int q; }`, or one that an attribute or
-`#pragma pack` packs or aligns. Left out too are prototypes that are variadic,
+`struct { struct { int p; }; int q; }`. So is one that an attribute,
+`#pragma pack` or a typedef with an alignment of its own packs or aligns, unless
+its layout is the same without it, as for `struct { uint32_t a[3]; }
+__attribute__((packed, aligned(4)))`. Left out too are prototypes that are variadic,
 have no parameter list or pass a struct or union by value, and pointers to a
 struct that the headers only declare, such as an opaque handle. Using one of these, or a struct or prototype that uses one, is an error
 that gives the reason. Macros, enums, C data declarations, inline
@@ -760,10 +767,11 @@ macro of the same name in a header that its module imports, or the build stops:
 It must be an integer, of any type that holds the value. The program gets no
 symbol for it. Generators can read [macros](generators.md#c-macros) directly.
 
-The header of `#c_import` is found relative to the importing file. For the
-headers that it includes, `object`, `build`, `check`, `test`, `ir`, `expand`,
-`lint` and `doc` take `-I DIRECTORY` and `-D NAME[=VALUE]`, as Clang does, so a
-build can pass the options that it gives the C compiler. `build` and `test
+The header of `#c_import` is looked for in the directory of the importing file
+and then in those of `-I DIRECTORY`, in their order. `object`, `build`, `check`,
+`test`, `ir`, `expand`, `lint` and `doc` take this option and `-D NAME[=VALUE]`,
+as Clang does, so a build can pass the options that it gives the C compiler. They
+also apply to the headers that the header includes. `build` and `test
 --board` give them to their C files too. Every header read counts for
 `--cache-dir` and appears in `--depfile`. The [language server](editor.md) takes
 the same options.
