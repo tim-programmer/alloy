@@ -218,7 +218,6 @@ int32_t scale(fine_t *state, int16_t sample, const int16_t *table);
             "lone": "it is packed or aligned by an attribute",
             "loose": "since struct lone cannot: it is packed or aligned by an attribute",
             "raised": "its size or alignment differs from natural alignment",
-            "lowered": "field 'b' is not where natural alignment puts it",
             "moved_t": "its typedef changes its alignment",
             "joined_t": "its typedef changes its alignment",
             "moving_in": "field 'a' is a struct whose typedef changes its alignment",
@@ -240,6 +239,8 @@ int32_t scale(fine_t *state, int16_t sample, const int16_t *table);
         # Clang gives an empty union four bytes on Windows, as Microsoft's compiler does.
         if sys.platform != "win32":
             uses["none"] = "C union none cannot be imported: it has no fields"
+            # Windows ignores a typedef with a lower alignment, so there the layout is the natural one.
+            uses["lowered"] = "field 'b' is not where natural alignment puts it"
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "api.h").write_text(header)
