@@ -294,6 +294,13 @@ class Board(unittest.TestCase):
             self.assertIn("no result after 10 seconds", result.stderr)
 
     @unittest.skipUnless(hardware, "needs a connected board")
+    def test_collections(self):
+        for level in ("-O0", "-O2", "-Oz"):
+            result = subprocess.run([compiler, "test", board, level, repo / "tests/collections.alloy"], text=True,
+                                    capture_output=True, timeout=120)
+            self.assertIn("5 passed, 0 failed", result.stdout, (level, result))
+
+    @unittest.skipUnless(hardware, "needs a connected board")
     def test_basepri(self):
         """Urgent interrupts nest in critical sections, and the core wakes up in one."""
         for level in ("-O0", "-O2", "-Oz"):

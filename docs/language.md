@@ -99,7 +99,9 @@ for `while (true)`.
   supported embedded targets. Integer literals default to `i32` and can take an expected
   integer type from a declaration, return, call, assignment or binary operand.
 - Floats default to `f64`. An `f` suffix selects `f32`. An unsuffixed float can
-  also take an expected `f32` type. Typed numeric values require matching
+  also take an expected `f32` type. A literal too large for its type, or so small
+  that it would become zero, is an error. So is one with more than 2000
+  characters. Typed numeric values require matching
   types. There is no automatic widening or narrowing. Use
   [`widen` and `narrow`](#convert-numbers).
 - Strings have type `[]u8`. The literal `null` needs a raw pointer context.

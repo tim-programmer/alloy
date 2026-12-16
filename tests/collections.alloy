@@ -1,0 +1,140 @@
+// Lists, maps and unions on a board, where nothing but the pool gives memory.
+// Run with `python3 tests/board.py build/alloyc --hardware`.
+#import "../std/heap_pool.alloy";
+#import "../std/list.alloy";
+#import "../std/map.alloy";
+#import "../std/table.alloy";
+
+Slot :: struct { words: [80]u32; }
+#run { #insert pool("Slots", "Slot", 3); }
+#insert list_new(u32, Slots) as new_numbers;
+#insert map_new(u32, u32, Slots) as new_counts;
+#insert table_new(u32, u32, 16) as new_table;
+#protected shared_table: Table(u32, u32, 16) = #run new_table();
+
+#shared dropped: u32 = 0;
+Token :: struct { id: u32; }
+token_drop :: (t: &mut Token) { atomic_add(dropped, 1); }
+#impl Drop for Token { drop = token_drop; }
+#insert list_new(Token, Slots) as new_tokens;
+
+expect :: (ok: bool) { if (!ok) { #trap("wrong"); } }
+next :: (state: &mut u32) -> u32 {
+    *state = *state *% 1664525 +% 1013904223;
+    return *state >> 16;
+}
+push :: (l: &mut List(u32, Slots), x: u32) -> bool {
+    match (list_push(l, x)) { .Ok(_) => { return true; }, .Err(_) => { return false; }, }
+}
+
+#test lists :: () {
+    mut l := new_numbers();
+    mut n: u32 = 0;
+    while (push(&mut l, n)) { n += 1; }
+    // The slot has room for at least 80.
+    #assert(n >= 80 && n < 84 && list_len(&l) == widen(usize, n));
+    while (list_len(&l) > 80) {
+        n -= 1;
+        match (list_pop(&mut l)) { .Some(x) => { #assert(x == n); }, .None => { #assert(false); }, }
+    }
+    #assert(list_remove(&mut l, 0) == 0 && list_remove(&mut l, 78) == 79);
+    list_insert(&mut l, 1, 1000);
+    mut sum: u32 = 0;
+    items := list_slice(&l);
+    for (x in &items) { sum += *x; }
+    #assert(sum == 80 * 79 / 2 - 79 + 1000);
+    // 1, 1000, 2, 3 and so on up to 78.
+    #assert(*list_get(&l, 0) == 1 && *list_get(&l, 1) == 1000);
+    for (i in 2..items.len) { #assert(items[i] == narrow(u32, i)); }
+}
+
+// Compares with an array that has the value of every key, or zero without one.
+#test maps :: () {
+    mut values: [20]u32 = [0; 20];
+    mut m := new_counts();
+    mut t := new_table();
+    mut state: u32 = 1;
+    for (_ in 0..3000) {
+        key := next(&mut state) % 20;
+        value := next(&mut state) + 1;
+        at := widen(usize, key);
+        if (value % 3 == 0) {
+            mut old: u32 = 0;
+            match (map_remove(&mut m, key)) { .Some(v) => { old = v; }, .None => {}, }
+            #assert(old == values[at]);
+            old = 0;
+            match (table_remove(&mut t, key)) { .Some(v) => { old = v; }, .None => {}, }
+            #assert(old == values[at]);
+            values[at] = 0;
+        } else {
+            // Both have room for 16 entries.
+            room := map_len(&m) < 16 || values[at] != 0;
+            mut fits := false;
+            match (map_insert(&mut m, key, value)) { .Ok(_) => { fits = true; }, .Err(_) => {}, }
+            #assert(fits == room);
+            fits = false;
+            match (table_insert(&mut t, key, value)) { .Ok(_) => { fits = true; }, .Err(_) => {}, }
+            #assert(fits == room);
+            if (room) { values[at] = value; }
+        }
+        mut count: usize = 0;
+        for (i in 0..values.len) {
+            if (values[i] != 0) { count += 1; }
+            mut found: u32 = 0;
+            match (map_find(&m, narrow(u32, i))) { .Some(p) => { found = *map_value(&m, p); }, .None => {}, }
+            #assert(found == values[i]);
+            found = 0;
+            match (table_find(&t, narrow(u32, i))) { .Some(p) => { found = *table_value(&t, p); }, .None => {}, }
+            #assert(found == values[i]);
+        }
+        #assert(map_len(&m) == count && table_len(&t) == count);
+    }
+}
+
+tokens :: () {
+    mut l := new_tokens();
+    for (i in 0..10) { match (list_push(&mut l, Token.{narrow(u32, i)})) { .Ok(_) => {}, .Err(_) => { expect(false); }, } }
+    list_pop(&mut l);
+    list_remove(&mut l, 3);
+    expect(atomic_load(dropped) == 2 && list_len(&l) == 8);
+}
+#test owners :: () {
+    // More often than there are slots, so each one comes back.
+    for (_ in 0..10) {
+        atomic_store(dropped, 0);
+        tokens();
+        #assert(atomic_load(dropped) == 10);
+    }
+}
+
+#test protected_table :: () {
+    critical { table_insert(&mut shared_table, 7, 70); }
+    critical { #assert(table_has(&shared_table, 7) && !table_has(&shared_table, 8)); }
+}
+
+Mixed :: union { Byte(u8), Long(u64), Text([5]u8), Real(f32), None }
+mixed :: (i: u32) -> Mixed {
+    match (i) {
+        0 => { return .Byte(200); },
+        1 => { return .Long(0x1122334455667788); },
+        2 => { return .Text([1, 2, 3, 4, 5]); },
+        3 => { return .Real(2.5); },
+        _ => { return .None; },
+    }
+}
+number :: (m: &Mixed) -> u64 {
+    match (m) {
+        .Byte(x) => { return widen(u64, *x); },
+        .Long(x) => { return *x; },
+        .Text(x) => { return widen(u64, x[0]) * 10 + widen(u64, x[4]); },
+        .Real(x) => { if (*x == 2.5) { return 25; } return 0; },
+        .None => { return 1; },
+    }
+}
+#test unions :: () {
+    results: [5]u64 = [200, 0x1122334455667788, 15, 25, 1];
+    for (i in 0..results.len) {
+        m := mixed(narrow(u32, i));
+        #assert(number(&m) == results[i]);
+    }
+}

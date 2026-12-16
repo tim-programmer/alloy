@@ -1,0 +1,2 @@
+// error: float literal out of range for f32
+f :: () -> f32 { return 1e39; }

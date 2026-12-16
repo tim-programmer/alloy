@@ -3,6 +3,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from decimal import Decimal
 from pathlib import Path
 
 compiler = sys.argv.pop(1)
@@ -426,6 +427,33 @@ A :: -1 == -1;
                              ("x: u8 = 1; -1 == x;", "signed number")]:
             with self.subTest(body=body):
                 self.assertIn(reason, self.invoke("f :: () {" + body + "}", "check", status=1).stderr)
+
+    def test_float_literal_range(self):
+        self.invoke("""
+#test literals :: () {
+    // The largest and smallest values, also where they are only reached by rounding.
+    a: f32 = 3.4028235e38; b: f32 = -3.40282350001e38; c := 1.4e-45f; d := 1.7976931348623157e308; e := -4.9e-324;
+    #assert(a == -b && a > 3.4e38f && c > 0.0f && d > 1.7e308 && e < 0.0);
+    zero: f32 = 0.0e-999; other := 0.0e999;
+    #assert(zero == 0.0f && other == 0.0);
+    // Infinity is still there for those who ask.
+    #assert(1.0 / zero > a);
+}""")
+        for body, kind in [("x: f32 = 1e39;", "f32"), ("x: f32 = 3.4028236e38;", "f32"), ("x := 1e39f;", "f32"),
+                           ("x: f32 = -1e39;", "f32"), ("x: f32 = 1e-60;", "f32"), ("x := 1e309;", "f64"),
+                           ("x := -1e-400;", "f64"), ("x: f32 = 1.0; x < 1e40;", "f32"), ("x := 1e99999999999;", "f64"),
+                           ("x := [1.0f, 1e39f];", "f32")]:
+            with self.subTest(body=body):
+                error = self.invoke("f :: () {" + body + "}", "check", status=1).stderr
+                self.assertIn("float literal out of range for " + kind, error)
+        # The exact value of the smallest f64 has more than a thousand digits.
+        digits = format(Decimal(5e-324), "f")
+        self.invoke(f"#test exact :: () {{ x := {digits}; #assert(x == 4.9e-324); }}")
+        error = self.invoke("f :: () { x := 1" + "0" * 25000 + "e-25000; }", "check", status=1).stderr
+        self.assertIn("float literal has more than 2000 characters", error)
+        for source in ("x: f32 = 1e39;", "X :: 1e309;", "g :: () -> f32 { return 1e39; } X :: #run g();"):
+            with self.subTest(source=source):
+                self.assertIn("float literal out of range", self.invoke(source, "check", status=1).stderr)
 
     def test_oversized_layouts(self):
         arm = "--target=thumbv8m.main-none-eabi"

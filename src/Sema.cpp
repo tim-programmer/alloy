@@ -2,6 +2,8 @@
 #include <algorithm>
 #include <charconv>
 #include <cstdint>
+#include <llvm/ADT/APFloat.h>
+#include <llvm/Support/Error.h>
 #include <llvm/Support/MathExtras.h>
 #include <llvm/Support/SaveAndRestore.h>
 #include <map>
@@ -621,9 +623,24 @@ class Checker {
       t = intern("bool");
     else if (s.front() == '"')
       t = intern("[]", intern("u8"));
-    else if (!s.starts_with("0x") && s.find_first_of(".eEf") != Text::npos)
-      t = intern(s.ends_with('f') || want == "f32" ? "f32" : "f64");
-    else {
+    else if (!s.starts_with("0x") && s.find_first_of(".eEf") != Text::npos) {
+      bool single = s.ends_with('f') || want == "f32";
+      t = intern(single ? "f32" : "f64");
+      // LLVM misreads tens of thousands of digits. No value needs this many.
+      if (s.size() > 2000)
+        return error(id, "float literal has more than 2000 characters");
+      if (s.ends_with('f'))
+        s.remove_suffix(1);
+      llvm::APFloat value(single ? llvm::APFloat::IEEEsingle()
+                                 : llvm::APFloat::IEEEdouble());
+      auto status = llvm::cantFail(value.convertFromString(
+          llvm::StringRef(s), llvm::APFloat::rmNearestTiesToEven));
+      // A value that rounds to zero is as wrong as one that becomes infinity.
+      if (value.isInfinity() ||
+          (value.isZero() && status != llvm::APFloat::opOK))
+        return error(id, "float literal out of range for " +
+                             std::string(single ? "f32" : "f64"));
+    } else {
       Text target = integer(want) ? want : "i32";
       auto number = magnitude(s);
       unsigned size = bits(target);
