@@ -1,0 +1,46 @@
+// A sorted tree whose nodes live in the heap of the operating system.
+#import "@std/heap_host.alloy";
+
+Node :: struct {
+    key: i32;
+    left: Option(Box(Node, Host));
+    right: Option(Box(Node, Host));
+}
+#insert box_new(Node, Host) as new_node;
+
+// Adds a key unless the tree has it already. False without memory.
+insert :: (tree: &mut Option(Box(Node, Host)), key: i32) -> bool {
+    match (&mut *tree) {
+        .Some(b) => {
+            node := box_get_mut(b);
+            if (key == node.key) { return true; }
+            if (key < node.key) { return insert(&mut node.left, key); }
+            return insert(&mut node.right, key);
+        },
+        .None => {},
+    }
+    match (new_node(Node.{key, .None, .None})) {
+        .Ok(b) => { *tree = .Some(b); return true; },
+        .Err(_) => { return false; },
+    }
+}
+
+contains :: (tree: &Option(Box(Node, Host)), key: i32) -> bool {
+    match (tree) {
+        .Some(b) => {
+            node := box_get(b);
+            if (key == node.key) { return true; }
+            if (key < node.key) { return contains(&node.left, key); }
+            return contains(&node.right, key);
+        },
+        .None => { return false; },
+    }
+}
+
+#test finds_keys :: () {
+    mut tree: Option(Box(Node, Host)) = .None;
+    keys: [6]i32 = [5, 2, 8, 1, 9, 5];
+    for (key in &keys) { #assert(insert(&mut tree, *key)); }
+    #assert(contains(&tree, 1) && contains(&tree, 9) && !contains(&tree, 7));
+    // The end of `tree` frees all nodes.
+}

@@ -1,0 +1,68 @@
+//! Values in memory from an allocator that their type names.
+//!
+//! This file allocates nothing by itself. `@std/heap_host.alloy` has an
+//! allocator for programs with an operating system. Name the constructor once
+//! per value type and allocator, for example
+//! `#insert box_new(Node, Host) as new_node;`. The other functions find both
+//! from their arguments.
+
+/// Where memory comes from. The type stands for the allocator, so an owner of
+/// memory stores only a pointer. The state, if any, is at module scope.
+/// Sizes are in bytes and can be zero. `align` is a power of two.
+#trait Allocator {
+    /// New memory with any content, or null if there is none.
+    allocate :: (size: usize, align: usize) -> *mut void;
+    /// Changes the size of `memory` and keeps the bytes that fit in both. The
+    /// result can be elsewhere, and `memory` is then no longer valid. Null
+    /// means failure, and `memory` is as before. `memory` has to come from this
+    /// allocator, with the given `old` size and `align`.
+    #unsafe resize :: (memory: *mut void, old: usize, size: usize, align: usize) -> *mut void;
+    /// Gives `memory` back. It has to come from this allocator, with the given
+    /// `size` and `align`, and must not be used afterwards.
+    #unsafe release :: (memory: *mut void, size: usize, align: usize);
+}
+
+/// Owns one value of type `T` in memory from `A`. The end of its life destroys
+/// the value and gives the memory back.
+#generic(T: type, A: Allocator)
+#opaque Box :: struct {
+    // Null only after box_take, until the box is destroyed right after.
+    item: *mut T;
+}
+#impl Drop for Box { drop = box_drop; }
+#generic(T: type, A: Allocator)
+box_drop :: (b: &mut Box(T, A)) {
+    if (b.item == null) { return; }
+    #unsafe {
+        load(b.item);
+        A.release(cast(*mut void, b.item), size_of(T), align_of(T));
+    }
+}
+
+/// Moves a value into new memory. Without memory it gives the value back as the
+/// error.
+#generic(T: type, A: Allocator)
+box_new :: (value: T) -> Result(Box(T, A), T) {
+    item := #unsafe cast(*mut T, A.allocate(size_of(T), align_of(T)));
+    if (item == null) { return .Err(value); }
+    #unsafe store(item, value);
+    return .Ok(Box(T, A).{item});
+}
+
+/// Borrows the value.
+#generic(T: type, A: Allocator)
+box_get :: (b: &Box(T, A)) -> &T { return #unsafe &*b.item; }
+
+/// Borrows the value with exclusive access.
+#generic(T: type, A: Allocator)
+box_get_mut :: (b: &mut Box(T, A)) -> &mut T { return #unsafe &mut *b.item; }
+
+/// Moves the value out and gives the memory back.
+#generic(T: type, A: Allocator)
+box_take :: (b: Box(T, A)) -> T {
+    mut emptied := b;
+    item := #exchange(&mut emptied.item, null);
+    value := #unsafe load(item);
+    #unsafe A.release(cast(*mut void, item), size_of(T), align_of(T));
+    return value;
+}

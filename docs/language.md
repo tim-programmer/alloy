@@ -1244,7 +1244,8 @@ Handlers can wake `#async` tasks with `event_signal`. See
 
 Import each module by name, as in `#import "@std/bytes.alloy";` and
 [standard.alloy](../examples/standard.alloy). These routines use caller
-storage and require no allocation.
+storage and require no allocation, except that boxes take
+memory from the allocator that you choose.
 
 | Module | Functions |
 |---|---|
@@ -1252,6 +1253,8 @@ storage and require no allocation.
 | [bits](../std/bits.alloy) | `field_mask`, `field_read`, `field_write` on u32 words, with bit zero at the low end, and `low_byte` |
 | [vector](../std/vector.alloy) | A [vector with a fixed capacity](collections.md) |
 | [ring](../std/ring.alloy) | A [first-in, first-out queue](collections.md#ring) with a fixed capacity |
+| [heap](../std/heap.alloy) | `Box` and the `Allocator` trait for [values in a heap](heap.md) |
+| [heap_host](../std/heap_host.alloy) | `Host`, the [heap of the operating system](heap.md#the-heap-of-the-operating-system) |
 | [crc](../std/crc.alloy) | `crc32` over a byte slice, and `crc32_start`, `crc32_add` and `crc32_finish` for data in pieces |
 | [io](../std/io.alloy) | `ByteSource` and `ByteSink` traits for [nonblocking byte streams](streams.md) |
 | [frame](../std/frame.alloy) | A [codec for messages](streams.md#frames) of up to 64 bytes with a length and CRC |

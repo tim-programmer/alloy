@@ -177,6 +177,16 @@ to track generator inputs.
 See the [generator guide](docs/generators.md) for staging, input restrictions,
 diagnostics and limits. The host compiler uses libxml2 for XML input.
 
+## Allocate on the host
+
+[Boxes](docs/heap.md) own a value in memory from an allocator that their type
+names. Programs that name none cannot allocate. [The tree](examples/tree.alloy)
+keeps its nodes in the heap of the operating system.
+
+```sh
+build/alloyc test examples/tree.alloy
+```
+
 ## Store values without a heap
 
 [Fixed-capacity collections](docs/collections.md) keep a bounded number of values,

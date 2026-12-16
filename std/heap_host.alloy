@@ -1,0 +1,28 @@
+//! The heap of the operating system, through the C library. Firmware has none,
+//! so this is a file of its own.
+#import "heap.alloy";
+
+#foreign "C" {
+    malloc :: (size: usize) -> *mut void;
+    realloc :: (memory: *mut void, size: usize) -> *mut void;
+    free :: (memory: *mut void);
+}
+
+/// Allocates with `malloc`. C code can free such memory with `free`.
+Host :: struct {}
+#impl Allocator for Host { allocate = host_allocate; resize = host_resize; release = host_release; }
+
+// malloc and realloc may return null for zero bytes, which looks like a failure.
+at_least_one :: (size: usize) -> usize {
+    if (size == 0) { return 1; }
+    return size;
+}
+// malloc aligns to two words.
+host_allocate :: (size: usize, align: usize) -> *mut void {
+    if (align > 2 * size_of(usize)) { return null; }
+    return #unsafe malloc(at_least_one(size));
+}
+#unsafe host_resize :: (memory: *mut void, old: usize, size: usize, align: usize) -> *mut void {
+    return #unsafe realloc(memory, at_least_one(size));
+}
+#unsafe host_release :: (memory: *mut void, size: usize, align: usize) { #unsafe free(memory); }

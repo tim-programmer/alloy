@@ -141,6 +141,8 @@ if(BUILD_TESTING)
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/modules.py $<TARGET_FILE:alloyc>)
   add_test(NAME cvalues COMMAND Python3::Interpreter
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/cvalues.py $<TARGET_FILE:alloyc>)
+  add_test(NAME heap COMMAND Python3::Interpreter
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/heap.py $<TARGET_FILE:alloyc>)
   add_test(NAME tune COMMAND Python3::Interpreter
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/tune.py $<TARGET_FILE:alloyc>)
   add_test(NAME ownership COMMAND Python3::Interpreter
