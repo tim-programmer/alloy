@@ -171,6 +171,72 @@ void d(call_t *cb);
         (self.root / "own.h").write_text("typedef int pair[2];\nstruct regs { volatile pair p; };\n")
         self.invoke("check", '#c_import "own.h"; f :: (r: &regs) {}', error="is a volatile value")
 
+    def test_array_parameters(self):
+        """An array parameter is a pointer in C, and the same goes for a function."""
+        (self.root / "arrays.h").write_text("""
+#include <stddef.h>
+typedef int pair_t[2];
+struct item { int a, b; };
+int sum(int p[4]);
+void scale(int p[], int by);
+int both(const pair_t p, size_t n, const size_t sizes[n]);
+int corner(int grid[][2], struct item items[static 2]);
+int apply(int call(int), volatile int x);
+int fill(int p[3], const unsigned char text[]);
+int run(void);
+""")
+        (self.root / "arrays.c").write_text("""
+#include "arrays.h"
+int sum(int p[4]) { p[0]++; return p[0] + p[1] + p[2] + p[3]; }
+void scale(int p[], int by) { p[0] *= by; p[1] *= by; }
+int both(const pair_t p, size_t n, const size_t sizes[n]) { return p[0] + p[1] + (int)sizes[n - 1]; }
+int corner(int grid[][2], struct item items[static 2]) { items[1].b = 5; return grid[1][1]; }
+int apply(int call(int), volatile int x) { return call(x); }
+int main(void) {
+    int p[3] = {0};
+    if (fill(p, (const unsigned char *)"ab") != 'b' || p[0] != 7 || p[2] != 9) return 20;
+    return run();
+}
+""")
+        source = """
+#c_import "arrays.h";
+next :: (x: i32) -> i32 { return x + 1; }
+#export fill :: (p: *mut i32, text: *u8) -> i32 {
+    #unsafe {
+        items := p[mut 0..3];
+        items[0] = 7; items[2] = 9;
+        return widen(i32, text[0..2][1]);
+    }
+}
+#export run :: () -> i32 {
+    mut four: [4]i32 = [1, 2, 3, 4];
+    if (#unsafe sum(&mut four[0]) != 11 || four[0] != 2) { return 1; }
+    #unsafe scale(&mut four[2], 10);
+    if (four[2] != 30 || four[3] != 40 || four[1] != 2) { return 2; }
+    sizes: [3]usize = [1, 2, 3];
+    if (#unsafe both(&four[0], sizes.len, &sizes[0]) != 7) { return 3; }
+    mut grid: [2][2]i32 = [[1, 2], [3, 4]];
+    mut items: [2]item = [item.{1, 2}, item.{3, 4}];
+    if (#unsafe corner(&mut grid[0], &mut items[0]) != 4 || items[1].b != 5) { return 4; }
+    if (#unsafe apply(&next, 4) != 5) { return 5; }
+    return 0;
+}
+"""
+        obj, exe = self.root / "main.o", self.root / "main.exe"
+        for level in ("-O0", "-O2"):
+            self.invoke("object", source, level, output=[obj])
+            subprocess.run(["clang", self.root / "arrays.c", obj, "-o", exe], check=True, timeout=30)
+            self.assertEqual(subprocess.run([exe], timeout=10).returncode, 0)
+        for target in embedded:
+            self.invoke("object", source, "--target=" + target, output=[obj])
+        self.invoke("check", '#c_import "arrays.h"; f :: () { _ := #unsafe sum([1, 2, 3, 4]); }', error="expected *mut i32")
+        self.invoke("check", '#c_import "arrays.h"; #export sum :: (p: [4]i32) -> i32 { return p[0]; }',
+                    error="parameter 1 of sum is [4]i32, but in its C prototype *mut i32")
+        (self.root / "arrays.h").write_text("void f(volatile int p[2]);\nvoid g(int n, int p[n][n]);\n")
+        self.invoke("check", '#c_import "arrays.h"; t :: () { #unsafe f(null); }', error="points to a volatile value")
+        self.invoke("check", '#c_import "arrays.h"; t :: () { #unsafe g(1, null); }',
+                    error="C function g cannot be imported: parameter 2 points to a value of the C type int[n]")
+
     def test_sizes(self):
         self.invoke("test", sizes)
         for target in embedded:

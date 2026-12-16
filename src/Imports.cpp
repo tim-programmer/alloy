@@ -88,7 +88,8 @@ class Bindings {
         break;
     }
     bool nested = t.kind == CXType_Pointer || t.kind == CXType_ConstantArray ||
-                  t.kind == CXType_IncompleteArray;
+                  t.kind == CXType_IncompleteArray ||
+                  t.kind == CXType_VariableArray;
     return nested ? t : clang_getCanonicalType(t);
   }
   // The Alloy spelling of a C type, or nothing and why not, as in "is a
@@ -160,7 +161,9 @@ class Bindings {
     auto size = clang_Type_getSizeOf(t);
     if ((!sign && !unsign) ||
         (size != 1 && size != 2 && size != 4 && size != 8))
-      return fail("of the C type " + str(clang_getTypeSpelling(t)));
+      return fail(
+          (use == Use::Pointee ? "a value of the C type " : "of the C type ") +
+          str(clang_getTypeSpelling(t)));
     return (sign ? "i" : "u") + std::to_string(size * 8);
   }
   // `plain` is the canonical pointee, with all of its qualifiers.
@@ -181,7 +184,7 @@ class Bindings {
       return {};
     return (clang_isConstQualifiedType(plain) ? "*" : "*mut ") + inner;
   }
-  // A parameter in the type of a function. `plain` is its canonical type, in
+  // A parameter of a function. `plain` is its canonical type, in
   // which its own qualifiers are gone and an array or a function is a pointer.
   std::string parameter(CXType type, CXType plain, std::set<std::string> &uses,
                         std::string &why) {
@@ -328,9 +331,9 @@ class Bindings {
     std::string why;
     f.code = name + " :: (";
     for (int i = 0; i < clang_Cursor_getNumArguments(cursor); ++i) {
-      auto arg =
-          convert(clang_getCursorType(clang_Cursor_getArgument(cursor, i)),
-                  Use::Value, f.uses, why);
+      auto arg = parameter(
+          clang_getCursorType(clang_Cursor_getArgument(cursor, i)),
+          clang_getArgType(clang_getCanonicalType(type), i), f.uses, why);
       if (arg.empty()) {
         f.reason = "parameter " + std::to_string(i + 1) + " " + why;
         return;

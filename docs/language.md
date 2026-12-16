@@ -637,7 +637,10 @@ pointers with pointee constness, pointers to non-variadic functions of these
 types, which become [function pointers](#function-pointers), and pointers to
 imported structs. `size_t` is `usize`, also behind another typedef. Other C
 integers, such as `long` or `ptrdiff_t`, become the integer of their size on the
-target.
+target. An array parameter is a pointer to its first element, as in C: `int p[4]`
+and `int p[]` are `*mut i32`, or `*i32` with `const`, and a call passes
+`&mut values[0]` or `&values[0]`. Likewise, a parameter `int f(int)` is a function
+pointer.
 
 A C struct comes in under its tag and under each typedef that names it, as
 `halfband_state` and `halfband_state_t` for `typedef struct halfband_state
