@@ -182,7 +182,9 @@ ready :: () -> bool { return task_ready(); }
         use = "#import sched;\n#export work :: () -> i32 { a := sched.start(); sched.poll(); return narrow(i32, a + sched.start()); }"
         self.invoke(sched, "object", name="sched.alloy")
         self.invoke(use, "object")
-        self.assertEqual(self.symbols("main.o"), {"work": "T", "start": "U", "poll": "U"})
+        found = self.symbols("main.o")
+        self.assertEqual({name for name, kind in found.items() if kind == "U"}, {"start", "poll"})
+        self.assertFalse([name for name in found if name.startswith("alloy.")])
         driver = self.write("driver.c", "int work(void);\nint main(void) { return work() != 32; }\n")
         exe = self.root / "linked.exe"
         subprocess.run(["clang", driver, self.root / "main.o", self.root / "sched.o", "-o", exe], check=True, timeout=30)

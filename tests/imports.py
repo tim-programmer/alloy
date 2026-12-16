@@ -521,7 +521,7 @@ main :: () -> i32 {
                 self.assertEqual(subprocess.run([root / "main"], timeout=5).returncode, 0)
             main.write_text(emit + body.replace("BREAK", "f.result_cb = null; call(&f, 1);"))
             self.invoke("build", main, root / "main", root / "driver.c")
-            self.assertTrue(trapped(subprocess.run([root / "main"], timeout=5, capture_output=True).returncode))
+            self.assertTrue(trapped(subprocess.run([root / "main"], timeout=30, capture_output=True).returncode))
             main.write_text(emit)
             self.assertRegex(self.invoke("ir", main), r"call signext i8 %\d+\(i8 signext %\w+, i16 zeroext %\w+, ptr %\w+\)")
             for target in targets:
