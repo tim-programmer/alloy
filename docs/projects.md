@@ -66,8 +66,8 @@ the program, and is linked into it. The project file does not list them.
 
 - In firmware, the `#interrupt` handlers of these modules are in the vector table.
 - A module with only constants, types and private functions needs no object.
-- Two objects cannot both contain a file that has variables, handlers or
-  exported functions, which is an error. If the program and a module both
+- Two objects cannot both contain a file that has variables, handlers, an
+  `#executor` or exported functions, which is an error. If the program and a module both
   import `timer.alloy` by path, one of them has to import it by name.
   A file of the standard library needs a name for that, as in
   `#import "@std/timer.alloy" as timer;`. The check does not see variables that

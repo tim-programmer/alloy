@@ -49,7 +49,13 @@ kept in the task's storage.
 
 ## Tasks
 
-`#executor(N);` reserves storage for 1 to 32 tasks. A program has at most one.
+`#executor(N);` reserves storage for 1 to 32 tasks. A program has at most one,
+including the modules that it [imports by name](language.md#import-by-name). If
+such a module has the executor, its tasks are in the object of that module.
+Only functions that the module exports can then start and run them, so export
+one that polls. A module without the executor cannot export functions that
+start or run tasks, which is reported when the module itself is compiled.
+`alloyc test` makes a single object, so tests can use the tasks directly.
 
 | Function | Result |
 | --- | --- |

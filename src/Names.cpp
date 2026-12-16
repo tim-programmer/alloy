@@ -470,8 +470,7 @@ static std::vector<Node> shift(const std::vector<Node> &nodes) {
   return shifted;
 }
 bool leftOut(const Node &item) {
-  return item.kind == "test" || item.kind == "interrupt" ||
-         item.kind == "executor";
+  return item.kind == "test" || item.kind == "interrupt";
 }
 std::map<Text, Id> declaredNames(const std::vector<Node> &nodes, Id root) {
   auto shifted = shift(nodes);

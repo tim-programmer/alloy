@@ -2130,10 +2130,13 @@ public:
         auto count = magnitude(n.value);
         if (!count || !*count || *count > 32)
           error(id, "executor capacity must be 1 through 32");
-        else if (analysis.capacity)
+        else if (analysis.capacity) {
           error(id, "duplicate executor");
-        else
+          diag.previous(nodes[analysis.executor].span);
+        } else {
           analysis.capacity = *count;
+          analysis.executor = id;
+        }
       } else if (n.kind == "function") {
         signature(id, false);
         if (n.async)

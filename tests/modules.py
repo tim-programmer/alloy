@@ -57,7 +57,7 @@ class Modules(unittest.TestCase):
         self.assertEqual(result.returncode, int(error is not None), (source, result))
         if error:
             self.assertIn(error, result.stderr)
-        return result.stdout
+        return result.stderr if error else result.stdout
 
     def passes(self, source):
         """Runs the only test in the source, and none of an imported module."""
@@ -151,6 +151,48 @@ through :: (v: &dyn angles.Size) -> i32 { return v.size(); }
         self.invoke("#import angles; f :: () -> u32 { return angles.bump(); }")
         # A test has a single image, and so one copy.
         self.passes("#import angles; #test t :: () { #assert(angles.bump() == 1 && angles.peek() == 1); }")
+
+    def test_executor(self):
+        """A program has one executor, and only the module that declares it can use tasks."""
+        sched = """
+#executor(3);
+#event e;
+#async wait :: () { await until(e, true); }
+#export start :: () -> u32 { match (task_spawn(wait())) { .Some(i) => { return i; }, .None => { return 99; } } }
+#export poll :: () { while (task_poll()) {} }
+ready :: () -> bool { return task_ready(); }
+"""
+        self.write("sched.alloy", sched)
+        self.write("uart.alloy", "#import sched;\n#export send :: () { _ := sched.start(); }\n")
+        self.write("more.alloy", "#executor(1);\n")
+        self.write("gen.alloy", '#run { #insert "#executor(" + str(4) + ");"; }\n')
+        for source in ("#import sched; #executor(2);", "#executor(2); #import uart;", "#import uart; #import more;",
+                       "#import gen; #executor(2);", "#import gen; #import sched;"):
+            for mode in ("check", "test"):
+                with self.subTest(source=source, mode=mode):
+                    printed = self.invoke(source, mode, error="duplicate executor")
+                    self.assertIn("previous declaration is here", printed)
+        owner = "the executor belongs to another object, so only functions that its module exports can use tasks"
+        for body in ("task_poll()", "task_ready()", "task_active(0)", "task_cancel(0)", "sched.ready()"):
+            with self.subTest(body=body):
+                printed = self.invoke("#import sched; f :: () -> bool { return " + body + "; }", error=owner)
+                self.assertIn("declared here", printed)
+        self.invoke("#import sched; #async g :: () {} f :: () { _ := task_spawn(g()); }", error=owner)
+        # The tasks and their storage are in the object of the module.
+        use = "#import sched;\n#export work :: () -> i32 { a := sched.start(); sched.poll(); return narrow(i32, a + sched.start()); }"
+        self.invoke(sched, "object", name="sched.alloy")
+        self.invoke(use, "object")
+        self.assertEqual(self.symbols("main.o"), {"work": "T", "start": "U", "poll": "U"})
+        driver = self.write("driver.c", "int work(void);\nint main(void) { return work() != 32; }\n")
+        exe = self.root / "linked.exe"
+        subprocess.run(["clang", driver, self.root / "main.o", self.root / "sched.o", "-o", exe], check=True, timeout=30)
+        subprocess.run([exe], check=True, timeout=10)
+        for target in ("thumbv6m-none-eabi", "thumbv8m.main-none-eabi"):
+            self.invoke(use, "object", args=["--target=" + target])
+            self.invoke(sched, "object", name="sched.alloy", args=["--target=" + target])
+        # A test has a single image, and so the executor of the module.
+        self.passes("#import sched; #async g :: () {} #test t :: () { #assert(sched.start() == 0); _ := task_spawn(g()); "
+                    "sched.poll(); #assert(!sched.ready() && !task_active(0)); }")
 
     def test_errors(self):
         self.write("clash.h", "long long twice(long long low, long long high);\n")

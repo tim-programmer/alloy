@@ -281,6 +281,8 @@ struct Analysis {
   std::set<Id> events;
   // Task slots of the executor, and the async functions that can fill them.
   unsigned capacity = 0;
+  // The declaration, which can be in a module with an object of its own.
+  Id executor = 0;
   std::set<Id> spawned;
   // Interned type names outlive the checker. Values point to the first use
   // for diagnostics, since the generated spelling has no source location.

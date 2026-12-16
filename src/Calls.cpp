@@ -65,8 +65,8 @@ void callTargets(const Tree &tree, const Analysis &a, Id id,
     out.insert(a.spawned.begin(), a.spawned.end());
 }
 
-// The variables of a module whose object is linked separately are in that
-// object. Code compiled here would get its own copies.
+// The variables and tasks of a module whose object is linked separately are in
+// that object. Code compiled here would get its own copies.
 void checkElsewhere(const Tree &tree, const Analysis &a, Diagnostics &diag) {
   auto &nodes = tree.nodes;
   if (std::ranges::none_of(nodes, [](auto &n) { return n.elsewhere; }))
@@ -95,6 +95,16 @@ void checkElsewhere(const Tree &tree, const Analysis &a, Diagnostics &diag) {
                  seen.insert(target).second)
         work.emplace_back(target, from);
     };
+    if (nodes[id].kind == "task-op" && nodes[id].value != "event_signal" &&
+        a.capacity && nodes[a.executor].elsewhere &&
+        seen.insert(a.executor).second) {
+      diag.error(nodes[site ? site : id].span,
+                 "the executor belongs to another object, so only functions "
+                 "that its module exports can use tasks");
+      if (site)
+        diag.note(nodes[id].span.data(), "used here");
+      diag.note(nodes[a.executor].span.data(), "declared here");
+    }
     std::set<Id> targets;
     if (nodes[id].kind != "call" || a.declarations[nodes[id].children[0]])
       callTargets(tree, a, id, targets);

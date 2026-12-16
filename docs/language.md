@@ -604,6 +604,7 @@ wherever a name does: `angles.Vec.{1, 2}`, `T: angles.Size`,
 | Other functions, constants, types | Compiled into this object | The same, but only functions in use |
 | Interrupt handlers | Compiled into this object | Only in the object of the module |
 | Tests | Run with those of the program | Left out |
+| `#executor` | The one of the program | The one of the program, but its tasks are only in the object of the module |
 
 Each module is an object of its own, and all of them are linked.
 [Projects](projects.md#modules-of-a-program) do that without further steps, and
