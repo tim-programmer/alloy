@@ -199,7 +199,7 @@ class Targets(unittest.TestCase):
                                         "#else\nint without_dsp(void);\n#endif\n")
             main = root / "main.alloy"
             def check(call, *options, status=0):
-                main.write_text('#c_import "api.h";\nf :: () -> u32 { return #unsafe count(); }\n'
+                main.write_text('#c_import "api.h";\nf :: () -> usize { return #unsafe count(); }\n'
                                 f"g :: () -> i32 {{ return #unsafe {call}(); }}\n")
                 result = subprocess.run([compiler, "check", "--target=thumbv8m.main-none-eabi", *options, main],
                                         text=True, capture_output=True, timeout=15)

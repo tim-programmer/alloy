@@ -105,6 +105,71 @@ class CValues(unittest.TestCase):
         for target in embedded:
             self.invoke("object", program, "--target=" + target, output=[obj])
 
+    def test_size_t(self):
+        """size_t of C is usize, also through typedefs and inside other types."""
+        (self.root / "sizes.h").write_text("""
+#include <stddef.h>
+#include <stdint.h>
+typedef size_t length_t;
+typedef const length_t fixed_t;
+typedef length_t pair_t[2];
+typedef size_t (*measure_t)(const size_t *, length_t);
+struct block { size_t used; pair_t ends; length_t *next; measure_t measure; uint32_t word; unsigned long plain; };
+void *memset(void *to, int value, size_t count);
+size_t total(fixed_t first, const length_t *all, size_t **out, size_t *grid);
+measure_t pick(size_t (*callback)(size_t), const pair_t *both);
+uint32_t word(uint32_t x);
+ptrdiff_t gap(uintptr_t x);
+""")
+        good = """
+#c_import "sizes.h";
+State :: struct { a: u64; b: u8; }
+half :: (p: *usize, n: usize) -> usize { return #unsafe *p / n; }
+twice :: (n: usize) -> usize { return n * 2; }
+#export f :: (items: []u8) -> usize {
+    mut state := State.{1, 2};
+    #unsafe memset(&mut state, 0, size_of(State));
+    mut count: usize = items.len;
+    mut place: *mut usize = null;
+    mut grid: [2]usize = [1, 2];
+    mut b := block.{count, [1, 2], place, &half, 7, 8};
+    b.used = size_of(block);
+    chosen: *(*usize, usize) -> usize = #unsafe pick(&twice, &grid);
+    _ := chosen;
+    return #unsafe total(b.used, &count, &mut place, &mut grid[0]) + b.ends[1];
+}
+"""
+        for target in ((), *(("--target=" + name,) for name in embedded)):
+            self.invoke("check", good, *target)
+            for body, error in [
+                    ("n: u32 = 8; #unsafe total(n, null, null, null);", "expected usize, found u32"),
+                    ("n: usize = 8; _ := #unsafe word(n);", "expected u32, found usize"),
+                    ("n: u64 = #unsafe total(1, null, null, null);", "expected u64, found usize")]:
+                self.invoke("check", '#c_import "sizes.h"; f :: () { ' + body + " }", *target, error=error)
+        # An Alloy definition of such a function has to take usize as well.
+        (self.root / "own.h").write_text("#include <stddef.h>\nsize_t own(size_t n);\n")
+        self.invoke("check", '#c_import "own.h"; #export own :: (n: usize) -> usize { return n; }')
+        self.invoke("check", '#c_import "own.h"; #export own :: (n: u64) -> usize { return n; }', error="own")
+        # Another type of that name is what it is.
+        (self.root / "own.h").write_text("typedef unsigned short size_t;\nsize_t own(size_t n);\n")
+        self.invoke("check", '#c_import "own.h"; f :: (n: u16) -> u16 { return #unsafe own(n); }')
+        # Parameters of a function pointer are what C adjusts them to.
+        (self.root / "own.h").write_text("""
+#include <stddef.h>
+typedef size_t pair_t[2];
+typedef void call_t(volatile size_t v, size_t *const p);
+void a(void (*cb)(volatile int v, int *volatile p, const int c));
+void b(void (*cb)(size_t x[2], const size_t y[], const pair_t z, size_t w[][2]));
+void c(void (*cb)(size_t inner(size_t)));
+void d(call_t *cb);
+""")
+        for name, type in (("a", "i32, *mut i32, i32"), ("b", "*mut usize, *usize, *usize, *mut [2]usize"),
+                           ("c", "*(usize) -> usize"), ("d", "usize, *mut usize")):
+            self.invoke("check", f'#c_import "own.h"; f :: (cb: *({type})) {{ #unsafe {name}(cb); }}')
+        # Volatile elements stay an error behind a typedef.
+        (self.root / "own.h").write_text("typedef int pair[2];\nstruct regs { volatile pair p; };\n")
+        self.invoke("check", '#c_import "own.h"; f :: (r: &regs) {}', error="is a volatile value")
+
     def test_sizes(self):
         self.invoke("test", sizes)
         for target in embedded:

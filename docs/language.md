@@ -632,17 +632,19 @@ without the module, so only one module can export `twice`.
 `#c_import "driver.h";` reads the external prototypes and the structs that the
 header itself declares, and the structs that these use from headers it
 includes. Included headers can supply typedefs. Parameter names are generated.
-Supported C types are fixed-width scalar equivalents, void, raw pointers with
-pointee constness, pointers to non-variadic functions of these types, which
-become [function pointers](#function-pointers), and pointers to imported
-structs.
+Supported C types are fixed-width scalar equivalents, `size_t`, void, raw
+pointers with pointee constness, pointers to non-variadic functions of these
+types, which become [function pointers](#function-pointers), and pointers to
+imported structs. `size_t` is `usize`, also behind another typedef. Other C
+integers, such as `long` or `ptrdiff_t`, become the integer of their size on the
+target.
 
 A C struct comes in under its tag and under each typedef that names it, as
 `halfband_state` and `halfband_state_t` for `typedef struct halfband_state
 {...} halfband_state_t;`. Both names mean the same Alloy struct. Its fields can
-be fixed-width integers, `bool`, floats, raw pointers, fixed arrays of these,
-sized by a literal or a macro, and other imported structs. The struct keeps C's
-layout for the target, CPU and float ABI: `size_of`, `align_of` and `offset_of`
+be fixed-width integers, `size_t`, `bool`, floats, raw pointers, fixed arrays of
+these, sized by a literal or a macro, and other imported structs. The struct
+keeps C's layout for the target, CPU and float ABI: `size_of`, `align_of` and `offset_of`
 give what `sizeof`, `_Alignof` and `offsetof` give in C. Alloy code can create,
 read and write it like its own structs.
 

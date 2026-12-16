@@ -61,6 +61,36 @@ class Bindings {
   std::set<std::string> seen;
   std::map<std::string, std::string> unions;
 
+  // Whether a typedef is the size_t of the target, which is usize in Alloy.
+  static bool isSize(CXCursor decl, CXType t) {
+    if (str(clang_getCursorSpelling(decl)) != "size_t")
+      return false;
+    auto kind = clang_getCanonicalType(t).kind;
+    auto info = clang_getTranslationUnitTargetInfo(
+        clang_Cursor_getTranslationUnit(decl));
+    auto width = clang_TargetInfo_getPointerWidth(info);
+    clang_TargetInfo_dispose(info);
+    return kind >= CXType_Char_U && kind <= CXType_ULongLong &&
+           clang_Type_getSizeOf(t) * 8 == width;
+  }
+  // Follows typedefs to the type that they name, but not further than size_t.
+  static CXType resolve(CXType t, bool &size) {
+    while (!size) {
+      if (t.kind == CXType_Elaborated)
+        t = clang_Type_getNamedType(t);
+      else if (t.kind == CXType_Attributed)
+        t = clang_Type_getModifiedType(t);
+      else if (t.kind == CXType_Typedef) {
+        auto decl = clang_getTypeDeclaration(t);
+        size = isSize(decl, t);
+        t = clang_getTypedefDeclUnderlyingType(decl);
+      } else
+        break;
+    }
+    bool nested = t.kind == CXType_Pointer || t.kind == CXType_ConstantArray ||
+                  t.kind == CXType_IncompleteArray;
+    return nested ? t : clang_getCanonicalType(t);
+  }
   // The Alloy spelling of a C type, or nothing and why not, as in "is a
   // union". Structs it names go to `uses`.
   std::string convert(CXType input, Use use, std::set<std::string> &uses,
@@ -69,9 +99,18 @@ class Bindings {
       why = (use == Use::Pointee ? "points to " : "is ") + noun;
       return std::string();
     };
-    auto t = clang_getCanonicalType(input);
-    if (clang_isVolatileQualifiedType(t))
-      return fail("a volatile value");
+    // A typedef of an array can be volatile, which its elements then are.
+    for (auto item = clang_getCanonicalType(input);;
+         item = clang_getArrayElementType(item)) {
+      if (clang_isVolatileQualifiedType(item))
+        return fail("a volatile value");
+      if (item.kind != CXType_ConstantArray)
+        break;
+    }
+    bool sized = false;
+    auto t = resolve(input, sized);
+    if (sized)
+      return "usize";
     switch (t.kind) {
     case CXType_Void:
       return "void";
@@ -81,19 +120,10 @@ class Bindings {
       return "f32";
     case CXType_Double:
       return "f64";
-    case CXType_Pointer: {
-      auto pointee = clang_getPointeeType(t);
-      if (pointee.kind == CXType_FunctionProto)
-        return function(pointee, uses, why);
-      if (pointee.kind == CXType_FunctionNoProto) {
-        why = "points to a function without a prototype";
-        return {};
-      }
-      auto inner = convert(pointee, Use::Pointee, uses, why);
-      if (inner.empty())
-        return {};
-      return (clang_isConstQualifiedType(pointee) ? "*" : "*mut ") + inner;
-    }
+    case CXType_Pointer:
+      return pointer(clang_getPointeeType(t),
+                     clang_getCanonicalType(clang_getPointeeType(t)), uses,
+                     why);
     case CXType_Record: {
       auto decl = clang_getTypeDeclaration(t);
       if (clang_getCursorKind(decl) != CXCursor_StructDecl)
@@ -133,6 +163,37 @@ class Bindings {
       return fail("of the C type " + str(clang_getTypeSpelling(t)));
     return (sign ? "i" : "u") + std::to_string(size * 8);
   }
+  // `plain` is the canonical pointee, with all of its qualifiers.
+  std::string pointer(CXType pointee, CXType plain, std::set<std::string> &uses,
+                      std::string &why) {
+    if (plain.kind == CXType_FunctionProto)
+      return function(pointee, uses, why);
+    if (plain.kind == CXType_FunctionNoProto) {
+      why = "points to a function without a prototype";
+      return {};
+    }
+    if (clang_isVolatileQualifiedType(plain)) {
+      why = "points to a volatile value";
+      return {};
+    }
+    auto inner = convert(pointee, Use::Pointee, uses, why);
+    if (inner.empty())
+      return {};
+    return (clang_isConstQualifiedType(plain) ? "*" : "*mut ") + inner;
+  }
+  // A parameter in the type of a function. `plain` is its canonical type, in
+  // which its own qualifiers are gone and an array or a function is a pointer.
+  std::string parameter(CXType type, CXType plain, std::set<std::string> &uses,
+                        std::string &why) {
+    type = clang_getUnqualifiedType(type);
+    if (plain.kind != CXType_Pointer ||
+        clang_getCanonicalType(type).kind == CXType_Pointer)
+      return convert(type, Use::Value, uses, why);
+    bool size = false;
+    auto element = clang_getArrayElementType(resolve(type, size));
+    return pointer(element.kind == CXType_Invalid ? type : element,
+                   clang_getPointeeType(plain), uses, why);
+  }
   // A function pointer, as in *(u32, *mut void) -> bool.
   std::string function(CXType t, std::set<std::string> &uses,
                        std::string &why) {
@@ -142,7 +203,9 @@ class Bindings {
     }
     std::string out = "*(";
     for (int i = 0; i < clang_getNumArgTypes(t); ++i) {
-      auto arg = convert(clang_getArgType(t, i), Use::Value, uses, why);
+      auto arg =
+          parameter(clang_getArgType(t, i),
+                    clang_getArgType(clang_getCanonicalType(t), i), uses, why);
       if (arg.empty())
         return {};
       out += (i ? ", " : "") + arg;
