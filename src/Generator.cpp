@@ -892,9 +892,11 @@ class Generator {
         {"enum_decl", 3},  {"c_macro", 1},       {"c_defined", 1}};
     return arities;
   }
-  // Asks Clang, which takes far longer than other steps.
+  std::set<std::pair<unsigned, std::string>> asked;
+  // Asks Clang the first time, which takes far longer than other steps.
   Value macro(Id id, Text op, const Blob &name) {
-    constexpr size_t cost = 500;
+    bool fresh = asked.emplace(nodes[id].module, name).second;
+    const size_t cost = fresh ? 500 : 1;
     if (steps < cost)
       fail(id, "generator evaluation limit exceeded");
     steps -= cost;
@@ -1171,7 +1173,19 @@ class Generator {
       if (auto binding = lookup(op))
         return binding->value;
       if (auto found = declared(id, op))
-        return Decl{*found};
+        if (!deciding || !valued(nodes[*found].kind))
+          return Decl{*found};
+      if (deciding && std::ranges::any_of(items, [&](Id item) {
+            return nodes[item].value == op && !valued(nodes[item].kind);
+          }))
+        fail(id, "'" + std::string(op) +
+                     "' is generated, and #if only knows declarations that are "
+                     "written in a file");
+      if (deciding)
+        fail(id, "'" + std::string(op) +
+                     "' is not known in #if, which is decided before constants "
+                     "and variables have values. Use a C macro or a #meta "
+                     "function");
       fail(id, "unknown generator name");
     }
     if (n.kind == "literal") {
@@ -1330,6 +1344,64 @@ class Generator {
                              llvm::SourceMgr::DK_Warning, message, {}, {},
                              false);
   }
+  // Whether this evaluates the condition of an #if.
+  bool deciding = false;
+  static bool valued(Text kind) {
+    return kind == "constant" || kind == "binding" || kind == "mut" ||
+           kind == "shared" || kind == "protected";
+  }
+  // Takes the branches that this build keeps into the blocks around them. The
+  // others go away unseen, with the conditions in them.
+  class Branches {
+    Generator &g;
+    std::vector<Node> &nodes;
+    std::vector<bool> holds;
+    void keep(Id id, std::vector<Id> &out) {
+      if (nodes[id].kind != "static-if") {
+        walk(id);
+        out.push_back(id);
+        return;
+      }
+      auto parts = nodes[id].children;
+      Id chosen = 0;
+      if (g.decide(parts[0]))
+        chosen = parts[1];
+      else if (parts.size() == 3)
+        chosen = parts[2];
+      else
+        return;
+      if (nodes[chosen].kind == "static-if")
+        return keep(chosen, out);
+      for (auto child : std::vector(nodes[chosen].children))
+        keep(child, out);
+    }
+
+  public:
+    Branches(Generator &g, std::vector<Node> &nodes)
+        : g(g), nodes(nodes), holds(nodes.size()) {
+      // Children come before their parents.
+      for (Id id = 0; id < nodes.size(); ++id)
+        holds[id] = nodes[id].kind == "static-if" ||
+                    std::ranges::any_of(nodes[id].children,
+                                        [&](Id child) { return holds[child]; });
+    }
+    void walk(Id id) {
+      if (!holds[id])
+        return;
+      std::vector<Id> kept;
+      for (auto child : std::vector(nodes[id].children))
+        keep(child, kept);
+      nodes[id].children = std::move(kept);
+    }
+  };
+  bool decide(Id id) {
+    llvm::SaveAndRestore guard(deciding, true);
+    scopes.clear();
+    auto value = eval(id);
+    if (auto answer = std::get_if<bool>(&value))
+      return *answer;
+    fail(id, "expected a condition that is true or false");
+  }
   unsigned warnings = 0, prints = 0;
   void buildStep(Id id) {
     auto &c = nodes[id].children;
@@ -1427,9 +1499,13 @@ public:
         steps(diag.generatorSteps) {}
   void run(Tree &tree) {
     auto &source = nodes[tree.root].children;
-    if (std::ranges::none_of(source, [&](Id id) {
-          return nodes[id].kind == "generator" || nodes[id].kind == "meta";
-        }))
+    if (std::ranges::none_of(source,
+                             [&](Id id) {
+                               return nodes[id].kind == "generator" ||
+                                      nodes[id].kind == "meta";
+                             }) &&
+        std::ranges::none_of(nodes,
+                             [](auto &n) { return n.kind == "static-if"; }))
       return;
     for (auto id : source)
       record(id);
@@ -1441,10 +1517,15 @@ public:
     }
     for (auto &path : inputs)
       tree.addInput(path);
-    tree.nodes[tree.root].children = std::move(items);
     tree.nodes.insert(tree.nodes.end(),
                       std::make_move_iterator(generated.begin()),
                       std::make_move_iterator(generated.end()));
+    // The root still has the declarations as they were written, which is what
+    // the conditions see.
+    Branches branches(*this, tree.nodes);
+    for (auto id : items)
+      branches.walk(id);
+    tree.nodes[tree.root].children = std::move(items);
   }
 };
 } // namespace

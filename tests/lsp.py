@@ -241,6 +241,17 @@ Inner :: struct { deep: u32; }
         edits = send("textDocument/rename", dict(textDocument=tide, newName="MARK", position=dict(line=0, character=1)), True)["changes"]
         assert {k: places(v) for k, v in edits.items()} == {
             tide["uri"]: [(0, 0), (1, 27)], moon.as_uri(): [(0, 27), (0, 47), (1, 29), (1, 37)]}, edits
+        # Branches that this build drops have names, but no errors and nothing to rename.
+        branches = "f :: (a: i32) -> i32 { #if (%s) { b := a; return b; } else { b := a.x; return nope(b); } }"
+        assert change(branches % "true") == []
+        assert len(change(branches % "false")) == 2
+        assert target((branches % "true").replace("nope(b)", "nope(|b)")) == (0, (branches % "true").index("b := a.x"))
+        edits = send("textDocument/rename", rename((branches % "true").replace("f :: (a:", "f :: (a|:"), "c"), True)["changes"]
+        assert places(edits[doc["uri"]]) == [(0, 6), (0, 41), (0, 68)], edits
+        # Each build has its own `b`, also after the #if.
+        assert "in every build" in refused((branches % "true").replace("b := a;", "b| := a;"), "c")
+        edits = send("textDocument/rename", rename("f :: (a|: i32) -> i32 { #if (true) { return a; } else { return 1; } }", "c"), True)["changes"]
+        assert places(edits[doc["uri"]]) == [(0, 6), (0, 43)], edits
         # A generator may look names up by their text.
         assert "cannot tell" in refused('Old| :: struct { x: u8; }\n#run { _ := type_info(decl("Old")); }', "New")
         assert "cannot tell" in refused("Old| :: struct { x: u8; }\nf :: () { a := ; b := Old.{1} 2; }", "New")

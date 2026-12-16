@@ -157,6 +157,8 @@ if(BUILD_TESTING)
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/targets.py $<TARGET_FILE:alloyc>)
   add_test(NAME layout COMMAND Python3::Interpreter
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/layout.py $<TARGET_FILE:alloyc>)
+  add_test(NAME conditional COMMAND Python3::Interpreter
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/conditional.py $<TARGET_FILE:alloyc>)
   add_test(NAME imports COMMAND Python3::Interpreter
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/imports.py $<TARGET_FILE:alloyc>)
   add_test(NAME guide COMMAND Python3::Interpreter

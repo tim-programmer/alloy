@@ -15,6 +15,9 @@ struct Names {
   // For each member, what its base refers to: a struct, enum, union, trait or
   // type parameter, or the syntax of an array, slice or trait object type.
   std::map<Id, Id> owners;
+  // Uses of a local that only some builds have, as an #if declares it, where
+  // the name stands for something in the module otherwise.
+  std::vector<Text> unclear;
 };
 // Reads the module at `root`. Names declared nowhere in it, such as generated
 // ones, are looked up in `known`.

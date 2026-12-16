@@ -1042,7 +1042,7 @@ Tree expand(Tree tree, Diagnostics &diag, Target target) {
                                     k == "generator" || k == "meta";
                            }) &&
       !hasFields(tree) && std::ranges::none_of(tree.nodes, [](auto &n) {
-        return n.kind == "applied";
+        return n.kind == "applied" || n.kind == "static-if";
       }))
     return tree;
   try {

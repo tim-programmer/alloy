@@ -465,6 +465,20 @@ struct Session {
             return t.text;
     return {};
   }
+  // Another declaration of the name in an #if. Each build keeps one of them, so
+  // code after it means a different one there.
+  std::optional<Text> varies(Text name, const Place &decl) {
+    for (auto &n : tree.nodes)
+      if (n.kind == "static-if" && buffer(n.span) == 1)
+        for (auto &t : tokens)
+          if (t.kind == Kind::Name && t.text == name &&
+              declarations.contains(t.text.data()) &&
+              std::less_equal<>{}(n.span.data(), t.text.data()) &&
+              std::less<>{}(t.text.data(), n.span.data() + n.span.size()) &&
+              place(resolve(t.text)) != decl)
+            return t.text;
+    return {};
+  }
   Array semanticTokens() {
     Array data;
     auto text = source.getMemoryBuffer(1)->getBuffer();
@@ -1272,6 +1286,9 @@ struct Server {
       Session s(view, file, setup);
       if (auto at = s.doubtful(old); at && here.exported(id))
         return "cannot tell what '" + old + "' means at " + describe(s, *at);
+      if (auto at = s.varies(old, decl))
+        return "cannot tell what '" + old + "' means in every build, see " +
+               describe(s, *at);
       auto &state = before[file];
       state.errors = s.diag.errors;
       Array edits;

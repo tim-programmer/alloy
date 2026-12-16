@@ -22,6 +22,8 @@ class Resolver {
   Names &out;
   struct Local {
     Id declaration, type;
+    // Declared in an #if that other builds may leave out.
+    bool loose = false;
   };
   std::vector<std::map<Text, Local>> scopes;
   // The generic declaration that an #insert names.
@@ -115,6 +117,43 @@ class Resolver {
   Id definition(Text name) const {
     auto alias = aliases.find(name);
     return global(alias == aliases.end() ? name : nodes[alias->second].value);
+  }
+  // Declares the names of every branch, as the block around it takes it in.
+  void branches(Id id) {
+    auto &c = nodes[id].children;
+    {
+      llvm::SaveAndRestore inside(generating, true);
+      visit(c[0]);
+    }
+    auto before = scopes.back(), after = before;
+    std::map<Text, size_t> sure;
+    for (size_t i = 1; i < c.size(); ++i) {
+      scopes.back() = before;
+      if (nodes[c[i]].kind == "static-if")
+        visit(c[i]);
+      else
+        all(c[i]);
+      for (auto &[name, local] : scopes.back()) {
+        auto old = before.find(name);
+        if (old != before.end() && old->second.declaration == local.declaration)
+          continue;
+        sure[name] += !local.loose;
+        after[name] = local;
+        after[name].loose = old == before.end() || old->second.loose;
+      }
+    }
+    for (auto &[name, count] : sure)
+      if (count == 2)
+        after[name].loose = false;
+    scopes.back() = std::move(after);
+  }
+  void clear(Text name) {
+    for (auto it = scopes.rbegin(); it != scopes.rend(); ++it)
+      if (auto found = it->find(name);
+          found != it->end() && !found->second.loose)
+        return;
+    if (local(name) && global(name))
+      out.unclear.push_back(name);
   }
   void refer(Text word, Id declaration) {
     if (declaration)
@@ -313,6 +352,7 @@ class Resolver {
         k == "await-until" || k == "applied" || k == "insert" ||
         k == "construct" || (k == "type" && c.empty())) {
       refer(n.value, find(n.value));
+      clear(n.value);
       known(id);
       if (k == "construct")
         construct(id, global(n.value), c.size());
@@ -354,6 +394,8 @@ class Resolver {
       scopes.pop_back();
       return;
     }
+    if (k == "static-if")
+      return branches(id);
     if (k == "param" || k == "mut-param") {
       all(id);
       return declare(id, c.front());
@@ -494,6 +536,12 @@ void applyScope(std::vector<Node> &nodes, Id root, const Scope &scope,
     known.emplace(name, shifted.size());
   shifted.push_back({"outside", {}, {}, {}});
   Names names = resolveNames(shifted, root + 1, known);
+  for (auto word : names.unclear)
+    diag.error(word, "'" + std::string(word) +
+                         "' is a local here only if the build keeps the #if "
+                         "branch that declares it, and the module has "
+                         "another '" +
+                         std::string(word) + "'. Rename one of them");
   std::set<Id> own;
   std::map<const char *, Id, std::less<>> declared;
   for (auto &[name, id] : names.globals) {

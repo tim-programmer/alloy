@@ -513,6 +513,9 @@ class Parser {
       parts.push_back(block());
       return node(start, "meta", label, std::move(parts));
     }
+    if (at() == "#if")
+      fail("#if works inside functions. For declarations, use "
+           "#run { if (...) { #insert ...; } }");
     if (eat("#run")) {
       llvm::SaveAndRestore guard(generating, true);
       return node(start, "generator", {}, {block()});
@@ -1073,6 +1076,11 @@ class Parser {
       pos += 2;
       return node(start, word);
     }
+    if (at() == "#if") {
+      if (generating)
+        fail("a generator decides while compiling, so use if without #");
+      return staticIf();
+    }
     if (eat("if") || eat("while")) {
       Text keyword = tokens[start].text;
       expect("(");
@@ -1096,6 +1104,26 @@ class Parser {
     }
     expect(";");
     return node(start, "expr", {}, {lhs});
+  }
+  // A condition of the generator language, and branches that the surrounding
+  // block can take in. The last child can be another one, after `else`.
+  Id staticIf() {
+    Guard guard(*this);
+    size_t start = pos++;
+    expect("(");
+    std::vector<Id> parts;
+    {
+      llvm::SaveAndRestore inside(generating, true);
+      parts.push_back(expression());
+    }
+    expect(")");
+    parts.push_back(block());
+    if (eat("else")) {
+      if (at() == "if")
+        fail("after #if write 'else #if (...)' or 'else { if (...) ... }'");
+      parts.push_back(at() == "#if" ? staticIf() : block());
+    }
+    return node(start, "static-if", {}, std::move(parts));
   }
   // `else if` is short for a block that only holds the second `if`.
   Id chained() {

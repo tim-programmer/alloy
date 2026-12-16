@@ -81,7 +81,8 @@ directories.
 Rename works on the same files. It analyzes the result before it
 answers, and refuses if that has a new error, if a name would change its
 meaning, or if it cannot tell what a name stands for, for example in
-code with a syntax error. It also refuses for C functions, `main`,
+code with a syntax error or if branches of an
+[`#if`](language.md#code-for-some-builds-only) each declare the name. It also refuses for C functions, `main`,
 generated declarations and those outside the open folder. Names in
 assembly, linker scripts and debugger scripts are not changed, so check
 those after renaming a function that they use.

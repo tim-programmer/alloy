@@ -234,12 +234,13 @@ block       = "{" {statement} "}" ;
 statement   = declaration | "defer" expr ";" | "return" [expr] ";" | ("#unsafe" | "critical") block
             | "match" "(" expr ")" "{" arm {"," arm} [","] "}"
             | "#assert" "(" expr ")" ";" | "#trap" "(" string ")" ";"
-            | conditional
+            | conditional | chosen
             | "while" "(" expr ")" block | ("break" | "continue") ";"
             | "for" "(" name "in" (expr ".." expr | "&" ["mut"] unary) ")" block
             | expr [("=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>=" | "<<<=" | ">>>="
               | "+%=" | "-%=" | "*%=" | "+|=" | "-|=" | "*|=") expr] ";" ;
 conditional = "if" "(" expr ")" block ["else" (block | conditional)] ;
+chosen      = "#if" "(" expr ")" block ["else" (block | chosen)] ;
 expr        = unary {binary unary} ;
 unary       = await | ("#run" | "~" | "-" | "-%" | "!" | "*" | "&" ["mut"] | "#unsafe") unary
             | primary {postfix} ;
@@ -338,6 +339,40 @@ reserved, so existing variables may keep these names. A function that returns
 a value needs a `return` after every loop that can end. Only `while (true)`
 without a `break` of its own cannot. The checker does not evaluate other
 conditions or bounds. See [loops.alloy](../examples/loops.alloy).
+
+## Code for some builds only
+
+`#if` keeps one branch per build, like `#if` in C:
+
+```alloy
+#c_import "motor.h";
+#meta has_field :: (type, name) {
+    for f in fields(type) { if (f.name == name) { return true; } }
+    return false;
+}
+
+update :: (p: &mut motor_t, x: i32) {
+    #if (has_field(motor_t, "offset")) { y := x - p.offset; } else { y := x; }
+    #if (c_defined("TYPE_A") && c_macro("TYPE_A") == 1) { p.sum += y; }
+}
+```
+
+The statements of the kept branch take the place of the `#if`, as if the function
+was written that way. The other branches only have to parse, so they can use
+fields, functions and types that this build does not have. `else #if (...)`
+makes a chain.
+
+- The condition belongs to the [generator language](generators.md#writing-a-generator),
+  with its builtins and `#meta` helpers. It can ask for [C macros](generators.md#c-macros),
+  the target and the fields of a struct. It must be `true` or `false`.
+- Constants, variables and the parameters of functions and generics are not known
+  there, since they have no values yet. A generic function keeps the same branch in
+  all instances.
+- The braces are no scope. `y` above is known after the `#if`, and a `defer` runs
+  at the end of the block around it. If only some builds declare a name, it is
+  unknown in the others, or means a declaration of the module with that name.
+- `#if` works in functions only. [Generators](generators.md#leave-out-a-file)
+  choose between declarations.
 
 ## Aggregate values
 

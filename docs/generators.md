@@ -36,9 +36,12 @@ for a generated lookup table as well.
    `#insert tree;` splices fresh copies into the module at the block's position.
    `#insert text;` parses and inserts in one step. Generated imports, new
    helpers and additional generator blocks are rejected.
-4. Generic specializations expand after insertion. `alloyc expand` shows
+4. Each [`#if`](language.md#code-for-some-builds-only) in a function keeps one
+   branch. Like a `#run` block, its condition only sees the original declarations,
+   but the branches can use generated ones. Inserted code can contain `#if` too.
+5. Generic specializations expand after that. `alloyc expand` shows
    this tree. `parse` and `ast` stop before running generators.
-5. `check`, `test`, `ir`, `object` and `build` check the resulting declarations
+6. `check`, `test`, `ir`, `object` and `build` check the resulting declarations
    for type errors, moves, borrow conflicts and unsafe operations. Ordinary
    typed `#run expression` evaluation still happens after these checks.
    Generators, their scratch storage and the XML parser stay on the build host.
@@ -234,6 +237,9 @@ value of a macro, and `c_defined("NAME")` tells whether there is one, as
 - `c_macro` of an undefined macro is an error, while `#if` in C takes it as 0.
 - Macros are not names in Alloy. To check a constant against one, see
   [`#export`](language.md#imports).
+
+To choose between statements in a function, use
+[`#if`](language.md#code-for-some-builds-only) with the same builtins.
 
 ### Leave out a file
 

@@ -58,6 +58,8 @@ public:
     if (c == ".")
       return !operand;
     if (c == "(") {
+      if (p == "#if")
+        return true;
       if (last.kind == Kind::Directive)
         return in(p, {"#run", "#unsafe", "#insert"}) && apart;
       if (last.kind == Kind::Name && in(p, {"in", "from", "for"}))

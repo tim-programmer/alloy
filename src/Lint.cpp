@@ -80,15 +80,56 @@ class Linter {
     for (auto child : n.children)
       uses(child);
   }
+  // Every #if in the file, with its else. Other builds may leave out what is
+  // inside, so it says nothing about the code after it.
+  std::vector<std::pair<const char *, const char *>> optional;
+  void regions() {
+    auto close = [&](size_t i) {
+      for (int depth = 0; i < tokens.size(); ++i) {
+        auto text = tokens[i].text;
+        depth += text == "(" || text == "{" || text == "[";
+        depth -= text == ")" || text == "}" || text == "]";
+        if (!depth)
+          break;
+      }
+      return i;
+    };
+    for (size_t i = 0; i + 1 < tokens.size(); ++i) {
+      if (tokens[i].text != "#if")
+        continue;
+      auto end = close(close(i + 1) + 1);
+      while (end + 2 < tokens.size() && tokens[end + 1].text == "else")
+        end = tokens[end + 2].text == "#if" ? close(close(end + 3) + 1)
+                                            : close(end + 2);
+      if (end < tokens.size())
+        optional.emplace_back(tokens[i].text.data(), tokens[end].text.data());
+    }
+  }
+  // Whether some #if holds the first place but not the second.
+  bool leaves(Id from, const char *to) const {
+    auto at = nodes[from].span.data();
+    return std::ranges::any_of(optional, [&](auto &region) {
+      auto in = [&](const char *p) {
+        return std::less_equal<>{}(region.first, p) &&
+               std::less<>{}(p, region.second);
+      };
+      return in(at) && !in(to);
+    });
+  }
   // The same rules decide in the checker whether a function returns.
   bool block(Id id) {
     bool returns = false, reported = false;
+    Id last = 0;
     for (auto child : nodes[id].children) {
-      if (returns && !std::exchange(reported, true) && own(nodes[child].span))
+      if (returns && !leaves(last, nodes[child].span.data()) &&
+          !std::exchange(reported, true) && own(nodes[child].span))
         unreachable[nodes[child].span.data()] = nodes[child].span;
-      returns |= statement(child);
+      if (statement(child)) {
+        returns = true;
+        last = child;
+      }
     }
-    return returns;
+    return returns && !leaves(last, nodes[id].span.data());
   }
   bool statement(Id id) {
     auto &n = nodes[id];
@@ -160,6 +201,7 @@ public:
       }
     };
     visit(visit, root);
+    regions();
     std::erase_if(found, [&](Id id) { return !own(nodes[id].span); });
     for (auto id : found) {
       auto span = nodes[id].span;
