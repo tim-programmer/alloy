@@ -118,6 +118,113 @@ class Layout(unittest.TestCase):
                            cwd=tmp, check=True, timeout=15)
             subprocess.run([path / "probe"], check=True, timeout=5)
 
+    # Payloads whose sizes are no multiple of the shared alignment.
+    UNIONS = """
+    Small :: struct { a: u8; b: u16; c: u8; }
+    Wide :: union { Byte(u8), Five([5]u8), Long(u64), Small(Small), Real(f32), Flag(bool), Address(*u8), None }
+    Odd :: union { Three([3]u8), Pair([2]u16), Nine([9]u8) }
+    Plain :: union { A, B }
+    byte: u8 = 9;
+    WIDE: [5]Wide = [.Byte(0xA1), .Five([1, 2, 3, 4, 5]), .Long(0x1122334455667788), .Small(Small.{6, 0x7788, 9}), .Real(1.5)];
+    ODD: [3]Odd = [.Three([1, 2, 3]), .Pair([0x1234, 0x5678]), .Nine([1, 2, 3, 4, 5, 6, 7, 8, 9])];
+    wide :: (i: u32) -> Wide {
+        if (i == 0) { return .Byte(0xA1); }
+        if (i == 1) { return .Five([1, 2, 3, 4, 5]); }
+        if (i == 2) { return .Long(0x1122334455667788); }
+        if (i == 3) { return .Small(Small.{6, 0x7788, 9}); }
+        if (i == 4) { return .Real(1.5); }
+        if (i == 5) { return .Flag(true); }
+        if (i == 6) { return .Address(#unsafe cast(*u8, &byte)); }
+        return .None;
+    }
+    odd :: (i: u32) -> Odd {
+        if (i == 0) { return .Three([1, 2, 3]); }
+        if (i == 1) { return .Pair([0x1234, 0x5678]); }
+        return .Nine([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    }
+    nested :: (i: u32) -> Option(Result(Option(u16), u64)) {
+        if (i == 0) { return .Some(.Ok(.Some(0xABCD))); }
+        if (i == 1) { return .Some(.Err(0x1122334455667788)); }
+        if (i == 2) { return .Some(.Ok(.None)); }
+        return .None;
+    }
+    NESTED: [4]Option(Result(Option(u16), u64)) = [.Some(.Ok(.Some(0xABCD))), .Some(.Err(0x1122334455667788)), .Some(.Ok(.None)), .None];
+    RUN: [3]Odd = #run [odd(0), odd(1), odd(2)];
+    plain :: (b: bool) -> Plain { if (b) { return .B; } return .A; }
+    sum :: (w: &Wide) -> u64 {
+        match (w) {
+            .Byte(x) => { return widen(u64, *x); },
+            .Five(x) => { mut s: u64 = 0; for (i in 0..5) { s = s * 10 + widen(u64, x[i]); } return s; },
+            .Long(x) => { return *x; },
+            .Small(x) => { return widen(u64, x.a) * 0x1000000 + widen(u64, x.b) * 0x100 + widen(u64, x.c); },
+            .Real(x) => { if (*x == 1.5) { return 15; } return 0; },
+            .Flag(x) => { if (*x) { return 1; } return 0; },
+            .Address(x) => { return widen(u64, #unsafe **x); },
+            .None => { return 77; },
+        }
+    }
+    odd_sum :: (w: &Odd) -> u32 {
+        mut s: u32 = 0;
+        match (w) {
+            .Three(x) => { for (b in &x[..]) { s = s * 10 + widen(u32, *b); } },
+            .Pair(x) => { s = widen(u32, x[0]) * 0x10000 + widen(u32, x[1]); },
+            .Nine(x) => { for (b in &x[..]) { s = s * 10 + widen(u32, *b); } },
+        }
+        return s;
+    }
+    nested_sum :: (n: &Option(Result(Option(u16), u64))) -> u64 {
+        match (n) {
+            .Some(r) => { match (r) {
+                .Ok(o) => { match (o) { .Some(x) => { return widen(u64, *x); }, .None => { return 1; }, } },
+                .Err(x) => { return *x; },
+            } },
+            .None => { return 2; },
+        }
+    }
+    """
+
+    def test_unions(self):
+        body = ""
+        wide = [0xA1, 12345, 0x1122334455667788, 0x06778809, 15, 1, 9, 77]
+        for i, value in enumerate(wide):
+            body += f"expect(sum(&kept[{i}]) == {value}); w{i} := wide({i}); expect(sum(&w{i}) == {value});\n"
+            if i < 5:
+                body += f"expect(sum(&WIDE[{i}]) == {value});\n"
+        for i, value in enumerate([123, 0x12345678, 123456789]):
+            body += f"o{i} := odd({i}); expect(odd_sum(&o{i}) == {value} && odd_sum(&ODD[{i}]) == {value} && odd_sum(&RUN[{i}]) == {value});\n"
+        for i, value in enumerate([0xABCD, 0x1122334455667788, 1, 2]):
+            body += f"n{i} := nested({i}); expect(nested_sum(&n{i}) == {value} && nested_sum(&NESTED[{i}]) == {value});\n"
+        source = self.UNIONS + "expect :: (ok: bool) { if (!ok) { #trap(\"wrong\"); } }\n" + \
+            f"#export main :: () -> i32 {{ kept := [{', '.join(f'wide({i})' for i in range(len(wide)))}];\n{body}" + \
+            "expect(size_of(Wide) == 16 && size_of(Odd) == 12 && size_of(Plain) == 1 && align_of(Odd) == 2);\n" \
+            "match (plain(true)) { .B => { return 0; }, .A => { return 1; }, } }"
+        with tempfile.TemporaryDirectory() as tmp:
+            for level in ("-O0", "-O2", "-Oz"):
+                program = Path(tmp) / "unions"
+                subprocess.run([compiler, "build", level, "-", program], input=source, text=True, check=True, timeout=60)
+                subprocess.run([program], check=True, timeout=5)
+
+    def test_union_code(self):
+        """A small result arrives in registers and is not put together from bytes."""
+        source = """
+        look :: (p: *u32, n: u32) -> Option(u32) {
+            all := #unsafe p[0..widen(usize, n)];
+            for (i in 0..all.len) { if (all[i] > 7) { return .Some(all[i]); } }
+            return .None;
+        }
+        #export first :: (p: *u32, n: u32) -> u32 { match (look(p, n)) { .Some(v) => { return v; }, .None => { return 0; }, } }
+        #export next :: (p: *u32, n: u32) -> u32 { match (look(p, n)) { .Some(v) => { return v + 1; }, .None => { return 1; }, } }
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "union.o"
+            for target in ("thumbv6m-none-eabi", "thumbv8m.main-none-eabi"):
+                subprocess.run([compiler, "object", "-Os", "--target=" + target, "-", output],
+                               input=source, text=True, check=True, timeout=15)
+                code = subprocess.check_output(["llvm-objdump", "-d", "--no-show-raw-insn", output], text=True)
+                self.assertIn("<look>:", code)
+                self.assertNotIn("ldrb", code, target)
+                self.assertNotIn("strb", code, target)
+
     def test_m33(self):
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp) / "layout.o"

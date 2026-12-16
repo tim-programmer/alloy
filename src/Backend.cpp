@@ -121,23 +121,22 @@ class Backend {
     if (a.sums.contains(n)) {
       if (records.contains(n))
         return records.at(n);
-      // The zero-length field aligns the shared byte storage for every case.
+      // The cases share integers as wide as the alignment of all payloads. LLVM
+      // moves a union field by field, so bytes would be read one at a time.
       auto &layout = module.getDataLayout();
-      Type *aligned = b.getInt8Ty();
-      uint64_t size = 0;
+      uint64_t size = 0, unit = 1;
       for (auto &[name, v] : a.sums.at(n)) {
         if (!v.payload)
           continue;
         auto t = lowerType(id, v.payload);
         size = std::max<uint64_t>(size, layout.getTypeAllocSize(t));
-        if (layout.getABITypeAlign(t) > layout.getABITypeAlign(aligned))
-          aligned = t;
+        unit = std::max(unit, layout.getABITypeAlign(t).value());
       }
-      auto record =
-          StructType::create(context,
-                             {b.getInt8Ty(), ArrayType::get(aligned, 0),
-                              ArrayType::get(b.getInt8Ty(), size)},
-                             StringRef(n));
+      auto record = StructType::create(
+          context,
+          {b.getInt8Ty(),
+           ArrayType::get(b.getIntNTy(unit * 8), divideCeil(size, unit))},
+          StringRef(n));
       records[n] = record;
       return sized(id, record);
     }
@@ -480,7 +479,7 @@ class Backend {
       return sign ? b.CreateICmpSLE(x, y) : b.CreateICmpULE(x, y);
     return sign ? b.CreateICmpSGE(x, y) : b.CreateICmpUGE(x, y);
   }
-  // Payloads of a union share raw bytes. They never contain pointers.
+  // The bytes of a payload in a union. It never contains pointers.
   void encode(Constant *value, size_t at, SmallVectorImpl<uint8_t> &bytes) {
     auto &layout = module.getDataLayout();
     auto t = value->getType();
@@ -506,12 +505,21 @@ class Backend {
   }
   Constant *tagged(Type *t, uint64_t tag, Constant *payload) {
     auto sum = cast<StructType>(t);
-    SmallVector<uint8_t> bytes(sum->getElementType(2)->getArrayNumElements());
+    auto storage = cast<ArrayType>(sum->getElementType(1));
+    auto unit = cast<IntegerType>(storage->getElementType());
+    auto width = unit->getBitWidth() / 8;
+    SmallVector<uint8_t> bytes(storage->getNumElements() * width);
     if (payload)
       encode(payload, 0, bytes);
+    SmallVector<Constant *> units;
+    for (size_t at = 0; at < bytes.size(); at += width) {
+      uint64_t value = 0;
+      for (unsigned i = 0; i < width; ++i)
+        value |= uint64_t{bytes[at + i]} << (8 * i);
+      units.push_back(ConstantInt::get(unit, value));
+    }
     return ConstantStruct::get(
-        sum, {b.getInt8(tag), Constant::getNullValue(sum->getElementType(1)),
-              ConstantDataArray::get(context, bytes)});
+        sum, {b.getInt8(tag), ConstantArray::get(storage, units)});
   }
   Constant *folded(Id site, Id index, const Folded &value) {
     auto t = lowerType(site, index);
@@ -863,7 +871,7 @@ class Backend {
         dispatch->addCase(b.getInt8(v.tag), active);
         b.SetInsertPoint(active);
         b.CreateCall(dropHelper(site, v.payload),
-                     {b.CreateStructGEP(t, slot, 2)});
+                     {b.CreateStructGEP(t, slot, 1)});
         b.CreateBr(end);
       }
       b.SetInsertPoint(end);
@@ -1150,7 +1158,7 @@ class Backend {
     auto t = type(id);
     if (auto it = a.cases.find(id); it != a.cases.end()) {
       if (it->second.payload) {
-        auto payload = [&] { return b.CreateStructGEP(t, slot(), 2); };
+        auto payload = [&] { return b.CreateStructGEP(t, slot(), 1); };
         if (auto constant = emit(c.back(), payload))
           store(constant, payload());
       }
@@ -1240,7 +1248,7 @@ class Backend {
     b.CreateStore(Constant::getNullValue(t), slot);
     b.CreateStore(b.getInt8(tag), b.CreateStructGEP(t, slot, 0));
     if (payload)
-      b.CreateStore(payload, b.CreateStructGEP(t, slot, 2));
+      b.CreateStore(payload, b.CreateStructGEP(t, slot, 1));
     return b.CreateLoad(t, slot);
   }
   // Hold a tagged union in memory to read its tag and then its payload.
@@ -1258,7 +1266,7 @@ class Backend {
                         b.CreateStructGEP(sum.type, sum.slot, 0));
   }
   Value *unpack(const Held &sum, Type *payload) {
-    return b.CreateLoad(payload, b.CreateStructGEP(sum.type, sum.slot, 2));
+    return b.CreateLoad(payload, b.CreateStructGEP(sum.type, sum.slot, 1));
   }
   std::map<Id, GlobalVariable *> words;
   Value *atomicAccess(Id id) {
@@ -1736,7 +1744,7 @@ class Backend {
     fillFrame(tasks.at(target).header, b.CreateCall(slotFrame(), {slot}),
               arguments);
     b.CreateStore(b.CreateCall(startSlot(), {slot, b.getInt8(kind)}),
-                  b.CreateStructGEP(t, out, 2));
+                  b.CreateStructGEP(t, out, 1));
     b.CreateStore(b.getInt8(1), b.CreateStructGEP(t, out, 0));
     b.CreateBr(end);
     b.SetInsertPoint(end);
@@ -2360,7 +2368,7 @@ class Backend {
       if (resultSlot) {
         auto output = resultType;
         if (error)
-          store(error, b.CreateStructGEP(output, resultSlot, 2));
+          store(error, b.CreateStructGEP(output, resultSlot, 1));
         b.CreateStore(b.getInt8(!option),
                       b.CreateStructGEP(output, resultSlot, 0));
         cleanup(0);
@@ -2893,7 +2901,7 @@ class Backend {
           if (v.payload) {
             auto p = arm.children.front();
             bindPattern(p, borrowed
-                               ? b.CreateStructGEP(value.type, value.slot, 2)
+                               ? b.CreateStructGEP(value.type, value.slot, 1)
                                : unpack(value, type(p)));
           }
         }
