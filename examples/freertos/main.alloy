@@ -3,19 +3,17 @@
 #import "measure.alloy";
 #import "../frdm-mcxn947/hal.alloy";
 
-write_count :: (uart: &mut BoardUart, count: u32) -> bool {
-    mut text: [12]u8 = [0; 12];
+write_number :: (uart: &mut BoardUart, number: u32) -> bool {
+    mut text: [10]u8 = [0; 10];
     mut first: usize = 10;
-    text[10] = 13;
-    text[11] = 10;
-    mut rest := count;
+    mut rest := number;
     while (true) {
         first -= 1;
         text[first] = narrow(u8, 48 + rest % 10);
         rest /= 10;
         if (rest == 0) { break; }
     }
-    return serial_write(&mut *uart, text[first..12], 100000) == 12 - first;
+    return serial_write(&mut *uart, text[first..10], 100000) == 10 - first;
 }
 
 // Only this task uses the hardware, so it owns the handles. The tick is too
@@ -29,7 +27,11 @@ display :: () -> Result(bool, BoardError) {
     while (true) {
         if (#unsafe counts_receive(&mut count, 1000)) {
             led_toggle(&mut led);
-            if (!write_count(&mut uart, count)) { return .Ok(false); }
+            time := read_status().time;
+            if (!write_number(&mut uart, count) || serial_write(&mut uart, " at ", 100000) != 4 ||
+                !write_number(&mut uart, time) || serial_write(&mut uart, " ms\r\n", 100000) != 5) {
+                return .Ok(false);
+            }
         }
     }
 }

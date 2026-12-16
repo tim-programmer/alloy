@@ -166,20 +166,36 @@ and the functions it calls. It can use atomic operations on `#shared` words and
 
 On one core, `critical` also keeps other FreeRTOS tasks out, as the kernel
 switches tasks in an interrupt. A switch that becomes due waits for the end of
-the section. Tasks and handlers can share `#protected` state this way. Do not
-call the kernel inside a section.
+the section. Tasks and handlers can share `#protected` state this way, with the
+same `critical` in both. It does not exclude a second core.
+
+| Data | Use |
+| --- | --- |
+| Counters, small structs and queues of tasks and handlers | `#protected` and `critical` |
+| A single word | `#shared` and atomic operations |
+| Data that one task sends to another | A queue of the kernel |
+| A device, or other long work | One task that owns it, or a mutex of the kernel |
 
 The critical sections of FreeRTOS only delay interrupts up to the priority in
-`configMAX_SYSCALL_INTERRUPT_PRIORITY` on cores with BASEPRI. Use them through C
-if more urgent interrupts must not wait, or build with the same value in
-[`--basepri`](#let-urgent-interrupts-through), which does the same for `critical`.
+`configMAX_SYSCALL_INTERRUPT_PRIORITY` on cores with BASEPRI. Build with the same
+value in [`--basepri`](#let-urgent-interrupts-through), which does the same for
+`critical`. On a Cortex-M0+ or M23 both use PRIMASK, so no option is needed.
 
 ```alloy
 #c_import "FreeRTOSConfig.h";
-#run { #assert(basepri() == c_macro("configMAX_SYSCALL_INTERRUPT_PRIORITY")); }
+#run {
+    // There is no BASEPRI on the host, where lint and tests can run.
+    if (target() != "host") { #assert(basepri() == c_macro("configMAX_SYSCALL_INTERRUPT_PRIORITY")); }
+}
 ```
 
-The functions of FreeRTOS are macros, so they need a wrapper.
+**Do not call the kernel inside a section.** `taskEXIT_CRITICAL` lets all
+interrupts through again, also if the section began before
+`taskENTER_CRITICAL`. The rest of the section is then open to tasks and
+handlers, and the compiler cannot see it. A `critical` inside a section of the
+kernel is fine.
+
+A section of the kernel needs a wrapper, as its functions are macros.
 
 ```c
 void rtos_enter(void) { taskENTER_CRITICAL(); }

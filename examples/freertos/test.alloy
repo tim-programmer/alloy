@@ -11,7 +11,17 @@
 #register(rw, 0xE0001000) CYCLE_CONTROL: u32;
 #register(ro, 0xE0001004) CYCLES: u32;
 
-#foreign "C" { pass_test :: (); }
+// Bit 28 asks for PendSV, in which the kernel switches tasks.
+#register(rw, 0xE000ED04) SYSTEM_PEND: u32;
+// Lines 0 and 1, started by software.
+#register(rw, 0xE000E100) ENABLE: u32;
+#register(rw, 0xE000E200) PEND: u32;
+#register(rw, 0xE000E400) PRIORITY: u32;
+
+#foreign "C" {
+    pass_test :: ();
+    memory_barrier :: ();
+}
 
 // 12 MHz, as the configuration of the kernel says.
 clock_12mhz :: () {
@@ -30,7 +40,7 @@ receive :: () -> u32 {
     return count;
 }
 
-// Each test runs the measure task with one of these in place of the display.
+// Each test runs one of these in place of the display.
 // The body of a test does not go on once the kernel runs, so they decide.
 check_counts :: (_argument: *mut void) {
     first: u32 = 1;
@@ -48,21 +58,124 @@ check_time :: (_argument: *mut void) {
     #unsafe pass_test();
 }
 
-run_kernel :: (check: *(*mut void)) {
+// Two tasks of the same priority change the field that the tick counts in.
+// They also count without a section, which has to go wrong at times: otherwise
+// the kernel never switched at a bad moment, and the test would show nothing.
+#shared updates: u32 = 0;
+#shared stop: u32 = 0;
+mut unprotected: u32 = 0;
+
+update :: (_argument: *mut void) {
+    while (true) {
+        if (atomic_load(stop) == 0) {
+            critical {
+                time := status.time;
+                #unsafe memory_barrier();
+                status.time = time + 1;
+            }
+            count := #unsafe unprotected;
+            #unsafe memory_barrier();
+            #unsafe { unprotected = count + 1; }
+            _ := atomic_add(updates, 1);
+        } else { #unsafe rtos_delay(1000); }
+    }
+}
+
+check_updates :: (_argument: *mut void) {
+    if (!(#unsafe rtos_task(&update, 1))) { #trap("no room for a task"); }
+    #unsafe rtos_delay(2000);
+    atomic_store(stop, 1);
+    // Both finish their last round.
+    #unsafe rtos_delay(10);
+    while (true) {
+        before := #unsafe rtos_ticks();
+        time := read_status().time;
+        if ((#unsafe rtos_ticks()) == before) {
+            total := atomic_load(updates);
+            if (total < 10000) { #trap("too few updates"); }
+            if (time != before + total) { #trap("an update was lost"); }
+            if ((#unsafe unprotected) == total) { #trap("the tasks never met"); }
+            #unsafe pass_test();
+        }
+    }
+}
+
+#shared turns: u32 = 0;
+#shared fast: u32 = 0;
+#shared slow: u32 = 0;
+#interrupt(16, urgent) Fast :: () { _ := atomic_add(fast, 1); }
+#interrupt(17) Slow :: () { critical { _ := atomic_add(slow, 1); } }
+
+take_turns :: (_argument: *mut void) {
+    while (true) {
+        #unsafe rtos_delay(1);
+        _ := atomic_add(turns, 1);
+    }
+}
+
+#shared spins: u32 = 0;
+spin :: (_argument: *mut void) { while (true) { _ := atomic_add(spins, 1); } }
+
+// Runs at priority 2. The task that takes turns is more urgent, and the one
+// that spins gets every other time slice.
+check_section :: (_argument: *mut void) {
+    if (!(#unsafe (rtos_task(&take_turns, 3) && rtos_task(&spin, 2)))) { #trap("no room for a task"); }
+    #unsafe {
+        // One more urgent than the limit of the kernel, and one right at it.
+        reg_store(PRIORITY, 0x2000);
+        reg_store(ENABLE, 3);
+        rtos_delay(5);
+    }
+    if (atomic_load(turns) == 0 || atomic_load(spins) == 0) { #trap("the other tasks do not run"); }
+    critical {
+        before := atomic_load(turns);
+        spun := atomic_load(spins);
+        time := status.time;
+        #unsafe {
+            reg_store(PEND, 3);
+            reg_store(SYSTEM_PEND, 0x10000000);
+            memory_barrier();
+        }
+        // Long enough for the tick to become due, and the other tasks with it.
+        start := #unsafe reg_load(CYCLES);
+        while ((#unsafe reg_load(CYCLES)) -% start < 36000) {}
+        if (atomic_load(turns) != before || atomic_load(spins) != spun) { #trap("a task ran during the section"); }
+        if (status.time != time) { #trap("the tick ran during the section"); }
+        if (atomic_load(slow) != 0) { #trap("a handler ran during the section"); }
+        if (atomic_load(fast) != 1) { #trap("the urgent handler had to wait"); }
+    }
+    after := atomic_load(turns);
+    #unsafe rtos_delay(5);
+    if (atomic_load(slow) != 1) { #trap("the handler did not run after the section"); }
+    if (atomic_load(turns) == after) { #trap("the other tasks do not run any more"); }
+    #unsafe pass_test();
+}
+
+run_kernel :: (task: *(*mut void), check: *(*mut void)) {
     clock_12mhz();
     #unsafe {
         reg_store(DEBUG_CONTROL, reg_load(DEBUG_CONTROL) | 0x01000000);
         reg_store(CYCLE_CONTROL, reg_load(CYCLE_CONTROL) | 1);
-        if (rtos_task(&measure_task, 1) && rtos_task(check, 2)) { rtos_run(); }
+        if (rtos_task(task, 1) && rtos_task(check, 2)) { rtos_run(); }
     }
 }
 
 #test counts_arrive_in_order :: () {
-    run_kernel(&check_counts);
+    run_kernel(&measure_task, &check_counts);
     #trap("the kernel did not start");
 }
 
 #test delays_take_their_time :: () {
-    run_kernel(&check_time);
+    run_kernel(&measure_task, &check_time);
+    #trap("the kernel did not start");
+}
+
+#test sections_lose_no_update :: () {
+    run_kernel(&update, &check_updates);
+    #trap("the kernel did not start");
+}
+
+#test sections_delay_tasks_and_handlers :: () {
+    run_kernel(&measure_task, &check_section);
     #trap("the kernel did not start");
 }

@@ -30,6 +30,7 @@ void rtos_run(void) {
 void rtos_delay(uint32_t milliseconds) {
   vTaskDelay(pdMS_TO_TICKS(milliseconds));
 }
+uint32_t rtos_ticks(void) { return xTaskGetTickCount(); }
 bool counts_send(uint32_t count, uint32_t milliseconds) {
   return xQueueSend(counts, &count, pdMS_TO_TICKS(milliseconds)) == pdTRUE;
 }

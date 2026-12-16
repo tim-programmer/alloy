@@ -323,7 +323,7 @@ class Board(unittest.TestCase):
     def test_freertos(self):
         result = subprocess.run([repo / "examples/freertos/test.sh"], text=True, capture_output=True, timeout=60,
                                 env=dict(os.environ, ALLOYC=str(compiler)))
-        self.assertEqual(result.stdout.splitlines()[-1], "2 passed, 0 failed", result)
+        self.assertEqual(result.stdout.splitlines()[-1], "4 passed, 0 failed", result)
 
 
 unittest.main()
