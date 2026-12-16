@@ -196,7 +196,6 @@ int32_t scale(fine_t *state, int16_t sample, const int16_t *table);
             "wide": "C union wide cannot be imported: it is aligned to 16 bytes",
             "holder": "C struct holder cannot be imported, since union wide cannot: it is aligned to 16 bytes",
             "unnamed": "field 'value' is a union that is aligned to 16 bytes",
-            "none": "C union none cannot be imported: it has no fields",
             "moving": "C union moving cannot be imported: it has a volatile member",
             "inside": "C union inside cannot be imported: it has a volatile member",
             "nameless": "it has an anonymous member",
@@ -205,6 +204,9 @@ int32_t scale(fine_t *state, int16_t sample, const int16_t *table);
             "outer": "C struct outer cannot be imported, since struct bits cannot: field 'flag' is a bitfield",
             "pointing": "since struct bits cannot",
         }
+        # Clang gives an empty union four bytes on Windows, as Microsoft's compiler does.
+        if sys.platform != "win32":
+            uses["none"] = "C union none cannot be imported: it has no fields"
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "api.h").write_text(header)
