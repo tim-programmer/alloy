@@ -139,6 +139,126 @@ class Project(unittest.TestCase):
                 self.assertEqual(result.returncode, 1, result)
                 self.assertIn(reason, result.stderr)
 
+    def modules(self, target=m33, inputs="", error=None, args=()):
+        """Builds main.alloy as firmware. Returns what was printed and the addresses of the symbols."""
+        board = repo / "examples" / ("frdm-mcxn947" if target == m33 else "cortex-m0plus")
+        start, script = ("blink_start.S", "blink.ld") if target == m33 else ("start.S", "m0plus.ld")
+        shutil.copy(board / start, self.root / "start.S")
+        shutil.copy(board / script, self.root / "image.ld")
+        self.plan.write_text(f'#run {{ build_firmware("main.alloy", "image", "start.S", "image.ld"{inputs}); }}')
+        self.settle()
+        result = subprocess.run([compiler, "project", "--target=" + target, "--explain-cache", *args, self.plan],
+                                text=True, capture_output=True, timeout=60)
+        self.assertEqual(result.returncode, int(error is not None), result)
+        if error:
+            self.assertIn(error, result.stderr)
+            return result.stderr, {}
+        lines = subprocess.check_output(["llvm-nm", self.dest / target / "image.elf"], text=True).splitlines()
+        # The linker drops what it does not need, so a second copy would be an error.
+        return result.stdout, {line.split()[-1]: line.split()[0] for line in lines}
+
+    def test_firmware_modules(self):
+        """Modules imported by name are compiled and linked, each of them once."""
+        files = {
+            "main.alloy": '#import limits;\n#import uart;\n#import "drivers/led.alloy" as led;\n#import "shared.alloy";\n'
+                          "#import shared as again;\n#export firmware :: (status: &mut u32) {\n"
+                          "    #unsafe volatile_store(&mut *status, uart.send(limits.TOP) + led.toggle() + part());\n}\n",
+            "limits.alloy": "TOP: u32 : 9;\n",
+            "shared.alloy": "#export part :: () -> u32 { return 1; }\n",
+            # Found through another module, by name and by path.
+            "uart.alloy": '#import "buffer.alloy";\n#import "drivers/led.alloy" as lamp;\n#import clock;\n'
+                          "#c_import \"uart.h\";\n#import shared;\n#shared sent: u32 = 0;\n"
+                          "#export send :: (x: u32) -> u32 {\n"
+                          "    _ := atomic_add(sent, 1);\n"
+                          "    return push(x) + lamp.toggle() + clock.now() + shared.part() + #unsafe uart_id();\n}\n",
+            "uart.h": "unsigned uart_id(void);\n",
+            "uart.c": '#include "uart.h"\nunsigned uart_id(void) { return 3; }\n',
+            "buffer.alloy": "mut last: u32 = 0;\n#export push :: (x: u32) -> u32 { #unsafe { last = x; return last; } }\n",
+            "clock.alloy": "#import buffer;\n#shared ticks: u32 = 0;\n"
+                           "#export now :: () -> u32 { return atomic_load(ticks) + buffer.push(1); }\n"
+                           "#interrupt(15) SysTick_Handler :: () { _ := atomic_add(ticks, 1); }\n"
+                           "#test unused :: () { #assert(false); }\n",
+            "drivers/led.alloy": "#shared state: u32 = 0;\n#export toggle :: () -> u32 { return atomic_add(state, 1); }\n"}
+        (self.root / "drivers").mkdir()
+        for name, text in files.items():
+            (self.root / name).write_text(text)
+        for target in (m33, "thumbv6m-none-eabi"):
+            with self.subTest(target=target):
+                if target != m33:
+                    (self.root / "main.alloy").write_text(files["main.alloy"] + "#export main :: () {}\n")
+                printed, symbols = self.modules(target, ', "uart.c"')
+                objects = [line.split("object ")[1].split()[0] for line in printed.splitlines() if "cache miss object" in line]
+                # Constants need no object. The other files are part of these.
+                self.assertEqual(sorted(objects), ["clock.alloy", "led.alloy", "main.alloy", "uart.alloy"], printed)
+                if target == m33:
+                    for name in ("send", "toggle", "now", "push", "part", "SysTick_Handler"):
+                        self.assertIn(name, symbols)
+        (self.root / "main.alloy").write_text(files["main.alloy"])
+        # Only a changed module is compiled again.
+        (self.root / "clock.alloy").write_text(files["clock.alloy"].replace("push(1)", "push(2)"))
+        printed, _ = self.modules(inputs=', "uart.c"', args=["--stack"])
+        self.assertIn("cache miss object clock.alloy (clock.alloy changed)", printed)
+        self.assertIn("cache hit  object led.alloy", printed)
+        self.assertIn("cache part object uart.alloy (clock.alloy changed, same generated code)", printed)
+        self.assertIn("cache miss link image.elf (linked input changed)", printed)
+        self.assertRegex(printed, r"image +stack=\d+")
+        # The vector table has the handler of the module.
+        _, symbols = self.modules(inputs=', "uart.c"')
+        image = (self.dest / m33 / "image.bin").read_bytes()
+        self.assertEqual(int.from_bytes(image[60:64], "little") & ~1, int(symbols["SysTick_Handler"], 16) & ~1)
+        # An error in a module is an error of the build, also where the program does not use it.
+        (self.root / "clock.alloy").write_text(files["clock.alloy"] + "wrong :: () -> u32 { return nothing; }\n")
+        self.modules(inputs=', "uart.c"', error="unknown name 'nothing'")
+
+    def test_module_objects(self):
+        """An object among the inputs takes the place of the module that it was built from."""
+        (self.root / "angles.alloy").write_text(
+            "#export twice :: (x: u32) -> u32 { return x *% 2; }\n#export half :: (x: u32) -> u32 { return x / 2; }\n")
+        (self.root / "main.alloy").write_text(
+            "#import angles;\n#export firmware :: (status: &mut u32) { "
+            "#unsafe volatile_store(&mut *status, angles.twice(angles.half(8))); }\n")
+        built = subprocess.run([compiler, "object", "--target=" + m33, self.root / "angles.alloy", self.root / "angles.o"],
+                               text=True, capture_output=True, timeout=30)
+        self.assertEqual(built.returncode, 0, built)
+        self.modules()
+        printed, _ = self.modules(inputs=', "angles.o"')
+        self.assertIn("using angles.o for module angles.alloy", printed)
+        # An archive adds only what is still missing.
+        subprocess.run(["llvm-ar", "rc", self.root / "angles.a", self.root / "angles.o"], check=True, timeout=30)
+        printed, _ = self.modules(inputs=', "angles.a"')
+        self.assertNotIn("using", printed)
+        # Only the linker reads bitcode.
+        (self.root / "other.c").write_text("int other(void) { return 1; }\n")
+        subprocess.run(["clang", "--target=" + m33, "-mcpu=cortex-m33", "-mfloat-abi=soft", "-flto", "-c",
+                        self.root / "other.c", "-o", self.root / "other.o"], check=True, timeout=30)
+        self.modules(inputs=', "other.o"')
+        # One of its functions from elsewhere is a mistake.
+        (self.root / "twice.c").write_text("unsigned twice(unsigned x) { return x; }\n")
+        self.modules(inputs=', "twice.c"', error="duplicate symbol: twice")
+        subprocess.run(["clang", "--target=" + m33, "-mcpu=cortex-m33", "-mfloat-abi=soft", "-c", self.root / "twice.c",
+                        "-o", self.root / "twice.o"], check=True, timeout=30)
+        self.modules(inputs=', "twice.o"', error="duplicate symbol: twice")
+
+    def test_shared_files(self):
+        """Two objects cannot both have the variables or functions of a file."""
+        main = '#import "timer.alloy";\n#import uart;\n#export firmware :: (status: &mut u32) { uart.send(); }\n'
+        (self.root / "uart.alloy").write_text('#import "timer.alloy";\n#export send :: () {}\n')
+        message = ("timer.alloy would be compiled into the objects of both main.alloy and uart.alloy, each with its own "
+                   "functions and variables. Import it by name in one of them")
+        for owned in ("mut n: u32 = 0;", "#shared n: u32 = 0;", "#protected n: u32 = 0;", "#event n;",
+                      "#export n :: () {}", "#interrupt(15) SysTick_Handler :: () {}"):
+            with self.subTest(owned=owned):
+                (self.root / "timer.alloy").write_text(owned + "\n")
+                (self.root / "main.alloy").write_text(main)
+                self.modules(error=message)
+                (self.root / "main.alloy").write_text(main.replace('"timer.alloy"', "timer"))
+                self.modules()
+        # Constants, types and private functions can be in both.
+        (self.root / "timer.h").write_text("#define N 1\n")
+        (self.root / "timer.alloy").write_text("#c_import \"timer.h\";\n#export N: u32 : 1;\nT :: struct { x: u32; }\nf :: () -> u32 { return N; }\n")
+        (self.root / "main.alloy").write_text(main)
+        self.modules()
+
     def test_runtime(self):
         """Helpers of compiler-rt join an image if its code needs them."""
         (self.root / "main.alloy").write_text(

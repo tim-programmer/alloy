@@ -450,6 +450,11 @@ Tree expand(Tree tree, Diagnostics &diag, Target target);
 // directories.
 Tree loadImports(Tree tree, Text path, Target target, Diagnostics &diag,
                  const std::vector<std::string> &cOptions = {});
+// The files that `tree` imports by name, and their imports in turn, as far as
+// the program needs an object of them. Leaves out files that belong to the
+// program or to another module in the list. Does not read C headers.
+std::vector<std::string> separateModules(Tree tree, Text path, Target target,
+                                         Diagnostics &diag);
 // Makes uses of a C typedef name the name of its struct.
 void resolveAliases(Tree &tree);
 // The builtins that round a float to a whole number: trunc, floor, ceil and

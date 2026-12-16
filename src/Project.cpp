@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <filesystem>
+#include <llvm/Object/ObjectFile.h>
 #include <llvm/Support/Endian.h>
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/MemoryBuffer.h>
@@ -255,6 +256,41 @@ class Project {
              return headers(source, rule, folders, files);
            });
   }
+  // The modules that a program imports by name, which have their own objects.
+  std::vector<std::string> modules(const std::string &source) {
+    auto file = llvm::MemoryBuffer::getFile(source);
+    if (!file)
+      fail(source + ": " + file.getError().message());
+    Text input = (*file)->getBuffer();
+    diag.source.AddNewSourceBuffer(std::move(*file), {});
+    std::vector<std::string> found;
+    auto tokens = lex(input, diag);
+    if (!diag.errors)
+      if (auto tree = parse(tokens, diag); !diag.errors)
+        found = separateModules(std::move(tree), source, target, diag);
+    if (diag.errors)
+      throw Failed{};
+    return found;
+  }
+  // The global symbols that an object defines. None if only the linker can
+  // read it, such as one with LLVM bitcode.
+  static std::set<std::string> definitions(const std::string &path) {
+    namespace object = llvm::object;
+    std::set<std::string> found;
+    auto file = object::ObjectFile::createObjectFile(path);
+    if (!file) {
+      llvm::consumeError(file.takeError());
+      return found;
+    }
+    for (auto &symbol : file->getBinary()->symbols()) {
+      auto flags = llvm::expectedToOptional(symbol.getFlags());
+      auto name = llvm::expectedToOptional(symbol.getName());
+      if (flags && name && (*flags & object::SymbolRef::SF_Global) &&
+          !(*flags & object::SymbolRef::SF_Undefined))
+        found.insert(name->str());
+    }
+    return found;
+  }
   void checkImage(const fs::path &path) {
     constexpr uint32_t base = 0x10000000;
     auto image = llvm::MemoryBuffer::getFile(path.string());
@@ -347,6 +383,28 @@ class Project {
     Args extra(args.begin() + 4, args.end());
     compile(args[2], extra, startup);
     Args objects{startup, obj};
+    // An object among the inputs can be a module that was built before. The
+    // others come first, so that no archive is searched for their functions.
+    std::vector<std::pair<std::string, std::set<std::string>>> given;
+    for (auto &input : extra)
+      if (fs::path(input).extension() == ".o" && !fs::is_directory(input))
+        given.emplace_back(input, definitions(input));
+    for (auto &module : modules(args[0])) {
+      auto object =
+          (temp / ("input" + std::to_string(objects.size() + 1) + ".o"))
+              .string();
+      run(command("object", {module, object}));
+      auto own = definitions(object);
+      auto same = std::ranges::find_if(given, [&](auto &other) {
+        return !own.empty() && std::ranges::includes(other.second, own);
+      });
+      if (same == given.end())
+        objects.push_back(object);
+      else
+        llvm::outs() << "using " << fs::path(same->first).filename().string()
+                     << " for module " << fs::path(module).filename().string()
+                     << "\n";
+    }
     for (auto &input : extra) {
       if (fs::is_directory(input))
         continue;

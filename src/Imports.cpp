@@ -705,6 +705,8 @@ class Loader {
     return packages.at(dir).find(name)->second;
   }
   std::vector<Id> items;
+  // Only look at Alloy files.
+  bool skipHeaders = false;
   unsigned modules = 0;
   // A module that a file imports by name.
   struct Named {
@@ -717,6 +719,8 @@ class Loader {
     unsigned module = 0;
     Id base = 0, root = 0, end = 0;
     bool c = false, generates = false;
+    // Whether every object with this file has symbols or storage for it.
+    bool owns = false;
     // Files imported by path join the program of the importer.
     std::vector<fs::path> parts;
     std::vector<Named> named;
@@ -729,7 +733,7 @@ class Loader {
     std::vector<fs::path> headers;
     for (Id id : tree.nodes[tree.root].children) {
       auto &n = tree.nodes[id];
-      if (n.kind != "import" && n.kind != "c-import")
+      if (n.kind != "import" && (n.kind != "c-import" || skipHeaders))
         continue;
       bool bare = n.value.front() != '"';
       auto local = bare ? std::string(n.value) + ".alloy" : std::string();
@@ -842,6 +846,16 @@ class Loader {
     self.end = base + tree.nodes.size();
     self.generates = std::ranges::any_of(
         tree.nodes, [](auto &n) { return n.kind == "generator"; });
+    self.owns = std::ranges::any_of(tree.nodes,
+                                    [](auto &n) {
+                                      return n.exported && n.kind == "function";
+                                    }) ||
+                std::ranges::any_of(tree.nodes[tree.root].children, [&](Id id) {
+                  auto kind = tree.nodes[id].kind;
+                  return kind == "mut" || kind == "shared" ||
+                         kind == "protected" || kind == "event" ||
+                         kind == "interrupt" || kind == "executor";
+                });
     if (!headers.empty()) {
       if (!macros)
         macros = std::make_shared<MacroReader>(target, cOptions);
@@ -1142,8 +1156,57 @@ public:
       };
     return std::move(merged);
   }
+  std::vector<std::string> separateModules(Tree tree, Text path) {
+    skipHeaders = true;
+    auto span = tree.nodes[tree.root].span;
+    std::error_code ec;
+    auto entry = fs::weakly_canonical(fs::absolute(path, ec), ec);
+    entryDir = entry.parent_path();
+    visit(std::move(tree), entry);
+    if (diag.errors)
+      return {};
+    auto program = visible(entry);
+    std::set<fs::path> named, inside;
+    for (auto &[from, file] : files)
+      for (auto &import : file.named)
+        if (!std::ranges::contains(program, import.file))
+          named.insert(import.file);
+    for (auto &module : named)
+      for (auto &part : visible(module))
+        if (part != module)
+          inside.insert(part);
+    std::vector<std::string> out;
+    // The object that each file is compiled into.
+    std::map<fs::path, fs::path> owners;
+    auto add = [&](const fs::path &module) {
+      bool needed = false;
+      for (auto &part : visible(module)) {
+        auto &file = files.at(part);
+        needed |= file.owns || file.generates;
+        if (!file.owns)
+          continue;
+        if (auto [it, fresh] = owners.emplace(part, module); !fresh)
+          diag.error(span, part.filename().string() +
+                               " would be compiled into the objects of both " +
+                               it->second.filename().string() + " and " +
+                               module.filename().string() +
+                               ", each with its own functions and variables. "
+                               "Import it by name in one of them");
+      }
+      return needed;
+    };
+    add(entry);
+    for (auto &module : named)
+      if (!inside.contains(module) && add(module))
+        out.push_back(module.string());
+    return out;
+  }
 };
 } // namespace
+std::vector<std::string> separateModules(Tree tree, Text path, Target target,
+                                         Diagnostics &diag) {
+  return Loader(diag, target, {}).separateModules(std::move(tree), path);
+}
 Tree loadImports(Tree tree, Text path, Target target, Diagnostics &diag,
                  const std::vector<std::string> &cOptions) {
   return Loader(diag, target, cOptions).load(std::move(tree), path);

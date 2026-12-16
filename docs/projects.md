@@ -49,20 +49,6 @@ image. Directories are searched for headers, in this order, by all of the C
 and `.S` files. There are no other flags, so put definitions into a header.
 [Tests on a board](#tests-on-a-board) take the same inputs.
 
-An image that [imports a module by name](language.md#import-by-name) needs the
-object of that module. Build it in a script that runs before, as a step cannot
-use outputs of the same run:
-
-```alloy
-// objects.alloy
-#run { build_object("angles.alloy", "angles.o"); }
-// build.alloy
-#run {
-    build_firmware("main.alloy", "node", "start.S", "node.ld",
-                   "build/alloy/" + target() + "/angles.o");
-}
-```
-
 C files get the optimization level, CPU and float ABI of the program.
 Objects and archives must use that ABI too. The linker does not always notice
 when one does not, and floating-point arguments then end up in the wrong
@@ -70,6 +56,28 @@ registers. Functions that nothing uses are
 left out. Clang provides headers such as `stdint.h`, but no C library. Even C
 code without calls can need `memcpy` or `memset`, so add a library or a
 [small file](../examples/freertos/runtime.c) with them.
+
+## Modules in firmware
+
+`build_firmware` and `build_flash` also compile each module that the program
+[imports by name](language.md#import-by-name), and the modules that those
+import in turn. Each one becomes an object of its own, with the flags of the
+program, and is linked into the image. The project file does not list them.
+
+- The `#interrupt` handlers of these modules are in the vector table.
+- A module with only constants, types and private functions needs no object.
+- Two objects cannot both contain a file that has variables, handlers or
+  exported functions, which is an error. If the program and a module both
+  import `timer.alloy` by path, one of them has to import it by name.
+  A file of the standard library needs a name for that, as in
+  `#import "@std/timer.alloy" as timer;`. The check does not see variables that
+  a `#run` block inserts, so a file with those belongs in one object as well.
+- An object among the inputs that defines all global symbols of a module takes
+  its place, such as one that `alloyc object` made before. The build then prints
+  `using angles.o for module angles.alloy`. An archive does not replace a module.
+
+`build_exe` and `build_object` do not do this. A host program gets the objects
+of its modules as inputs, and they have to exist before the project runs.
 
 ## Runtime helpers
 
@@ -195,8 +203,9 @@ cache miss object blink.alloy (board.alloy changed)
 cache part object uart_echo.alloy (board.alloy changed, same generated code)
 ```
 
-Alloy compiles a program and all of its imports as one unit, so there is no
-reuse of single modules. These are the stages.
+Alloy compiles a program and all files that it imports by path as one unit, so
+there is no reuse of single files. [Modules](#modules-in-firmware) imported by
+name have their own entries. These are the stages.
 
 | Stage | Reused if |
 |---|---|

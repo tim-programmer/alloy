@@ -602,9 +602,12 @@ wherever a name does: `angles.Vec.{1, 2}`, `T: angles.Size`,
 | Names | Join those of the importer | Stay separate, private ones do not clash |
 | Exported functions | Compiled into this object | Called in the object of the module |
 | Other functions, constants, types | Compiled into this object | The same, but only functions in use |
-| Tests and interrupt handlers | Part of the program | Left out |
+| Interrupt handlers | Compiled into this object | Only in the object of the module |
+| Tests | Run with those of the program | Left out |
 
-Build each module to an object of its own and link them all. Calls to an exported
+Each module is an object of its own, and all of them are linked.
+[Firmware projects](projects.md#modules-in-firmware) do that without further
+steps, and other builds compile each one with `alloyc object`. Calls to an exported
 function need no `#unsafe`, as the compiler checks them against its Alloy
 signature, and `#run` can evaluate it. The linker sees the name after `#export`
 without the module, so only one module can export `twice`.
@@ -1249,7 +1252,7 @@ Handlers can wake `#async` tasks with `event_signal`. See
 
 ## Embedded standard library
 
-Import each module by name, as in `#import "@std/bytes.alloy";` and
+Import each module by its path, as in `#import "@std/bytes.alloy";` and
 [standard.alloy](../examples/standard.alloy). These routines use caller
 storage and require no allocation, except that boxes,
 lists and maps take memory from the allocator that you choose.
