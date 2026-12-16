@@ -359,7 +359,7 @@ or let Alloy build the whole image:
 Import the modules of the standard library with `@std/`, as in
 `#import "@std/vector.alloy";`. It has a vector and a queue with fixed
 capacities, CRC-32, byte and bit helpers and traits for portable drivers. Only
-[boxes](heap.md) need a heap. See the
+[boxes and lists](heap.md) need a heap. See the
 [list of modules](language.md#embedded-standard-library). Other files are
 imported by a path relative to the importing file, as in
 `#import "sensor.alloy";`. To share names between objects that are linked
@@ -386,7 +386,7 @@ See [tools](tools.md) for all of them.
 | Interrupts, shared state and critical sections | [Critical sections](critical.md) |
 | Tasks that wait without an operating system | [Async](async.md) |
 | Vectors and queues without a heap | [Collections](collections.md) |
-| Trees and lists in a heap | [Heap](heap.md) |
+| Trees, lists and text that grow | [Heap](heap.md) |
 | Serial ports and message frames | [Streams](streams.md) |
 | Drivers that work on more than one chip | [Hardware abstraction](hal.md) |
 | Registers from a CMSIS-SVD file | [SVD](svd.md) |

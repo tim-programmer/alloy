@@ -1,0 +1,171 @@
+//! A list that grows, in memory from an allocator that its type names.
+//!
+//! Name the constructor once per element type and allocator, for example
+//! `#insert list_new(u8, Host) as new_text;`. The other functions find both
+//! from their arguments. A list of `u8` is a string that can grow.
+#import "heap.alloy";
+
+/// Any number of values of type `T`, next to each other in memory from `A`.
+/// The end of its life destroys them, the last one first, and gives the memory
+/// back.
+#generic(T: type, A: Allocator)
+#opaque List :: struct {
+    // Memory for `room` values, of which the first `used` exist. Null without
+    // any room.
+    items: *mut T;
+    used: usize;
+    room: usize;
+}
+#impl Drop for List { drop = list_drop; }
+#generic(T: type, A: Allocator)
+list_drop :: (l: &mut List(T, A)) {
+    list_clear(&mut *l);
+    if (l.room == 0) { return; }
+    #unsafe A.release(cast(*mut void, l.items), l.room * size_of(T), align_of(T));
+}
+
+/// An empty list. It allocates nothing until something is added.
+#generic(T: type, A: Allocator)
+list_new :: () -> List(T, A) { return List(T, A).{null, 0, 0}; }
+
+/// The number of values stored.
+#generic(T: type, A: Allocator)
+list_len :: (l: &List(T, A)) -> usize { return l.used; }
+
+/// The number of values that fit without more memory.
+#generic(T: type, A: Allocator)
+list_capacity :: (l: &List(T, A)) -> usize { return l.room; }
+
+/// Borrows all values as a slice.
+#generic(T: type, A: Allocator)
+list_slice :: (l: &List(T, A)) -> []T {
+    return #unsafe l.items[0..l.used];
+}
+
+/// Like `list_slice`, with exclusive access to the values.
+#generic(T: type, A: Allocator)
+list_slice_mut :: (l: &mut List(T, A)) -> []mut T {
+    return #unsafe l.items[mut 0..l.used];
+}
+
+/// Borrows the value at `index`, where zero is the first one. Traps if there is
+/// no such value, like an array index out of bounds.
+#generic(T: type, A: Allocator)
+list_get :: (l: &List(T, A), index: usize) -> &T {
+    if (index >= l.used) { #trap("list index out of bounds"); }
+    return #unsafe &l.items[0..l.used][index];
+}
+
+/// Like `list_get`, with exclusive access to the value.
+#generic(T: type, A: Allocator)
+list_get_mut :: (l: &mut List(T, A), index: usize) -> &mut T {
+    if (index >= l.used) { #trap("list index out of bounds"); }
+    return #unsafe &mut l.items[mut 0..l.used][index];
+}
+
+/// Changes the memory to hold `room` values, which is not zero and more than
+/// now. False without memory, and the list is as before.
+#generic(T: type, A: Allocator)
+_list_resize :: (l: &mut List(T, A), room: usize) -> bool {
+    // Stops at the largest size if it overflows, which no allocator has.
+    size := room *| size_of(T);
+    mut memory: *mut void = null;
+    if (l.room == 0) {
+        memory = A.allocate(size, align_of(T));
+    } else {
+        memory = #unsafe A.resize(cast(*mut void, l.items), l.room * size_of(T), size, align_of(T));
+    }
+    if (memory == null) { return false; }
+    l.items = #unsafe cast(*mut T, memory);
+    l.room = room;
+    return true;
+}
+
+/// Makes room for `more` values after those stored. False without memory, and
+/// the list is as before. Takes time proportional to the length if the values
+/// have to move. The room doubles, so adding many values one by one takes
+/// constant time for each on average, unless only the exact size is available.
+#generic(T: type, A: Allocator)
+list_reserve :: (l: &mut List(T, A), more: usize) -> bool {
+    if (more <= l.room - l.used) { return true; }
+    need := l.used +| more;
+    mut room := l.room *| 2;
+    if (room < 4) { room = 4; }
+    if (room > need && _list_resize(&mut *l, room)) { return true; }
+    return _list_resize(&mut *l, need);
+}
+
+/// Adds a value at the end and returns the new length. Without memory, the list
+/// is unchanged and the error gives the value back.
+#generic(T: type, A: Allocator)
+list_push :: (l: &mut List(T, A), value: T) -> Result(usize, T) {
+    if (!list_reserve(&mut *l, 1)) { return .Err(value); }
+    #unsafe store(&mut l.items[mut 0..l.room][l.used], value);
+    l.used += 1;
+    return .Ok(l.used);
+}
+
+/// Adds copies of all values in `items` at the end. False without memory, and
+/// the list is unchanged. The type must be one that copies, such as a number.
+#generic(T: type, A: Allocator)
+list_append :: (l: &mut List(T, A), items: []T) -> bool {
+    if (!list_reserve(&mut *l, items.len)) { return false; }
+    slots := #unsafe l.items[mut 0..l.room];
+    first := l.used;
+    for (i in 0..items.len) { #unsafe store(&mut slots[first + i], items[i]); }
+    l.used += items.len;
+    return true;
+}
+
+/// Adds a value before the one at `index`, or at the end if `index` is the
+/// length, and returns the new length. Traps if `index` is larger. Without
+/// memory, the list is unchanged and the error gives the value back. Takes time
+/// proportional to the number of values behind.
+#generic(T: type, A: Allocator)
+list_insert :: (l: &mut List(T, A), index: usize, value: T) -> Result(usize, T) {
+    if (index > l.used) { #trap("list index out of bounds"); }
+    if (!list_reserve(&mut *l, 1)) { return .Err(value); }
+    slots := #unsafe l.items[mut 0..l.room];
+    mut i := l.used;
+    while (i > index) {
+        moved := #unsafe load(&mut slots[i - 1]);
+        #unsafe store(&mut slots[i], moved);
+        i -= 1;
+    }
+    #unsafe store(&mut slots[index], value);
+    l.used += 1;
+    return .Ok(l.used);
+}
+
+/// Removes and returns the last value, or `.None` if the list is empty. Keeps
+/// the memory.
+#generic(T: type, A: Allocator)
+list_pop :: (l: &mut List(T, A)) -> Option(T) {
+    if (l.used == 0) { return .None; }
+    l.used -= 1;
+    return .Some(#unsafe load(&mut l.items[mut 0..l.room][l.used]));
+}
+
+/// Removes and returns the value at `index`. The ones behind move forward, which
+/// takes time proportional to their number. Traps if there is no such value.
+#generic(T: type, A: Allocator)
+list_remove :: (l: &mut List(T, A), index: usize) -> T {
+    if (index >= l.used) { #trap("list index out of bounds"); }
+    slots := #unsafe l.items[mut 0..l.used];
+    value := #unsafe load(&mut slots[index]);
+    for (i in index + 1..slots.len) {
+        moved := #unsafe load(&mut slots[i]);
+        #unsafe store(&mut slots[i - 1], moved);
+    }
+    l.used -= 1;
+    return value;
+}
+
+/// Destroys all values, the last one first. Keeps the memory.
+#generic(T: type, A: Allocator)
+list_clear :: (l: &mut List(T, A)) {
+    while (l.used > 0) {
+        l.used -= 1;
+        #unsafe load(&mut l.items[mut 0..l.room][l.used]);
+    }
+}

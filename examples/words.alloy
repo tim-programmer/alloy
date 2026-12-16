@@ -1,0 +1,51 @@
+// Splits text into words and joins them again in order of length. Both the
+// words and the list of them grow as needed.
+#import "@std/heap_host.alloy";
+#import "@std/list.alloy";
+
+#insert list_new(u8, Host) as new_bytes;
+#insert list_new(List(u8, Host), Host) as new_words;
+
+// A trap is enough here. Firmware would handle the failure instead.
+check :: (ok: bool) { if (!ok) { #trap("out of memory"); } }
+
+add :: (words: &mut List(List(u8, Host), Host), word: []u8) {
+    if (word.len == 0) { return; }
+    mut text := new_bytes();
+    check(list_append(&mut text, word));
+    // Behind all words that are not longer.
+    mut at: usize = 0;
+    while (at < list_len(&*words) && list_len(list_get(&*words, at)) <= word.len) { at += 1; }
+    match (list_insert(words, at, text)) { .Ok(_) => {}, .Err(_) => { check(false); }, }
+}
+
+by_length :: (text: []u8) -> List(u8, Host) {
+    mut words := new_words();
+    mut start: usize = 0;
+    for (i in 0..text.len) {
+        if (text[i] == 32) {
+            add(&mut words, text[start..i]);
+            start = i + 1;
+        }
+    }
+    add(&mut words, text[start..]);
+    mut joined := new_bytes();
+    for (i in 0..list_len(&words)) {
+        if (i > 0) { check(list_append(&mut joined, " ")); }
+        check(list_append(&mut joined, list_slice(list_get(&words, i))));
+    }
+    return joined;
+}
+
+equal :: (a: []u8, b: []u8) -> bool {
+    if (a.len != b.len) { return false; }
+    for (i in 0..a.len) { if (a[i] != b[i]) { return false; } }
+    return true;
+}
+
+#test sorts_words :: () {
+    sorted := by_length("the list grows as it is needed");
+    #assert(equal(list_slice(&sorted), "as it is the list grows needed"));
+    none := by_length("");
+    #assert(list_len(&none) == 0);
+}

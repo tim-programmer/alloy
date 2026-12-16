@@ -506,10 +506,11 @@ recent :: () -> []i16 {
 - Slicing a raw pointer requires `#unsafe` and an end, as only the code
   knows how long the memory is. `data[mut 0..count]` makes an exclusive
   slice and requires a `*mut` pointer. Loops take `&data[0..count]`.
-- A null pointer, a range that ends before it starts, and a length that is
-  negative or larger than the address space stop the program. Everything
-  else is up to the code: the memory must hold `count` elements, stay valid
-  while the slice is used, and not change behind an exclusive slice.
+- A null pointer with a length other than zero, a range that ends before it
+  starts, and a length that is negative or larger than the address space stop
+  the program. Everything else is up to the code: the memory must hold `count`
+  elements, stay valid while the slice is used, and not change behind an
+  exclusive slice.
 - The slice borrows nothing, so a function without reference inputs can
   return it, as above.
 
@@ -1248,8 +1249,8 @@ Handlers can wake `#async` tasks with `event_signal`. See
 
 Import each module by name, as in `#import "@std/bytes.alloy";` and
 [standard.alloy](../examples/standard.alloy). These routines use caller
-storage and require no allocation, except that boxes take
-memory from the allocator that you choose.
+storage and require no allocation, except that boxes and
+lists take memory from the allocator that you choose.
 
 | Module | Functions |
 |---|---|
@@ -1258,6 +1259,7 @@ memory from the allocator that you choose.
 | [vector](../std/vector.alloy) | A [vector with a fixed capacity](collections.md) |
 | [ring](../std/ring.alloy) | A [first-in, first-out queue](collections.md#ring) with a fixed capacity |
 | [heap](../std/heap.alloy) | `Box` and the `Allocator` trait for [values in a heap](heap.md) |
+| [list](../std/list.alloy) | A [list that grows](heap.md#lists) in memory from an allocator |
 | [heap_host](../std/heap_host.alloy) | `Host`, the [heap of the operating system](heap.md#the-heap-of-the-operating-system) |
 | [heap_pool](../std/heap_pool.alloy) | `pool` declares an [allocator with a fixed number of slots](heap.md#a-pool-for-firmware) |
 | [crc](../std/crc.alloy) | `crc32` over a byte slice, and `crc32_start`, `crc32_add` and `crc32_finish` for data in pieces |

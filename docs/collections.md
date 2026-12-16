@@ -1,5 +1,7 @@
 # Fixed-capacity collections
 
+For a list that grows, see [Lists](heap.md#lists).
+
 `std/` contains a vector and a first-in, first-out ring that store a bounded
 number of values without a heap. They own their elements, which follow the
 normal move and `Drop` rules, and their storage is part of the value itself. Put

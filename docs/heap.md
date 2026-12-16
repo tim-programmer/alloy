@@ -56,6 +56,56 @@ while (going) {
 }
 ```
 
+## Lists
+
+`List(T, A)` from `@std/list.alloy` holds any number of values next to each other,
+in memory from the allocator `A`. A list of `u8` is a string that can grow.
+
+```alloy
+#import "@std/heap_host.alloy";
+#import "@std/list.alloy";
+#insert list_new(u8, Host) as new_text;
+
+greet :: (name: []u8) -> List(u8, Host) {
+    mut text := new_text();
+    if (!list_append(&mut text, "Hello ") || !list_append(&mut text, name)) { #trap("out of memory"); }
+    return text;
+}
+```
+
+| Function | Result | Time |
+|---|---|---|
+| `list_new()` | An empty list, without memory yet | Constant |
+| `list_len(&l)`, `list_capacity(&l)` | `usize`: values stored, and values that fit without more memory | Constant |
+| `list_get(&l, i)`, `list_get_mut(&mut l, i)` | `&T` or `&mut T`, traps from the length on | Constant |
+| `list_slice(&l)`, `list_slice_mut(&mut l)` | All values as `[]T` or `[]mut T` | Constant |
+| `list_push(&mut l, value)` | `.Ok(new length)`, or `.Err(value)` without memory | Constant on average |
+| `list_insert(&mut l, i, value)` | The same. The values from `i` on move back | Values behind |
+| `list_append(&mut l, items)` | Copies a slice to the end. False without memory | Items |
+| `list_pop(&mut l)` | `.Some(last)`, or `.None` if empty | Constant |
+| `list_remove(&mut l, i)` | The value at `i`. The ones behind move forward | Values behind |
+| `list_clear(&mut l)` | Destroys all values, the last one first, and keeps the memory | Length |
+| `list_reserve(&mut l, n)` | Makes room for `n` more values. False without memory | Length |
+
+A full list doubles its memory. If that fails, it tries the exact size that it
+needs, and if that fails too, the list stays as it was. While only the exact size
+is available, each push can move all values. Call `list_reserve` first to
+allocate only once. Memory is only given back at the end of the list's life.
+
+While a reference or slice from a list is in use, the list cannot be changed, so
+it cannot point to memory that the list has left. Name a slice to loop over it:
+
+```alloy
+items := list_slice(&text);
+for (c in &items) { sum += *c; }
+```
+
+`list_append` needs a type that copies, such as a number. Other values move in
+with `list_push`.
+
+A list of a [pool](#a-pool-for-firmware) grows inside one slot, so it cannot hold
+more than fits in there. [words.alloy](../examples/words.alloy) uses a list of lists.
+
 ## The heap of the operating system
 
 `@std/heap_host.alloy` has the allocator `Host`, which uses `malloc`, `realloc`
@@ -114,7 +164,7 @@ methods take sizes in bytes, and the alignment as a power of two.
 | `#unsafe resize(memory, old, size, align)` | Changes the size and keeps the content. The result can be elsewhere. Null leaves `memory` as it was |
 | `#unsafe release(memory, size, align)` | Takes the memory back, with the size and alignment that it has |
 
-`Box` does not resize. The method is there for containers that grow.
+Lists use `resize`, and `Box` does not.
 
 The methods have no receiver, so an allocator keeps its state at module scope,
 and each one is a heap of its own. State that interrupt handlers use too belongs
@@ -122,8 +172,8 @@ in [`#protected` storage](critical.md).
 
 ## Limitations
 
-- A box cannot hold references, slices or structs that contain them.
-- A plain module variable cannot hold a box, but
-  [`#protected` storage](critical.md) can.
+- Boxes and lists cannot hold references, slices or structs that contain them.
+- A plain module variable cannot hold a box or a list. [`#protected`
+  storage](critical.md) can, as an `Option` that starts as `.None`.
 - `box_new` takes the value as an argument, so a large one is on the stack
   first unless the optimizer builds it in place.
