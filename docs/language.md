@@ -661,6 +661,39 @@ uses one, is an error that gives the reason. Macros, enums, C data
 declarations, inline implementations and structs by value across the C ABI are
 outside this subset.
 
+A header that has no declarations of its own, only macros and `#include` lines,
+brings in the system headers that it includes:
+
+```c
+// system.h
+#define _GNU_SOURCE
+#include <pthread.h>
+#include <time.h>
+```
+
+`#c_import "system.h";` then gives the functions and structs of `pthread.h`
+and `time.h`, and of the system headers that these include in turn. This differs
+from a header of your own in three ways:
+
+- Headers are read as strict C17. Linux then leaves out functions that are not
+  in the C standard, such as `nanosleep`, unless a macro such as `_GNU_SOURCE`
+  asks for them. Define it before the first `#include`.
+- A declaration in Alloy comes before a function of the system with the same
+  name, so a program can have its own `time` or `index`. Only a function with
+  `#export` has to match the prototype. A `#foreign "C"` declaration also comes
+  first. Use one for a function that cannot be imported: the pthread types are
+  unions on Linux, so `pthread_create` needs a declaration that takes its
+  attributes as a `*void`. Structs do not give way: a second struct named `tm`
+  is an error.
+- Only headers from the system folders of the compiler count, not those found
+  through `-I`. Import these directly.
+
+The program still needs the library. `alloyc build` links only the C library, so
+the functions of `math.h` need `-lm` on Linux, in a link of your own.
+
+A function that its header gives another symbol with `__asm__("name")` is
+called by that symbol.
+
 A module ported from C defines the functions of its header in Alloy and imports
 that header, as the C file included it. A definition with the name of a
 prototype in the header replaces the prototype. It needs `#export`, and the

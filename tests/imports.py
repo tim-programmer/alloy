@@ -620,6 +620,72 @@ view :: (p: *mut u8) -> *u8 { return p; }
             self.assertIn("C function log cannot be imported: parameter 1 points to a variadic function",
                           self.invoke("check", main, status=1))
 
+    def test_system_headers(self):
+        """A header without declarations brings in those of the system headers that it includes."""
+        use = '#c_import "api.h";\nmain :: () -> i32 { text: [5]i8 = [70, 111, 117, 114, 0]; return narrow(i32, #unsafe strlen(&text[0])) + #unsafe abs(-3); }'
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            main, header, out = root / "main.alloy", root / "api.h", root / "main"
+
+            def run(source, status):
+                main.write_text(source)
+                self.invoke("build", main, out)
+                self.assertEqual(subprocess.run([out], timeout=5).returncode, status)
+            header.write_text("#pragma once\n#define MODE 1\n#include <stdlib.h>\n#include <string.h>\n")
+            run(use, 7)
+            # Two such headers, and declarations in Alloy that come first.
+            (root / "more.h").write_text("#include <string.h>\n")
+            run('#c_import "more.h";\n' + use, 7)
+            run('#foreign "C" { abs :: (x: i32) -> i32; }\n' + use, 7)
+            run("abs :: (x: i32) -> i32 { return x; }\n" + use.replace("#unsafe abs", "abs"), 1)
+            run('#c_import "api.h";\nstrlen :: struct { a: i32; }\nmut atoi: i32 = 2;\n'
+                "main :: () -> i32 { abs := strlen.{3}; return abs.a + #unsafe atoi; }", 5)
+            main.write_text(use + "\n#test atoi :: () { #assert(true); }")
+            self.assertIn("PASS atoi", self.invoke("test", main))
+            run("#generic(T: type) same :: (x: T) -> T { return x; }\n#insert same(i32) as abs;\n" + use.replace("#unsafe abs", "abs"), 1)
+            # A module has its own names too.
+            (root / "part.alloy").write_text('#c_import "api.h";\nabs :: (x: i32) -> i32 { return x + 1; }\n'
+                                             "far :: (x: i32) -> i32 { return abs(x); }")
+            main.write_text("#import part;\n" + use.replace("abs(-3)", "abs(-3) + part.far(1)"))
+            self.invoke("object", root / "part.alloy", root / "part.o")
+            self.invoke("build", main, out, root / "part.o")
+            self.assertEqual(subprocess.run([out], timeout=5).returncode, 9)
+            # What is exported still has to match, and is compared once.
+            main.write_text('#c_import "more.h";\n' + use + "\n#export abs :: (x: i16) -> i32 { return 0; }")
+            error = self.invoke("check", main, status=1)
+            self.assertEqual(error.count("parameter 1 of abs is i16, but in its C prototype i32"), 1)
+            # A header with declarations only gives those, and only system headers count.
+            header.write_text("#include <string.h>\nint own(void);\n")
+            (root / "more.h").write_text('#include "api.h"\n')
+            for name, text in (("api.h", "strlen"), ("more.h", "own")):
+                main.write_text(f'#c_import "{name}";\nf :: () {{ #unsafe {text}(null); }}')
+                self.assertIn(f"unknown function '{text}'", self.invoke("check", main, status=1))
+            header.write_text("#include <string.h>\n#define DECLARE int own(void);\nDECLARE\n")
+            main.write_text('#c_import "api.h";\nf :: () { #unsafe strlen(null); }')
+            self.assertIn("unknown function 'strlen'", self.invoke("check", main, status=1))
+            # The same for a target, with a header that says that it belongs to the system.
+            (root / "sys.h").write_text(
+                "#pragma GCC system_header\n#include <stddef.h>\nint renamed(int);\nstruct tm { int hour; };\nunion value { int a; float b; };\n"
+                "int timer(const struct tm *t, size_t n);\nint get(union value *v);\nint print(const char *f, ...);\n"
+                'int renamed(int x) __asm__("renamed_v2");\n')
+            header.write_text('#define MODE 1\n#include "sys.h"\n')
+            for target in ("thumbv6m-none-eabi", "thumbv8m.main-none-eabi", "riscv32-unknown-elf"):
+                main.write_text('#c_import "api.h";\nf :: () -> i32 { t := tm.{3}; return #unsafe timer(&t, 1) + #unsafe renamed(2); }')
+                ir = self.invoke("ir", "--target=" + target, main)
+                self.assertIn("call i32 @timer(", ir)
+                self.assertIn("call i32 @renamed_v2(i32 2)", ir)
+                self.assertNotIn("@renamed(", ir)
+            for source, error in (
+                    ("tm :: struct { a: u8; }", "duplicate declaration of 'tm'"),
+                    ("f :: () { #unsafe get(null); }", "C function get cannot be imported: parameter 1 points to a union"),
+                    ("#export print :: (_f: *i8) -> i32 { return 0; }", "cannot check print against its C prototype")):
+                with self.subTest(source=source):
+                    main.write_text('#c_import "api.h";\n' + source)
+                    self.assertIn(error, self.invoke("check", main, status=1))
+            main.write_text('#c_import "api.h";\nprint :: (x: i32) -> i32 { return x; }\n'
+                            '#foreign "C" { get :: (v: *mut void) -> i32; }\nf :: () -> i32 { return print(1) + #unsafe get(null); }')
+            self.invoke("check", main)
+
     def test_standard_library(self):
         with tempfile.TemporaryDirectory() as tmp:
             main = Path(tmp) / "main.alloy"

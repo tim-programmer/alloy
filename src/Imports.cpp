@@ -27,6 +27,10 @@ struct Imported {
   std::map<std::string, std::string> unavailable, aliases;
   // The unavailable names that are functions.
   std::set<std::string> functions;
+  // Symbols of functions that the header gives another one than their name.
+  std::map<std::string, std::string> symbols;
+  // Whether the declarations come from headers of the system.
+  bool system = false;
   std::string conflict;
 };
 
@@ -52,6 +56,10 @@ class Bindings {
     std::string name, code, reason, owner;
     std::set<std::string> uses;
   };
+  std::string header;
+  // Whether the header has no declarations, so that those of the headers of
+  // the system that it includes count as its own.
+  bool system = true;
   // By the USR of the declaration, in the order they were found.
   std::map<std::string, Record> records;
   std::vector<std::string> order;
@@ -59,7 +67,7 @@ class Bindings {
   std::map<std::string, std::vector<std::string>> typedefs;
   std::vector<Function> functions;
   std::set<std::string> seen;
-  std::map<std::string, std::string> unions;
+  std::map<std::string, std::string> unions, symbols;
 
   // Whether a typedef is the size_t of the target, which is usize in Alloy.
   static bool isSize(CXCursor decl, CXType t) {
@@ -307,6 +315,18 @@ class Bindings {
   }
   void prototype(CXCursor cursor) {
     auto name = str(clang_getCursorSpelling(cursor));
+    // Such as int f(int) __asm__("f64"), in any of its declarations.
+    std::string symbol;
+    clang_visitChildren(
+        cursor,
+        [](CXCursor c, CXCursor, CXClientData data) {
+          if (clang_getCursorKind(c) == CXCursor_AsmLabelAttr)
+            *static_cast<std::string *>(data) = str(clang_getCursorSpelling(c));
+          return CXChildVisit_Continue;
+        },
+        &symbol);
+    if (!symbol.empty())
+      symbols[name] = symbol;
     if (!seen.insert(name).second)
       return;
     auto &f = functions.emplace_back();
@@ -346,7 +366,29 @@ class Bindings {
     f.code += ") -> " + result + ";\n";
   }
 
+  // Whether the header declares this, and not one that it includes.
+  bool owns(CXCursor cursor) const {
+    auto location = clang_getCursorLocation(cursor);
+    return system ? clang_Location_isInSystemHeader(location)
+                  : clang_Location_isFromMainFile(location);
+  }
+
 public:
+  explicit Bindings(std::string header) : header(std::move(header)) {}
+  // Looks for declarations in the header itself.
+  void scan(CXCursor cursor) {
+    auto kind = clang_getCursorKind(cursor);
+    if (!clang_isDeclaration(kind) || kind == CXCursor_StaticAssert ||
+        kind == CXCursor_UnexposedDecl)
+      return;
+    // Where the name is, or the macro that makes it.
+    CXFile file, main = clang_getFile(clang_Cursor_getTranslationUnit(cursor),
+                                      header.c_str());
+    clang_getExpansionLocation(clang_getCursorLocation(cursor), &file, nullptr,
+                               nullptr, nullptr);
+    if (file && clang_File_isEqual(file, main))
+      system = false;
+  }
   // Typedefs come first, since they name structs that have no name of their
   // own.
   void name(CXCursor cursor) {
@@ -359,12 +401,11 @@ public:
     auto name = str(clang_getCursorSpelling(cursor));
     if (clang_getCursorKind(decl) == CXCursor_StructDecl)
       typedefs[str(clang_getCursorUSR(decl))].push_back(name);
-    else if (clang_Location_isFromMainFile(clang_getCursorLocation(cursor)))
+    else if (owns(cursor))
       unions.emplace(name, "C union " + name + " cannot be imported");
   }
-  // Declarations in the header itself, not in those that it includes.
   void add(CXCursor cursor) {
-    if (!clang_Location_isFromMainFile(clang_getCursorLocation(cursor)))
+    if (!owns(cursor))
       return;
     switch (clang_getCursorKind(cursor)) {
     case CXCursor_FunctionDecl:
@@ -396,6 +437,8 @@ public:
   }
   // Writes what can be imported, once per program, and lists the rest.
   std::string emit(Shared &shared, Imported &out) {
+    out.system = system;
+    out.symbols = symbols;
     std::set<std::string> functionNames;
     for (auto &f : functions)
       functionNames.insert(f.name);
@@ -711,8 +754,15 @@ header(const fs::path &path, Target target,
                          fs::path(tree.inputs[i]).filename().string() +
                          " cannot be tracked";
     if (!diag.errors) {
-      Bindings bindings;
+      Bindings bindings(path.string());
       auto top = clang_getTranslationUnitCursor(unit);
+      clang_visitChildren(
+          top,
+          [](CXCursor c, CXCursor, CXClientData data) {
+            static_cast<Bindings *>(data)->scan(c);
+            return CXChildVisit_Continue;
+          },
+          &bindings);
       clang_visitChildren(
           top,
           [](CXCursor c, CXCursor, CXClientData data) {
@@ -747,7 +797,11 @@ class Loader {
   // The #c_import of each module that comes from a header.
   std::map<unsigned, Text> cSites;
   std::map<std::string, std::string> aliases;
-  std::set<std::string> cMissing;
+  // Functions that cannot be imported, and those of them that only headers of
+  // the system declare.
+  std::set<std::string> cMissing, systemMissing;
+  // Modules with the declarations of headers of the system.
+  std::set<unsigned> systemModules;
   std::shared_ptr<MacroReader> macros;
   Tree merged;
   fs::path entryDir;
@@ -869,7 +923,7 @@ class Loader {
                         imported);
         aliases.merge(imported.aliases);
         merged.unavailable.merge(imported.unavailable);
-        cMissing.merge(imported.functions);
+        (imported.system ? systemMissing : cMissing).merge(imported.functions);
       } else if (diag.documents && diag.documents->contains(file.string()))
         buffer = llvm::MemoryBuffer::getMemBufferCopy(
             diag.documents->at(file.string()), file.string());
@@ -894,11 +948,18 @@ class Loader {
       auto sub = parse(tokens, diag);
       if (diag.errors)
         return;
+      for (auto &fn : sub.nodes)
+        if (auto it = imported.symbols.find(std::string(fn.value));
+            fn.kind == "prototype" && it != imported.symbols.end())
+          fn.symbol = diag.rename(fn.value, it->second);
       visit(std::move(sub), file);
       if (diag.errors)
         return;
-      if (n.kind == "c-import")
+      if (n.kind == "c-import") {
         cSites[modules] = n.span;
+        if (imported.system)
+          systemModules.insert(modules);
+      }
     }
     active.erase(path);
     loaded.insert(path);
@@ -1120,7 +1181,8 @@ class Loader {
   }
 
   // An Alloy function that a header declares replaces the prototype, and the
-  // checker compares the two.
+  // checker compares the two. The many functions of the system give way to
+  // whatever else has their name, unless it is exported like them.
   void pair() {
     std::map<Text, Id> definitions, elsewhere;
     for (Id item : items) {
@@ -1134,6 +1196,23 @@ class Loader {
         for (Id fn : n.children)
           definitions.emplace(merged.nodes[fn].value, fn);
     }
+    std::set<Text> taken, compared;
+    for (Id item : items) {
+      auto &n = merged.nodes[item];
+      if (n.kind == "unsafe" ||
+          (n.kind == "foreign" && !systemModules.contains(n.module)))
+        for (Id fn : n.children)
+          taken.insert(merged.nodes[fn].value);
+      else if (n.kind == "insert" || n.kind == "test")
+        // #insert f(u8) as name;
+        taken.insert(merged.nodes[n.children.back()].value);
+      else if (n.kind != "foreign")
+        taken.insert(n.value);
+    }
+    auto exported = [&](Text name) {
+      auto it = definitions.find(name);
+      return it != definitions.end() && merged.nodes[it->second].exported;
+    };
     std::vector<Node> checks;
     for (Id item : items) {
       auto &block = merged.nodes[item];
@@ -1141,6 +1220,11 @@ class Loader {
         continue;
       std::vector<Id> kept;
       for (Id fn : block.children) {
+        auto name = merged.nodes[fn].value;
+        // The definition of an exported function is compared once.
+        if (systemModules.contains(block.module) &&
+            !(exported(name) ? compared : taken).insert(name).second)
+          continue;
         if (auto it = elsewhere.find(merged.nodes[fn].value);
             it != elsewhere.end())
           checks.push_back({"prototype-check",
@@ -1163,7 +1247,9 @@ class Loader {
     }
     for (auto &[name, id] : definitions)
       if (auto it = merged.unavailable.find(name);
-          it != merged.unavailable.end() && cMissing.contains(it->first))
+          it != merged.unavailable.end() &&
+          (cMissing.contains(it->first) ||
+           (systemMissing.contains(it->first) && merged.nodes[id].exported)))
         diag.error(merged.nodes[id].value, "cannot check " + std::string(name) +
                                                " against its C prototype. " +
                                                it->second);
