@@ -1,0 +1,5 @@
+// Wrapping conversions between integers.
+low :: (x: i64) -> i32 { return wrap(i32, x); }
+sign :: (x: i8) -> u64 { return wrap(u64, x); }
+BYTE :: #run wrap(u8, 300);
+#test wraps :: () { #assert(low(0x180000001) == -0x7FFFFFFF && sign(-1) == ~0 && BYTE == 44); }
