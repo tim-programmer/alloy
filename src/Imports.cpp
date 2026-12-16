@@ -21,6 +21,8 @@ std::string str(CXString text) {
 // include a third, whose structs then come in once.
 struct Shared {
   std::map<std::string, std::string> structs, aliases;
+  // Structs without a name in C: where each is, and its code.
+  std::map<std::string, std::pair<std::string, std::string>> unnamed;
 };
 // Names in a C header, as Alloy sees them.
 struct Imported {
@@ -29,11 +31,23 @@ struct Imported {
   std::set<std::string> functions;
   // Symbols of functions that the header gives another one than their name.
   std::map<std::string, std::string> symbols;
+  // Where the structs are that have no name in C, by their name in Alloy.
+  std::map<std::string, std::string> places;
   // Whether the declarations come from headers of the system.
   bool system = false;
   std::string conflict;
 };
 
+// Why something cannot be imported, because of `owner` if that is not empty.
+std::string refusal(const std::string &what, const std::string &reason,
+                    const std::string &owner) {
+  return owner.empty() ? what + " cannot be imported: " + reason
+                       : what + " cannot be imported, since " + owner +
+                             " cannot: " + reason;
+}
+std::string takenName(const std::string &name) {
+  return "its name in Alloy would be " + name + ", which something else has";
+}
 // Whether a struct can have this name.
 bool isTypeName(const std::string &name) {
   static const std::set<std::string> types{
@@ -58,9 +72,14 @@ class Bindings {
     std::string reason, owner;
     // Structs that it contains or points to, by USR.
     std::set<std::string> uses;
+    // Where a struct without a name of its own is, as in "field 'ref' in s".
+    std::string place = {};
     bool wanted = false, isUnion = false;
+    // Whether something else already has the name.
+    bool taken = false;
     std::string title() const {
-      return (isUnion ? "union " : "struct ") + name;
+      return place.empty() ? (isUnion ? "union " : "struct ") + name
+                           : "the struct of " + place;
     }
   };
   struct Function {
@@ -76,6 +95,10 @@ class Bindings {
   std::vector<std::string> order;
   // Names that typedefs give structs, by the USR of the struct.
   std::map<std::string, std::vector<std::string>> typedefs;
+  // The name and place of structs without a name, by USR. They come from the
+  // first field that has such a type.
+  std::map<std::string, std::pair<std::string, std::string>> places;
+  std::map<const void *, size_t> unnamed;
   std::vector<Function> functions;
   std::set<std::string> seen;
   std::map<std::string, std::string> symbols;
@@ -278,11 +301,44 @@ class Bindings {
              std::to_string(align * 8);
     return {};
   }
+  // The USR of a struct or union. Those without a name that one macro makes
+  // share it, so they get a number as well.
+  std::string key(CXCursor decl) {
+    auto usr = str(clang_getCursorUSR(decl));
+    if (!clang_Cursor_isAnonymous(decl))
+      return usr;
+    auto at = clang_getCanonicalCursor(decl).data[0];
+    auto number = unnamed.try_emplace(at, unnamed.size()).first->second;
+    return usr + "#" + std::to_string(number);
+  }
+  // Names the struct in struct s { struct { int a; } ref; } s_ref. The field
+  // can also be an array of such structs or a pointer to one.
+  void place(CXCursor field, const std::string &outer) {
+    auto t = clang_getCanonicalType(clang_getCursorType(field));
+    while (true) {
+      if (t.kind == CXType_Pointer)
+        t = clang_getPointeeType(t);
+      else if (auto element = clang_getArrayElementType(t);
+               element.kind != CXType_Invalid)
+        t = element;
+      else
+        break;
+    }
+    auto decl = clang_getTypeDeclaration(t);
+    if (t.kind != CXType_Record || !clang_Cursor_isAnonymous(decl) ||
+        clang_getCursorKind(decl) != CXCursor_StructDecl)
+      return;
+    auto usr = key(decl);
+    auto name = str(clang_getCursorSpelling(field));
+    if (!typedefs.contains(usr))
+      places.try_emplace(usr, outer + "_" + name,
+                         "field '" + name + "' in " + outer);
+  }
   // Finds a struct or union by the USR of its declaration. The first time,
   // names it and checks that Alloy can lay it out as C does.
   std::string record(CXType t) {
     auto decl = clang_getTypeDeclaration(t);
-    auto usr = str(clang_getCursorUSR(decl));
+    auto usr = key(decl);
     auto [it, fresh] = records.try_emplace(usr);
     if (!fresh)
       return usr;
@@ -294,6 +350,8 @@ class Bindings {
       r.name = name;
     else if (typedefs.contains(usr))
       r.name = typedefs.at(usr).front();
+    else if (auto known = places.find(usr); known != places.end())
+      std::tie(r.name, r.place) = known->second;
     auto def = clang_getCursorDefinition(decl);
     if (r.name.empty() || !isTypeName(r.name))
       r.reason = "it has no name that Alloy can use";
@@ -341,6 +399,7 @@ class Bindings {
       auto name = str(clang_getCursorSpelling(field));
       Scan inner;
       clang_visitChildren(field, visit, &inner);
+      place(field, r.name);
       std::string why;
       auto type = convert(clang_getCursorType(field), Use::Field, r.uses, why);
       auto quoted = "field '" + name + "' ";
@@ -464,7 +523,7 @@ public:
       return;
     auto decl = clang_getTypeDeclaration(t);
     auto name = str(clang_getCursorSpelling(cursor));
-    typedefs[str(clang_getCursorUSR(decl))].push_back(name);
+    typedefs[key(decl)].push_back(name);
   }
   void add(CXCursor cursor) {
     if (!owns(cursor))
@@ -497,18 +556,32 @@ public:
     std::set<std::string> functionNames;
     for (auto &f : functions)
       functionNames.insert(f.name);
-    for (auto &[usr, r] : records)
-      if (r.reason.empty() && functionNames.contains(r.name))
-        r.reason = "a C function has the same name";
     // Tags and typedefs are apart in C, but not in Alloy.
     std::map<std::string, std::string> named;
     for (auto &[usr, names] : typedefs)
       for (auto &name : names)
         named.emplace(name, usr);
+    std::map<std::string, unsigned> count;
     for (auto &[usr, r] : records)
-      if (auto it = named.find(r.name);
-          r.reason.empty() && it != named.end() && it->second != usr)
+      ++count[r.name];
+    for (auto &[usr, r] : records) {
+      if (!r.reason.empty())
+        continue;
+      auto it = named.find(r.name);
+      if (functionNames.contains(r.name))
+        r.reason = "a C function has the same name";
+      else if (it != named.end() && it->second != usr)
         r.reason = "a typedef of another type has the same name";
+      // C has no such name, so it gives way to all others in the header. See
+      // Loader::yield for the rest of the program.
+      auto other = shared.unnamed.find(r.name);
+      r.taken =
+          !r.place.empty() && (!r.reason.empty() || count.at(r.name) > 1 ||
+                               (other != shared.unnamed.end() &&
+                                other->second != std::pair(r.place, r.code)));
+      if (r.taken)
+        r.reason = takenName(r.name);
+    }
     // A struct that uses one that cannot be imported cannot be either.
     for (bool changed = true; changed;) {
       changed = false;
@@ -521,12 +594,6 @@ public:
             changed = true;
           }
     }
-    auto message = [](std::string what, const std::string &reason,
-                      const std::string &owner) {
-      return owner.empty() ? what + " cannot be imported: " + reason
-                           : what + " cannot be imported, since " + owner +
-                                 " cannot: " + reason;
-    };
     std::string code = "#foreign \"C\" {\n";
     std::vector<std::string> pending;
     for (auto &f : functions) {
@@ -537,7 +604,7 @@ public:
         }
       if (!f.reason.empty()) {
         out.unavailable[f.name] =
-            message("C function " + f.name, f.reason, f.owner);
+            refusal("C function " + f.name, f.reason, f.owner);
         out.functions.insert(f.name);
         continue;
       }
@@ -564,7 +631,7 @@ public:
         continue;
       auto &r = records.at(usr);
       std::vector<std::string> names;
-      if (!r.name.empty())
+      if (!r.name.empty() && !r.taken)
         names.push_back(r.name);
       if (typedefs.contains(usr))
         for (auto &alias : typedefs.at(usr))
@@ -572,8 +639,14 @@ public:
             names.push_back(alias);
       if (!r.reason.empty()) {
         for (auto &name : names)
-          out.unavailable[name] = message(
+          out.unavailable[name] = refusal(
               (r.isUnion ? "C union " : "C struct ") + name, r.reason, r.owner);
+        continue;
+      }
+      if (!r.place.empty()) {
+        out.places[r.name] = r.place;
+        if (shared.unnamed.try_emplace(r.name, r.place, r.code).second)
+          code += r.code;
         continue;
       }
       auto [known, fresh] = shared.structs.try_emplace(r.name, r.code);
@@ -858,6 +931,8 @@ class Loader {
   Shared shared;
   // The #c_import of each module that comes from a header.
   std::map<unsigned, Text> cSites;
+  // For each header, the structs that only have a name in Alloy.
+  std::map<unsigned, std::map<std::string, std::string>> places;
   std::map<std::string, std::string> aliases;
   // Functions that cannot be imported, and those of them that only headers of
   // the system declare.
@@ -1019,6 +1094,7 @@ class Loader {
         return;
       if (n.kind == "c-import") {
         cSites[modules] = n.span;
+        places[modules] = std::move(imported.places);
         if (imported.system)
           systemModules.insert(modules);
       }
@@ -1242,6 +1318,93 @@ class Loader {
     });
   }
 
+  // The names that structs without one in C got give way to all others. What
+  // uses such a struct is then left out, as if the header had the other name.
+  void yield() {
+    auto unnamed = [&](Id id, const std::string &name) {
+      auto header = places.find(merged.nodes[id].module);
+      return header != places.end() && header->second.contains(name);
+    };
+    std::set<std::string> others;
+    for (auto &[alias, name] : aliases)
+      others.insert(alias);
+    for (Id item : items) {
+      auto &n = merged.nodes[item];
+      if (n.kind != "struct" || !unnamed(item, std::string(n.value)))
+        others.insert(std::string(n.value));
+      if (n.kind == "foreign" || n.kind == "unsafe" || n.kind == "insert" ||
+          n.kind == "test" || n.kind == "interrupt")
+        for (Id child : n.children)
+          others.insert(std::string(merged.nodes[child].value));
+    }
+    // The reason for each struct that is left out, and the one to blame.
+    std::map<std::string, std::pair<std::string, std::string>> lost, taken;
+    for (auto &[module, names] : places)
+      for (auto &[name, place] : names)
+        if (others.contains(name))
+          taken[name] = {takenName(name), "the struct of " + place};
+    if (taken.empty())
+      return;
+    std::function<const std::pair<std::string, std::string> *(Id)> blame =
+        [&](Id id) -> const std::pair<std::string, std::string> * {
+      auto &n = merged.nodes[id];
+      if (n.kind == "type") {
+        std::string name(n.value);
+        if (auto it = taken.find(name); it != taken.end() && unnamed(id, name))
+          return &it->second;
+        if (auto it = lost.find(name); it != lost.end())
+          return &it->second;
+      }
+      for (Id child : n.children)
+        if (auto found = blame(child))
+          return found;
+      return nullptr;
+    };
+    std::erase_if(items, [&](Id item) {
+      auto &n = merged.nodes[item];
+      return n.kind == "struct" && taken.contains(std::string(n.value)) &&
+             unnamed(item, std::string(n.value));
+    });
+    auto refuse = [&](const std::string &what, const std::string &name,
+                      const std::pair<std::string, std::string> &why) {
+      merged.unavailable[name] = refusal(what + name, why.first, why.second);
+    };
+    for (bool changed = true; changed;)
+      changed = std::erase_if(items, [&](Id item) {
+        auto &n = merged.nodes[item];
+        if (n.kind != "struct" || !cSites.contains(n.module))
+          return false;
+        auto why = blame(item);
+        if (!why)
+          return false;
+        std::string name(n.value);
+        lost[name] = *why;
+        refuse("C struct ", name, *why);
+        return true;
+      });
+    for (Id item : items) {
+      auto &block = merged.nodes[item];
+      if (block.kind == "foreign" && cSites.contains(block.module))
+        std::erase_if(block.children, [&](Id fn) {
+          auto why = blame(fn);
+          if (!why)
+            return false;
+          std::string name(merged.nodes[fn].value);
+          refuse("C function ", name, *why);
+          (systemModules.contains(block.module) ? systemMissing : cMissing)
+              .insert(name);
+          return true;
+        });
+    }
+    std::erase_if(aliases, [&](auto &alias) {
+      auto why = lost.find(alias.second);
+      if (why == lost.end())
+        return false;
+      refuse("C struct ", alias.first, why->second);
+      return true;
+    });
+  }
+
   // An Alloy function that a header declares replaces the prototype, and the
   // checker compares the two. The many functions of the system give way to
   // whatever else has their name, unless it is exported like them.
@@ -1357,6 +1520,7 @@ public:
     if (!diag.errors)
       separate(file);
     if (!diag.errors) {
+      yield();
       pair();
       alias();
     }

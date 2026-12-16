@@ -235,6 +235,26 @@ value of a macro, and `c_defined("NAME")` tells whether there is one, as
 - Macros are not names in Alloy. To check a constant against one, see
   [`#export`](language.md#imports).
 
+### Leave out a file
+
+A C file with `#if` around its contents is empty in some builds. An Alloy module
+can insert the contents instead:
+
+```alloy
+// tracking.alloy
+#c_import "config.h";
+#import "filter.alloy";
+#run {
+    if (c_macro("TRACKING") != 0) { #insert read_file("tracking.inc"); }
+}
+```
+
+Generators run after all files have been read, so they cannot insert an
+`#import`, `#c_import` or `#run` block. `tracking.inc` uses the imports of
+`tracking.alloy`, which apply to every build: what `filter.alloy` exports is
+always compiled. Without the ending `.alloy`, tools that search a directory, such
+as `lint`, do not take the inserted file for a module of its own.
+
 ## Target type descriptors
 
 `type_info(Packet)` returns a compile-time value. You can pass descriptors to

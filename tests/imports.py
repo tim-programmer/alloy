@@ -319,6 +319,132 @@ main :: () -> i32 {
             self.invoke("build", "-O2", root / "main.alloy", root / "main")
             self.assertEqual(subprocess.run([root / "main"], timeout=20).returncode, 40)
 
+    def test_unnamed_structs(self):
+        """A struct without a name gets one from the field that has its type."""
+        header = """
+#include <stdint.h>
+#define PAIR struct { int32_t a; } p; struct { uint8_t b; } q
+struct track {
+    struct { int32_t step_sin; int32_t step_cos; } ref;
+    struct { uint8_t tag; struct { uint8_t x; uint64_t y; } deep; } accu[2][3];
+    const struct { uint16_t gain; } *table;
+    struct { int8_t v; } one, two;
+    PAIR;
+};
+typedef struct { struct { float f; } in; } plain_t;
+struct bits { struct { uint8_t flag : 1; } flags; };
+struct member { struct { struct { int32_t p; }; int32_t q; } in; };
+struct tagged { struct { int32_t a; } ref; };
+struct tagged_ref { uint8_t z; };
+struct aliased { struct { int32_t a; } ref; };
+typedef struct { uint8_t z; } aliased_ref;
+struct called { struct { int32_t a; } ref; };
+int32_t called_ref(void);
+struct twice { struct { struct { int32_t a; } b; } a; struct { int8_t c; } a_b; };
+int32_t advance(struct track *t);
+int32_t take_bits(struct bits *b);
+"""
+        driver = """#include "api.h"
+int32_t advance(struct track *t) {
+    t->ref.step_sin += t->table->gain;
+    t->accu[1][2].deep.y = 1u << 20;
+    return t->ref.step_cos + t->accu[1][2].tag + t->two.v + t->p.a + t->q.b;
+}
+int32_t called_ref(void) { return 5; }
+"""
+        program = """#c_import "api.h";
+fill :: (tag: u8) -> track_accu { return track_accu.{tag, track_accu_deep.{0, 0}}; }
+main :: () -> i32 {
+    gain := track_table.{40};
+    mut t := track.{track_ref.{2, 3}, [[fill(0), fill(0), fill(0)], [fill(0), fill(0), fill(9)]],
+        #unsafe cast(*track_table, &gain),
+        track_one.{1}, track_one.{20}, track_p.{100}, track_q.{200}};
+    if (#unsafe advance(&mut t) != 332) { return 1; }
+    if (t.ref.step_sin != 42 || t.accu[1][2].deep.y != 1 << 20) { return 2; }
+    named := tagged_ref.{1};
+    other := aliased_ref.{1};
+    if (#unsafe called_ref() != 5 || named.z != other.z) { return 3; }
+    x := plain_t.{plain_t_in.{1.5}};
+    return cast_int(x.in.f);
+}
+cast_int :: (f: f32) -> i32 { if (f == 1.5) { return 0; } return 4; }
+"""
+        taken = "its name in Alloy would be {}, which something else has"
+        errors = {
+            "bits": "C struct bits cannot be imported, since the struct of field 'flags' in bits cannot: field 'flag' is a bitfield",
+            "member": "since the struct of field 'in' in member cannot: it has an anonymous member",
+            "tagged": "since the struct of field 'ref' in tagged cannot: " + taken.format("tagged_ref"),
+            "aliased": taken.format("aliased_ref"),
+            "called": taken.format("called_ref"),
+            "twice": taken.format("twice_a_b"),
+        }
+        sizes = {"track": "struct track", "track_ref": "((struct track *)0)->ref",
+                 "track_accu": "((struct track *)0)->accu[0][0]",
+                 "track_accu_deep": "((struct track *)0)->accu[0][0].deep",
+                 "track_table": "*((struct track *)0)->table", "track_one": "((struct track *)0)->two",
+                 "track_p": "((struct track *)0)->p", "track_q": "((struct track *)0)->q"}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "api.h").write_text(header)
+            (root / "driver.c").write_text(driver)
+            main = root / "main.alloy"
+            main.write_text(program)
+            for level in ("-O0", "-O2"):
+                self.invoke("build", level, main, root / "main", root / "driver.c")
+                self.assertEqual(subprocess.run([root / "main"], timeout=5).returncode, 0)
+            for target in targets:
+                self.invoke("object", "--target=" + target, main, root / "main.o")
+                (root / "sizes.c").write_text('#include "api.h"\nunsigned long long sizes[] = {' + ", ".join(
+                    f"sizeof({c})" for c in sizes.values()) + "};\n")
+                ir = subprocess.run(["clang", "--target=" + target, "-ffreestanding", "-S", "-emit-llvm", "-o", "-",
+                                     root / "sizes.c"], check=True, capture_output=True, text=True, timeout=30).stdout
+                values = re.findall(r"i64 (\d+)", re.search(r"@sizes = .*", ir).group(0))
+                (root / "sizes.alloy").write_text('#c_import "api.h";\n' + "".join(
+                    f"#assert(size_of({name}) == {value});\n" for name, value in zip(sizes, values, strict=True)))
+                self.invoke("check", "--target=" + target, root / "sizes.alloy")
+            for name, message in errors.items():
+                main.write_text(f'#c_import "api.h";\nf :: (p: *{name}) {{}}\n')
+                self.assertIn(message, self.invoke("check", main, status=1))
+            main.write_text('#c_import "api.h";\nf :: (p: *mut bits) { #unsafe take_bits(p); }\n')
+            self.assertIn("C function take_bits cannot be imported, since the struct of field 'flags' in bits cannot",
+                          self.invoke("check", main, status=1))
+            # All other names in the program come first as well, in any order, and the rest still works.
+            rest = "f :: (p: *plain_t) -> i32 { return #unsafe called_ref(); }\n"
+            users = ("g :: (t: *mut track) {}", "g :: (t: *mut user_t) {}", "g :: () { #unsafe advance(null); }",
+                     "#export #unsafe advance :: (t: *mut void) -> i32 { return 0; }")
+            (root / "user.h").write_text('#include "api.h"\ntypedef struct user { struct track *t; } user_t;\n')
+            for i, other in enumerate(("struct track_ref { char other; };", "int32_t track_ref(int32_t x);",
+                                       "struct track_ref { int32_t step_sin; int32_t step_cos; };",
+                                       "typedef struct far { int32_t x; } track_ref;", None)):
+                (root / f"other{i}.h").write_text(f"#include <stdint.h>\n{other or ''}\nstruct there {{ int8_t x; }};\n")
+                own = "" if other else "track_ref :: struct { x: i32; }\n"
+                for headers in (("api", "user", f"other{i}"), (f"other{i}", "api", "user")):
+                    start = "".join(f'#c_import "{name}.h";\n' for name in headers) + own + rest
+                    with self.subTest(start=start):
+                        main.write_text(start)
+                        self.invoke("check", main)
+                        for use in users:
+                            main.write_text(start + use + "\n")
+                            self.assertIn("since the struct of field 'ref' in track cannot: " + taken.format("track_ref"),
+                                          self.invoke("check", main, status=1))
+            # Headers that include the same one agree on its names.
+            (root / "again.h").write_text('#include "api.h"\nvoid again(struct track *t);\n')
+            main.write_text('#c_import "api.h";\n#c_import "again.h";\nf :: (t: &mut track) { #unsafe again(t); }\n')
+            self.invoke("check", main)
+
+    def test_optional_file(self):
+        """A generator can insert a whole file, or leave it out."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "config.h").write_text("#ifndef TRACKING\n#define TRACKING 0\n#endif\n")
+            (root / "filter.alloy").write_text("smooth :: (x: i32) -> i32 { return x / 2; }\n")
+            (root / "tracking.inc").write_text("#export track :: (x: i32) -> i32 { return smooth(x); }\n")
+            main = root / "tracking.alloy"
+            main.write_text('#c_import "config.h";\n#import "filter.alloy";\n'
+                            '#run { if (c_macro("TRACKING") != 0) { #insert read_file("tracking.inc"); } }\n')
+            self.assertNotIn("@track(", self.invoke("ir", main))
+            self.assertIn("@track(", self.invoke("ir", "-D", "TRACKING=1", main))
+
     def test_generator_reflection(self):
         """Generators see imported structs by tag and typedef, also beside function pointers."""
         header = """

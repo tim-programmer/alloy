@@ -653,11 +653,11 @@ give what `sizeof`, `_Alignof` and `offsetof` give in C. Alloy code can create,
 read and write it like its own structs.
 
 What Alloy cannot lay out as C does, it leaves out: a struct with a bitfield, a
-flexible array member, an enum, a volatile field or an anonymous member, or one
-that an attribute or `#pragma pack` packs or aligns. Left out too are prototypes
-that are variadic, have no parameter list or pass a struct or union by value,
-and pointers to a struct that the headers only declare, such as an opaque
-handle. Using one of these, or a struct or prototype that uses one, is an error
+flexible array member, an enum, a volatile field or an anonymous member, as in
+`struct { struct { int p; }; int q; }`, or one that an attribute or
+`#pragma pack` packs or aligns. Left out too are prototypes that are variadic,
+have no parameter list or pass a struct or union by value, and pointers to a
+struct that the headers only declare, such as an opaque handle. Using one of these, or a struct or prototype that uses one, is an error
 that gives the reason. Macros, enums, C data declarations, inline
 implementations and structs by value across the C ABI are outside this subset.
 
@@ -688,6 +688,19 @@ mut lock: pthread_mutex_t = pthread_mutex_t.{[0; WORDS]};
 
 A struct field of an unnamed union type is such an array itself. Unions that are
 aligned to more than 8 bytes or have a volatile member are left out.
+
+A struct without a name gets the one of the struct around it and of the field, so
+its values can be created:
+
+```alloy
+#c_import "track.h";              // struct track { struct { int32_t sin, cos; } ref; };
+
+start :: () -> track { return track.{track_ref.{0, 1 << 14}}; }
+```
+
+This also goes for arrays of such structs, pointers to them, and those inside
+them, as in `track_accu_deep`. Of `struct {...} one, two;` the first field counts.
+If anything else in the program has that name, the struct around it is left out.
 
 If a tag has the same name as a typedef of another struct or union, only the
 typedef comes in.
