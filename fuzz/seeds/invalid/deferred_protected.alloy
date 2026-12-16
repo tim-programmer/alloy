@@ -1,0 +1,4 @@
+// error: call can reach protected state that is still borrowed
+#protected n: u32 = 0;
+bump :: () { critical { n += 10; } }
+f :: () -> u32 { critical { r := &mut n; if (true) { defer bump(); } return *r; } }

@@ -131,8 +131,14 @@ class BorrowChecker {
     Id again, after;
   };
   std::vector<Loop> loops;
+  // Where the block of a deferred call can continue after it, other than by
+  // returning.
+  std::map<Id, Set> exits;
   Id flow(Id body, Id next = 0) {
     auto &items = nodes[body].children;
+    Set leaving{next};
+    if (!loops.empty())
+      leaving.insert({loops.back().again, loops.back().after});
     for (auto it = items.rbegin(); it != items.rend(); ++it) {
       auto id = *it;
       auto &n = nodes[id];
@@ -174,6 +180,8 @@ class BorrowChecker {
                  n.kind == "critical")
         edge(flow(c[0], next));
       else {
+        if (n.kind == "defer")
+          exits[id] = leaving;
         uses(id, id);
         if (n.kind != "return" && n.kind != "trap")
           edge(next);
@@ -198,15 +206,20 @@ class BorrowChecker {
     }
     predecessors.clear();
   }
-  void prune(Loans &loans, Id stmt) {
+  void prune(Loans &loans, Id stmt) { prune(loans, Set{stmt}); }
+  // Keeps what is needed at one of the statements or later.
+  void prune(Loans &loans, const Set &stmts) {
+    auto alive = [&](Id holder) {
+      return std::ranges::any_of(
+          stmts, [&](Id stmt) { return live[stmt].contains(holder); });
+    };
     // Reborrows refer to earlier bindings. Retain their parents even
     // when the original name has no further syntactic uses.
     Set needed;
     for (auto it = loans.end(); it != loans.begin();) {
       --it;
       auto holder = it->first;
-      if (pinned.contains(holder) || live[stmt].contains(holder) ||
-          needed.contains(holder)) {
+      if (pinned.contains(holder) || alive(holder) || needed.contains(holder)) {
         for (auto &place : it->second.roots)
           needed.insert(place.root);
       } else
@@ -555,6 +568,10 @@ class BorrowChecker {
             pinned.insert(arg);
           }
         }
+        // The call runs when its block ends, after everything in there.
+        auto then = loans;
+        prune(then, exits[child]);
+        checkCall(then, c.front());
       } else if (n.kind == "assign") {
         auto value = visit(loans, c[1]);
         if (ref(c[0])) {

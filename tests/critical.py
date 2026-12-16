@@ -11,6 +11,8 @@ repo = Path(__file__).resolve().parents[1]
 m33, m4, rv32 = "thumbv8m.main-none-eabi", "thumbv7em-none-eabi", "riscv32-unknown-elf"
 state = "S :: struct { a: u32; b: [2]u32; }\n#protected s: S = S.{0, [1, 2]};\n#protected n: u32 = 3;\n"
 
+BUMP = "bump :: () { critical { n += 1; } }\n"
+REACHES = "call can reach protected state that is still borrowed"
 # A value whose destructor uses the protected word.
 OWNING = ("O :: struct { x: u32; } #impl Drop for O { drop = gone; } gone :: (o: &mut O) { critical { n = 1; } }\n"
           "H :: struct { o: O; many: [2]O; }\n")
@@ -64,6 +66,21 @@ rejected = {
                         "call can reach protected state that is still borrowed"),
     "loaded value": (OWNING + "g :: (o: *mut O) { #unsafe load(o); } f :: (o: *mut O) { critical { r := &mut n; g(o); *r = 1; } }",
                      "call can reach protected state that is still borrowed"),
+    "deferred conflict": (BUMP + "f :: () -> u32 { critical { r := &mut n; if (true) { defer bump(); } return *r; } }", REACHES),
+    "deferred reborrow conflict": (BUMP + "f :: () -> u32 { critical { r := &mut n; q := &mut *r; if (true) { defer bump(); } return *q; } }",
+                                   REACHES),
+    "deferred conflict in a loop": (BUMP + "f :: () { critical { r := &mut n; mut i := 0; while (i < 3) { *r = 1; defer bump(); i += 1; } } }",
+                                    REACHES),
+    "deferred conflict after break": (BUMP + "f :: () { critical { r := &mut n; while (true) { defer bump(); break; } *r = 1; } }", REACHES),
+    "deferred conflict in a section": (BUMP + "f :: () { critical { r := &mut n; critical { defer bump(); } *r = 1; } }", REACHES),
+    "deferred conflict in an arm": (BUMP + "f :: (o: Option(u8)) { critical { r := &mut n; match (o) { .Some(_) => { defer bump(); }, "
+                                    ".None => {}, } *r = 1; } }", REACHES),
+    "deferred conflict with elements": (BUMP + "bump_s :: () { critical { s.a += 1; } }\n"
+                                        "f :: () { critical { for (x in &mut s.b) { defer bump_s(); *x = 1; } } }", REACHES),
+    "deferred argument conflict": ("set :: (x: &mut u32) { critical { n = 2; } *x = 1; } f :: () { critical { defer set(&mut n); } }",
+                                   REACHES),
+    "deferred argument of an earlier call": (BUMP + "set :: (x: &mut u32) { *x = 1; }\n"
+                                             "f :: () { critical { defer set(&mut n); defer bump(); } }", REACHES),
     "reference state": ('#protected p: []u8 = "x";', "protected state cannot contain a borrow"),
     "nested reference state": ('V :: struct { v: []u8; } #protected p: V = V.{"x"};',
                                "protected state cannot contain a borrow"),
@@ -79,6 +96,16 @@ rejected = {
                      "unsupported or unsafe #run statement"),
 }
 accepted = [
+    # A deferred call runs after the last use of the reference.
+    BUMP + "f :: () { critical { defer bump(); r := &mut n; *r = 1; } }",
+    BUMP + "f :: () { critical { r := &mut n; *r = 1; defer bump(); } }",
+    BUMP + "f :: () -> u32 { critical { r := &mut n; defer bump(); return *r; } }",
+    BUMP + "f :: () { mut i := 0; while (i < 3) { critical { defer bump(); r := &mut n; *r = 1; } i += 1; } }",
+    BUMP + "f :: () { critical { r := &mut s; if (true) { defer bump(); } r.a = 1; } }",
+    # This block only leaves the function, so nothing uses the reference later.
+    BUMP + "f :: (c: bool) { critical { r := &mut n; if (c) { defer bump(); return; } *r = 1; } }",
+    # The deferred call with the reference runs first.
+    BUMP + "set :: (x: &mut u32) { *x = 1; } f :: () { critical { defer bump(); defer set(&mut n); } }",
     # Looking at a value does not destroy it, and neither does naming its type.
     OWNING + "g :: (h: &H) -> usize { o := &h.many[0]; return size_of(O) + h.many.len + widen(usize, h.o.x + o.x); }\n"
     "f :: (h: &H) { critical { r := &mut n; g(h); *r = 1; } }",

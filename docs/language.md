@@ -1023,10 +1023,12 @@ See [flags.alloy](../examples/flags.alloy).
 
 `defer release(resource);` captures a direct void call's arguments at
 the statement, including any moves. Borrowed arguments stay borrowed
-until the enclosing block exits. Deferred calls run in reverse order on
-normal fallthrough, on `break` and `continue`, and on return, after the
-result is evaluated. Each loop iteration has its own cleanup. A trap or failed assertion terminates
-execution without unwinding. Compile-time deferred calls are unsupported.
+until the enclosing block exits. The call must not use
+[protected state](critical.md#protected-state) that is still borrowed then.
+Deferred calls run in reverse order on normal fallthrough, on `break` and
+`continue`, and on return, after the result is evaluated. Each loop iteration
+has its own cleanup. A trap or failed assertion terminates execution without
+unwinding. Compile-time deferred calls are unsupported.
 See [cleanup.alloy](../examples/cleanup.alloy).
 
 ### Replacing a value in place
