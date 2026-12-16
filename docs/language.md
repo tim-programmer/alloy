@@ -606,8 +606,8 @@ wherever a name does: `angles.Vec.{1, 2}`, `T: angles.Size`,
 | Tests | Run with those of the program | Left out |
 
 Each module is an object of its own, and all of them are linked.
-[Firmware projects](projects.md#modules-in-firmware) do that without further
-steps, and other builds compile each one with `alloyc object`. Calls to an exported
+[Projects](projects.md#modules-of-a-program) do that without further steps, and
+other builds compile each one with `alloyc object`. Calls to an exported
 function need no `#unsafe`, as the compiler checks them against its Alloy
 signature, and `#run` can evaluate it. The linker sees the name after `#export`
 without the module, so only one module can export `twice`.

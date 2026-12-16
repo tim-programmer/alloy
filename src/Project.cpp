@@ -291,6 +291,54 @@ class Project {
     }
     return found;
   }
+  // Another alloyc command for the target, core and float ABI.
+  Args command(Text mode, Args rest) const {
+    Args cmd{compiler, std::string(mode)};
+    if (target != Target::Host)
+      cmd.push_back("--target=" + std::string(targetName(target)));
+    if (!target.cpu.empty())
+      cmd.push_back("--cpu=" + target.cpu);
+    if (hardFloat(target))
+      cmd.push_back("--float-abi=hard");
+    // Helpers of the runtime have no critical sections.
+    if (target.basepri && mode != "runtime")
+      cmd.push_back("--basepri=" + std::to_string(target.basepri));
+    cmd.insert(cmd.end(), rest.begin(), rest.end());
+    return cmd;
+  }
+  // A folder for files that are not published.
+  fs::path workspace() const {
+    auto folder = staging.path / ".work";
+    fs::create_directory(folder);
+    return folder;
+  }
+  // Compiles the modules of a program. An object among the other inputs takes
+  // the place of a module if it was built from it before.
+  Args moduleObjects(const std::string &source, const Args &inputs) {
+    auto temp = workspace();
+    std::vector<std::pair<std::string, std::set<std::string>>> given;
+    for (auto &input : inputs)
+      if (fs::path(input).extension() == ".o" && !fs::is_directory(input))
+        given.emplace_back(input, definitions(input));
+    Args objects;
+    for (auto &module : modules(source)) {
+      auto object =
+          (temp / ("module" + std::to_string(objects.size() + 1) + ".o"))
+              .string();
+      run(command("object", {module, object}));
+      auto own = definitions(object);
+      auto same = std::ranges::find_if(given, [&](auto &other) {
+        return !own.empty() && std::ranges::includes(other.second, own);
+      });
+      if (same == given.end())
+        objects.push_back(object);
+      else
+        llvm::outs() << "using " << fs::path(same->first).filename().string()
+                     << " for module " << fs::path(module).filename().string()
+                     << "\n";
+    }
+    return objects;
+  }
   void checkImage(const fs::path &path) {
     constexpr uint32_t base = 0x10000000;
     auto image = llvm::MemoryBuffer::getFile(path.string());
@@ -347,25 +395,13 @@ class Project {
     }
     if (op == "build_exe") {
       Args cmd{compiler, "build", args[0], (staging.path / args[1]).string()};
-      cmd.insert(cmd.end(), args.begin() + 2, args.end());
+      Args extra(args.begin() + 2, args.end());
+      auto linked = moduleObjects(args[0], extra);
+      cmd.insert(cmd.end(), linked.begin(), linked.end());
+      cmd.insert(cmd.end(), extra.begin(), extra.end());
       run(cmd);
       return;
     }
-    // The target, core and float ABI, for another alloyc command.
-    auto command = [&](Text mode, Args rest) {
-      Args cmd{compiler, std::string(mode)};
-      if (target != Target::Host)
-        cmd.push_back("--target=" + std::string(targetName(target)));
-      if (!target.cpu.empty())
-        cmd.push_back("--cpu=" + target.cpu);
-      if (hardFloat(target))
-        cmd.push_back("--float-abi=hard");
-      // Helpers of the runtime have no critical sections.
-      if (target.basepri && mode != "runtime")
-        cmd.push_back("--basepri=" + std::to_string(target.basepri));
-      cmd.insert(cmd.end(), rest.begin(), rest.end());
-      return cmd;
-    };
     if (op == "build_check") {
       run(command("check", {args[0]}));
       return;
@@ -374,8 +410,7 @@ class Project {
       run(command("object", {args[0], (staging.path / args[1]).string()}));
       return;
     }
-    auto temp = staging.path / ".work";
-    fs::create_directory(temp);
+    auto temp = workspace();
     auto obj = (temp / "app.o").string(),
          startup = (temp / "startup.o").string();
     auto base = (staging.path / args[1]).string();
@@ -383,28 +418,10 @@ class Project {
     Args extra(args.begin() + 4, args.end());
     compile(args[2], extra, startup);
     Args objects{startup, obj};
-    // An object among the inputs can be a module that was built before. The
-    // others come first, so that no archive is searched for their functions.
-    std::vector<std::pair<std::string, std::set<std::string>>> given;
-    for (auto &input : extra)
-      if (fs::path(input).extension() == ".o" && !fs::is_directory(input))
-        given.emplace_back(input, definitions(input));
-    for (auto &module : modules(args[0])) {
-      auto object =
-          (temp / ("input" + std::to_string(objects.size() + 1) + ".o"))
-              .string();
-      run(command("object", {module, object}));
-      auto own = definitions(object);
-      auto same = std::ranges::find_if(given, [&](auto &other) {
-        return !own.empty() && std::ranges::includes(other.second, own);
-      });
-      if (same == given.end())
-        objects.push_back(object);
-      else
-        llvm::outs() << "using " << fs::path(same->first).filename().string()
-                     << " for module " << fs::path(module).filename().string()
-                     << "\n";
-    }
+    // Before the other inputs, so that no archive is searched for what the
+    // modules define.
+    auto linked = moduleObjects(args[0], extra);
+    objects.insert(objects.end(), linked.begin(), linked.end());
     for (auto &input : extra) {
       if (fs::is_directory(input))
         continue;

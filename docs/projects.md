@@ -57,14 +57,14 @@ left out. Clang provides headers such as `stdint.h`, but no C library. Even C
 code without calls can need `memcpy` or `memset`, so add a library or a
 [small file](../examples/freertos/runtime.c) with them.
 
-## Modules in firmware
+## Modules of a program
 
-`build_firmware` and `build_flash` also compile each module that the program
-[imports by name](language.md#import-by-name), and the modules that those
-import in turn. Each one becomes an object of its own, with the flags of the
-program, and is linked into the image. The project file does not list them.
+`build_exe`, `build_firmware` and `build_flash` also compile each module that
+the program [imports by name](language.md#import-by-name), and the modules that
+those import in turn. Each one becomes an object of its own, with the flags of
+the program, and is linked into it. The project file does not list them.
 
-- The `#interrupt` handlers of these modules are in the vector table.
+- In firmware, the `#interrupt` handlers of these modules are in the vector table.
 - A module with only constants, types and private functions needs no object.
 - Two objects cannot both contain a file that has variables, handlers or
   exported functions, which is an error. If the program and a module both
@@ -74,10 +74,12 @@ program, and is linked into the image. The project file does not list them.
   a `#run` block inserts, so a file with those belongs in one object as well.
 - An object among the inputs that defines all global symbols of a module takes
   its place, such as one that `alloyc object` made before. The build then prints
-  `using angles.o for module angles.alloy`. An archive does not replace a module.
+  `using angles.o for module angles.alloy`, also if the source has changed since.
+  An object with only some of these symbols defines them a second time, which the
+  linker rejects. An archive does not replace a module.
 
-`build_exe` and `build_object` do not do this. A host program gets the objects
-of its modules as inputs, and they have to exist before the project runs.
+`build_object` and `alloyc object` compile only the program itself. `alloyc build`
+does too, and takes the objects of modules as inputs.
 
 ## Runtime helpers
 
@@ -204,7 +206,7 @@ cache part object uart_echo.alloy (board.alloy changed, same generated code)
 ```
 
 Alloy compiles a program and all files that it imports by path as one unit, so
-there is no reuse of single files. [Modules](#modules-in-firmware) imported by
+there is no reuse of single files. [Modules](#modules-of-a-program) imported by
 name have their own entries. These are the stages.
 
 | Stage | Reused if |

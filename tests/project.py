@@ -239,6 +239,41 @@ class Project(unittest.TestCase):
                         "-o", self.root / "twice.o"], check=True, timeout=30)
         self.modules(inputs=', "twice.o"', error="duplicate symbol: twice")
 
+    def test_host_modules(self):
+        """A host program is linked with its modules, and with C code that calls them."""
+        (self.root / "angles.alloy").write_text(
+            "#import units;\nmut calls: i32 = 0;\n"
+            "#export twice :: (x: i32) -> i32 { #unsafe { calls += 1; } return x * units.two(); }\n"
+            "#export count :: () -> i32 { return #unsafe calls; }\n#test unused :: () { #assert(false); }\n")
+        (self.root / "units.alloy").write_text("#export two :: () -> i32 { return 2; }\n")
+        (self.root / "names.alloy").write_text("OFFSET: i32 : 4;\n")
+        (self.root / "main.alloy").write_text(
+            "#import angles;\n#import names;\n#foreign \"C\" { from_c :: () -> i32; }\n"
+            "#export main :: () -> i32 { return angles.twice(names.OFFSET) + #unsafe from_c() + angles.count() - 16; }\n")
+        (self.root / "part.c").write_text("int twice(int x);\nint from_c(void) { return twice(3); }\n")
+        step = 'build_exe("main.alloy", "app", "part.c"'
+        for level in ("-O0", "-O2"):
+            self.plan.write_text("#run { " + step + '); build_exe("main.alloy", "second", "part.c"); }')
+            result = subprocess.run([compiler, "project", level, "-g", "--explain-cache", self.plan], text=True,
+                                    capture_output=True, timeout=60)
+            self.assertEqual(result.returncode, 0, result)
+            for name in ("angles", "units"):
+                self.assertIn(f"object {name}.alloy", result.stdout)
+            self.assertNotIn("object names.alloy", result.stdout)
+            for name in ("app", "second"):
+                self.assertEqual(subprocess.run([self.dest / "host" / name], timeout=10).returncode, 0)
+        # An object that was built before takes the place of a module.
+        built = subprocess.run([compiler, "object", self.root / "angles.alloy", self.root / "angles.o"], text=True,
+                               capture_output=True, timeout=30)
+        self.assertEqual(built.returncode, 0, built)
+        self.assertIn("using angles.o for module angles.alloy", self.invoke(step + ', "angles.o");'))
+        subprocess.run([self.dest / "host/app"], check=True, timeout=10)
+        (self.root / "angles.alloy").write_text("#export twice :: (x: i32) -> i32 { return nothing; }\n")
+        self.invoke(step + ");", error="unknown name 'nothing'")
+        (self.root / "main.alloy").write_text('#import "units.alloy";\n#import angles;\n#export main :: () -> i32 { return 0; }\n')
+        (self.root / "angles.alloy").write_text('#import "units.alloy";\n#export twice :: (x: i32) -> i32 { return x; }\n')
+        self.invoke(step + ");", error="units.alloy would be compiled into the objects of both")
+
     def test_shared_files(self):
         """Two objects cannot both have the variables or functions of a file."""
         main = '#import "timer.alloy";\n#import uart;\n#export firmware :: (status: &mut u32) { uart.send(); }\n'
