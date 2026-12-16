@@ -150,9 +150,10 @@ twice :: (n: usize) -> usize { return n * 2; }
         (self.root / "own.h").write_text("#include <stddef.h>\nsize_t own(size_t n);\n")
         self.invoke("check", '#c_import "own.h"; #export own :: (n: usize) -> usize { return n; }')
         self.invoke("check", '#c_import "own.h"; #export own :: (n: u64) -> usize { return n; }', error="own")
-        # Another type of that name is what it is.
+        # Another type of that name is what it is. Clang for Windows has a size_t before any header.
         (self.root / "own.h").write_text("typedef unsigned short size_t;\nsize_t own(size_t n);\n")
-        self.invoke("check", '#c_import "own.h"; f :: (n: u16) -> u16 { return #unsafe own(n); }')
+        self.invoke("check", '#c_import "own.h"; f :: (n: u16) -> u16 { return #unsafe own(n); }',
+                    "--target=" + embedded[0])
         # Parameters of a function pointer are what C adjusts them to.
         (self.root / "own.h").write_text("""
 #include <stddef.h>
