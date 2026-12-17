@@ -247,7 +247,7 @@ unary       = await | ("#run" | "~" | "-" | "-%" | "!" | "*" | "&" ["mut"] | "#u
 await       = "await" (name "(" [expr {"," expr}] ")" | "until" "(" name "," expr ")"
             | "yield" "(" ")") {postfix} ;
 primary     = name | integer | float | string | "true" | "false" | "null"
-            | "#exchange" "(" expr "," expr ")" | ("widen" | "narrow" | "wrap" | "cast") "(" type "," expr ")" | ("trunc" | "floor" | "ceil" | "round") "(" expr ")" | "dyn" "(" name "," expr ")"
+            | "#exchange" "(" expr "," expr ")" | ("widen" | "narrow" | "wrap" | "cast") "(" type "," expr ")" | ("trunc" | "floor" | "ceil" | "round" | "copy" | "leading_zeros") "(" expr ")" | "dyn" "(" name "," expr ")"
             | "." name ["(" expr ")"]
             | name ["(" argument {"," argument} ")"] "." "{" [expr {"," expr} [","]] "}"
             | [layout] "[" [expr {"," expr} [","]] "]"
@@ -431,11 +431,33 @@ assignment can reinitialize a moved mutable local. The checker joins moves
 from reachable branches and iterates loop back edges. Partial moves from
 fields, indices and dereferences are rejected. See [scope cleanup](#scope-cleanup).
 
+`copy(x)` gives a second value and leaves `x` as it is. It also works where nothing
+can be moved out, such as a field behind a reference:
+
+```alloy
+Filter :: struct { gains: [3]i32; }
+
+take_gains :: (to: &mut Filter, from: &Filter) {
+    to.gains = copy(from.gains);
+}
+```
+
+Not everything can be copied:
+
+- A value with a destructor, as it would be released twice.
+- A reference, a slice, or a value that contains one. For `r: &T`, `copy(*r)` copies
+  what it refers to.
+- An [opaque struct](#opaque-structs) outside its own file.
+- A whole row of a `#soa` array.
+
+These rules also cover values inside of structs, unions and arrays. The copy is as
+large as the value, so prefer a reference to large data that you only read.
+
 ## Opaque structs
 
 `#opaque Token :: struct { id: u32; }` limits construction and field access
 to the source file that declares the struct. Other files can still name the
-type, move, borrow and store its values. Since structs cannot be copied, a
+type, move, borrow and store its values. Since they cannot [copy](#move-rules) it, a
 module can hand out an opaque value as proof of ownership or of a state.
 
 A generic struct takes the marker after its parameters, as in
@@ -501,10 +523,12 @@ need the `#run`. A constant or global cannot
 have a type that needs `Drop`. [Protected state](critical.md#share-a-queue) can,
 but no value with a destructor can be created at compile time.
 
-Use `[value; count]` to repeat a scalar constant up to 65,536 times.
+Use `[value; count]` to repeat a constant number, boolean or enum.
 For example, `mut data: [16]u32 = [0; 16];` creates a writable local array.
+The value can also be an array of constants, as in `[[0; 2]; 4]` for a `[4][2]i32`
+or `[[1, 2, 3]; 4]`. All levels together can have up to 65,536 values.
 At runtime the value can also be a variant without payload, as in
-`slots: [4]Option(Token) = [.None; 4];`.
+`slots: [4]Option(Token) = [.None; 4];`, and an array of these.
 Out-of-bounds accesses fail compilation. Evaluating an expression costs one step
 and copying or repeating a value costs an additional step per element or field.
 Reading one element or field of a stored value avoids copying the rest. See
@@ -1470,6 +1494,15 @@ and NaN stay as they are. If the program declares a function with one of these
 names, in any module or C header, calls in the whole program go to it. The
 functions of `math.h` are an exception, as the builtins do the same. A function
 pointer does not come before the builtin, so call it as `(round)(x)`. There are no conversions to a float that round.
+
+`leading_zeros(x)` counts the zero bits above the highest one of a `u32`, `u64` or
+`usize`. The result is a `u32`, and zero gives the width of the type: `leading_zeros(1)`
+is 31 and `leading_zeros(0)` is 32. So `31 - leading_zeros(x)` is the base 2 logarithm
+of a `u32` that is not zero, rounded down. The Cortex-M33 has an instruction for it. The
+Cortex-M0+ calls a small function of the runtime.
+
+A program can also have functions named `copy` and `leading_zeros`, which then come
+before the builtins as above.
 
 On an FPU, narrowing an `f32` to 32 bits or less takes a few instructions.
 Without one, and for `f64` on all supported cores, the comparisons and

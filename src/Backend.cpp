@@ -1138,9 +1138,16 @@ class Backend {
       return nullptr;
     }
     if (repeatsVariant(id)) {
-      // Nothing reads the payloads, so only the tags are written.
-      auto tag = b.getInt8(a.cases.at(nodes[id].children.front()).tag);
       auto to = slot();
+      Id item = nodes[id].children.front();
+      if (!a.cases.contains(item)) {
+        eachElement(a.shapes[a.typeIds[id]].length, [&](Value *i) {
+          into(item, b.CreateGEP(type(id), to, {b.getInt32(0), i}));
+        });
+        return nullptr;
+      }
+      // Nothing reads the payloads, so only the tags are written.
+      auto tag = b.getInt8(a.cases.at(item).tag);
       eachElement(a.shapes[a.typeIds[id]].length, [&](Value *i) {
         b.CreateStore(
             tag, b.CreateGEP(type(id), to, {b.getInt32(0), i, b.getInt32(0)}));
@@ -1216,8 +1223,7 @@ class Backend {
     return nullptr;
   }
   bool repeatsVariant(Id id) const {
-    return nodes[id].kind == "repeat" &&
-           a.cases.contains(nodes[id].children.front());
+    return alloy::repeatsVariant(nodes, a, id);
   }
   void exchange(Id id, Slot slot) {
     auto &c = nodes[id].children;
@@ -2282,7 +2288,7 @@ class Backend {
   Value *narrowFloat(Id id) {
     Id arg = nodes[id].children[1];
     // Conversion drops the fraction by itself.
-    bool whole = nodes[arg].kind == "rounding",
+    bool whole = nodes[arg].kind == "builtin" && nodes[arg].value != "copy",
          cut = whole && nodes[arg].value == "trunc";
     auto x = expr(cut ? nodes[arg].children[0] : arg);
     auto t = x->getType();
@@ -2519,7 +2525,13 @@ class Backend {
         return sign ? b.CreateSIToFP(x, to) : b.CreateUIToFP(x, to);
       return sign ? b.CreateSExtOrTrunc(x, to) : b.CreateZExtOrTrunc(x, to);
     }
-    if (n.kind == "rounding")
+    if (n.kind == "builtin" && op == "copy")
+      return expr(c[0]);
+    if (n.kind == "builtin" && op == "leading_zeros")
+      return b.CreateZExtOrTrunc(
+          b.CreateBinaryIntrinsic(Intrinsic::ctlz, expr(c[0]), b.getFalse()),
+          type(id));
+    if (n.kind == "builtin")
       return rounding(n.value, expr(c[0]));
     if (n.kind == "wrap")
       return b.CreateIntCast(expr(c[1]), type(id),

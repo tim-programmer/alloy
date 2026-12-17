@@ -858,13 +858,14 @@ struct Session {
                tokens[i + 1].text == ":"))
             add(tokens[i].text, 6, "declaration");
       for (auto key :
-           {"mut",    "return",   "if",      "else",     "while",   "match",
-            "break",  "continue", "for",     "struct",   "defer",   "bool",
-            "i32",    "u32",      "usize",   "#test",    "#unsafe", "#import",
-            "#trait", "#impl",    "Drop",    "#generic", "#insert", "#exchange",
-            "#trap",  "#run",     "#assert", "widen",    "narrow",  "wrap",
-            "trunc",  "floor",    "ceil",    "round",    "#export", "cast",
-            "load",   "store"})
+           {"mut",   "return",   "if",       "else",      "while",
+            "match", "break",    "continue", "for",       "struct",
+            "defer", "bool",     "i32",      "u32",       "usize",
+            "#test", "#unsafe",  "#import",  "#trait",    "#impl",
+            "Drop",  "#generic", "#insert",  "#exchange", "#trap",
+            "#run",  "#assert",  "widen",    "narrow",    "wrap",
+            "trunc", "floor",    "ceil",     "round",     "#export",
+            "cast",  "load",     "store",    "copy",      "leading_zeros"})
         add(key, 14, "Alloy");
       return list;
     }

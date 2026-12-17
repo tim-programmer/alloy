@@ -92,7 +92,7 @@ A :: #run adjust();
 #test constants :: () { #assert(B[0] && F[0] == 1.5f && A[2] == 2); }
 """).stdout)
         for source, reason in [
-            ("f :: () { x := 1; a := [x; 2]; }", "scalar constant"),
+            ("f :: () { x := 1; a := [x; 2]; }", "constant number"),
             ("a :: [0; 65537];", "array count"),
             ("f :: () -> int { a := [0; 3]; i := 3; return a[i]; }",
              "array index out of bounds"),

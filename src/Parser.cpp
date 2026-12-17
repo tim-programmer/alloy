@@ -287,7 +287,7 @@ class Parser {
       auto arg = expression();
       expect(")");
       left = node(start, "raw-cast", {}, {target, arg});
-    } else if (!generating && layout.empty() && isRounding(at()) &&
+    } else if (!generating && layout.empty() && isBuiltin(at()) &&
                at(1) == "(") {
       auto name = at();
       pos += 2;
@@ -298,7 +298,7 @@ class Parser {
           break;
       }
       expect(")");
-      left = node(start, "rounding", name, std::move(args));
+      left = node(start, "builtin", name, std::move(args));
     } else if (layout.empty() && at(1) == "(" &&
                (at() == "size_of" || at() == "align_of" ||
                 at() == "offset_of" || at() == "field_count")) {

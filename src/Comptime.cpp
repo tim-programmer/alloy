@@ -368,7 +368,12 @@ class Evaluator {
       }
       return scalar(sign ? value.sextOrTrunc(bits) : value.zextOrTrunc(bits));
     }
-    if (n.kind == "rounding") {
+    if (n.kind == "builtin" && op == "copy")
+      return eval(frame, c[0]);
+    if (n.kind == "builtin" && op == "leading_zeros")
+      return scalar(
+          Int(width(id, a.types[id]), expr(frame, c[0]).countl_zero()));
+    if (n.kind == "builtin") {
       Float value(format(id), expr(frame, c[0]));
       value.roundToIntegral(n.value == "floor"   ? Float::rmTowardNegative
                             : n.value == "ceil"  ? Float::rmTowardPositive
@@ -692,7 +697,7 @@ public:
           remember(init, eval(frame, init));
       }
       if (nodes[id].kind == "repeat" && a.types[id] == "[]<fixed>" &&
-          !linked(id) && !a.cases.contains(nodes[id].children.front())) {
+          !linked(id) && !repeatsVariant(nodes, a, id)) {
         Frame frame;
         steps = 0;
         remember(id, eval(frame, id));

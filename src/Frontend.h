@@ -353,6 +353,16 @@ struct Analysis {
   // Expressions like &name that give the address of a function.
   std::map<Id, Id> addresses;
 };
+// Whether an array repeats a variant without payload, at any depth.
+inline bool repeatsVariant(const std::vector<Node> &nodes, const Analysis &a,
+                           Id id) {
+  while (nodes[id].kind == "repeat") {
+    id = nodes[id].children.front();
+    if (a.cases.contains(id))
+      return true;
+  }
+  return false;
+}
 // The value of a constant expression that can size an array. Computes with 64
 // bits and gives up on negative values. Asks `name` for the value of a name.
 std::optional<uint64_t>
@@ -475,11 +485,11 @@ std::vector<std::string> separateModules(Tree tree, Text path, Target target,
                                          Diagnostics &diag);
 // Makes uses of a C typedef name the name of its struct.
 void resolveAliases(Tree &tree);
-// The builtins that round a float to a whole number: trunc, floor, ceil and
-// round.
-bool isRounding(Text name);
+// The builtins whose names a program can use for its own functions: copy,
+// leading_zeros and the roundings trunc, floor, ceil and round.
+bool isBuiltin(Text name);
 // Makes trunc(x) a call again if the program declares a trunc of its own, and
-// likewise for the other roundings.
+// likewise for the other builtins.
 void preferDeclared(Tree &tree);
 Analysis check(const Tree &tree, Diagnostics &diag, Target target);
 // Rules have stable names. Only code written in the file itself is examined,

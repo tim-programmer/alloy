@@ -709,6 +709,31 @@ class Checker {
       match(c[1], t, expr(c[1], t).type);
     return {n.value == "atomic_store" ? intern("void") : t};
   }
+  // Why a file cannot copy values of a type. Empty if it can.
+  std::string uncopyable(Type t, unsigned module) const {
+    auto &s = shapes[t];
+    if (borrows(t))
+      return "a borrow";
+    if (s.name == "[]<fixed>")
+      return uncopyable(s.element, module);
+    if (analysis.destructors.contains(s.name))
+      return "'" + std::string(s.name) + "', which has a destructor";
+    std::string why;
+    if (auto it = records.find(s.name); it != records.end()) {
+      // A copy of a token would prove what its module never said.
+      auto &def = nodes[analysis.records.at(s.name)];
+      if (def.opaque && def.module != module)
+        return "'" + std::string(s.name) +
+               "', which is opaque outside its module";
+      for (auto &field : it->second)
+        if (why.empty())
+          why = uncopyable(values[field.second].type, module);
+    } else if (auto it = analysis.sums.find(s.name); it != analysis.sums.end())
+      for (auto &v : it->second)
+        if (why.empty() && v.second.payload)
+          why = uncopyable(v.second.payload, module);
+    return why;
+  }
   bool borrows(Type t) const {
     auto &s = shapes[t];
     if (reference(s.name) || dynamicRef(s.name) || s.name == "[]" ||
@@ -765,7 +790,7 @@ class Checker {
     match(c[1], word, expr(c[1], word).type);
     return {intern("void")};
   }
-  std::vector<Id> guarded, exchanged;
+  std::vector<Id> guarded, exchanged, copied;
   Type optionOf(Id id, Type value) {
     auto key = "Option(" + display(value) + ")";
     auto [it, fresh] = analysis.applied.try_emplace(std::move(key), id);
@@ -1511,6 +1536,13 @@ class Checker {
       analysis.constants.insert(id);
     return v;
   }
+  // Whether an array can repeat the value, as its parts are constants.
+  bool fixed(Id id) const {
+    return analysis.constants.contains(id) ||
+           (nodes[id].kind == "elements" &&
+            std::ranges::all_of(nodes[id].children,
+                                [&](Id item) { return fixed(item); }));
+  }
   Value constructor(Id id, Type hint, Text tag, Id arg) {
     auto t = shapes[hint].name;
     if (variants.contains(t) && variants.at(t).contains(tag) && !arg) {
@@ -1578,7 +1610,7 @@ class Checker {
         return error(id, "widen requires a type without narrowing");
       return {dst, false, false, src.constant};
     }
-    if (n.kind == "rounding") {
+    if (n.kind == "builtin") {
       std::string name(n.value);
       // Only functions come before the builtin, so do not pick one silently.
       if (auto decl = lookup(n.value);
@@ -1586,9 +1618,30 @@ class Checker {
           analysis.signatures.contains(
               shapes[shapes[values[*decl].type].element].name))
         return error(id, "to call the function pointer write (" + name +
-                             ")(...), as " + name + "(x) rounds a float");
+                             ")(...), as " + name + "(x) " +
+                             (name == "copy"            ? "copies a value"
+                              : name == "leading_zeros" ? "counts zero bits"
+                                                        : "rounds a float"));
       if (n.children.size() != 1)
         return error(id, name + " takes one argument");
+      if (name == "copy") {
+        auto v = expr(n.children[0], hint);
+        if (!v.type)
+          return {};
+        if (shapes[v.type].name == "void")
+          return error(id, "copy requires a value");
+        if (analysis.soaRows.contains(n.children[0]))
+          return error(id, "copy cannot take a whole #soa row");
+        copied.push_back(id);
+        return {v.type, false, false, v.constant};
+      }
+      if (name == "leading_zeros") {
+        auto v = expr(n.children[0], intern("u32"));
+        auto t = shapes[v.type].name;
+        if (v.type && t != "u32" && t != "u64" && t != "usize")
+          return error(id, "leading_zeros requires u32, u64 or usize");
+        return {intern("u32"), false, false, v.constant};
+      }
       auto v = expr(n.children[0], hint);
       if (v.type && !floating(shapes[v.type].name))
         return error(id, name + " requires f32 or f64");
@@ -1732,17 +1785,28 @@ class Checker {
       auto elem =
           expr(n.children[0],
                shapes[hint].name == "[]<fixed>" ? shapes[hint].element : 0);
-      auto t = shapes[elem.type].name;
       auto variant = analysis.cases.find(n.children[0]);
-      bool empty = variant != analysis.cases.end() && !variant->second.payload;
+      bool empty = variant != analysis.cases.end()
+                       ? !variant->second.payload
+                       : repeatsVariant(nodes, analysis, n.children[0]);
+      uint64_t each = 1;
+      auto leaf = elem.type;
+      for (; shapes[leaf].name == "[]<fixed>"; leaf = shapes[leaf].element)
+        each *= shapes[leaf].length;
+      auto t = shapes[leaf].name;
+      if (!elem.type)
+        return {};
       if (!n.value.empty() ||
-          !(empty || (elem.constant &&
+          !(empty || (fixed(n.children[0]) &&
                       (numeric(t) || t == "bool" || variants.contains(t)))))
-        return error(id, "array repetition needs a scalar constant or a "
-                         "variant without payload");
+        return error(id, "array repetition needs a constant number, boolean or "
+                         "enum, an array of these, or a variant without "
+                         "payload");
       auto count = length(n.children[1]);
       if (!count || *count > 65536)
         return error(id, "expected a constant array count up to 65536");
+      if (*count && each > 65536 / *count)
+        return error(id, "array repetition is limited to 65536 values in all");
       return {intern("[]<fixed>", elem.type, *count), false, false, !empty};
     }
     if (n.kind == "elements") {
@@ -2231,6 +2295,14 @@ public:
         if (borrows(whole ? held : shapes[held].element))
           error(id, whole ? "#exchange cannot replace a borrow"
                           : "load and store cannot move a borrow");
+      }
+    if (!diag.errors)
+      for (auto id : copied) {
+        auto t = analysis.typeIds[id] ? analysis.typeIds[id] : values[id].type;
+        if (reference(shapes[t].name))
+          error(id, "copy takes the value itself, as in copy(*x)");
+        else if (auto why = uncopyable(t, nodes[id].module); !why.empty())
+          error(id, "cannot copy " + why);
       }
     if (!diag.errors)
       for (auto call : spawns) {

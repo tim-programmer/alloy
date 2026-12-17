@@ -302,9 +302,186 @@ wrap :: (x: i32, n: i32) -> i32 { return wrap(i32, widen(i64, x) * 10) + n; }
                 "round :: (x: f64) -> i32 { return 9; } #test t :: () { #assert(round(1.5) == 9 && floor(1.5) == 1.0); }",
                 "h :: (x: f64) -> f64 { return 7.0; } f :: (ceil: *(f64) -> f64) -> f64 { return #unsafe (ceil)(0.5); } "
                 "#test t :: () { #assert(f(&h) == 7.0); }",
+                # Trait methods are called in another way.
+                "#trait R { round :: (b: &Self) -> f32; copy :: (b: &Self) -> f32; } B :: struct { v: f32; } "
+                "b_round :: (b: &B) -> f32 { return b.v; } #impl R for B { round = b_round; copy = b_round; } "
+                "#test t :: () { x: f32 = 2.5; #assert(round(x) == 3.0 && copy(x) == 2.5); }",
                 "S :: struct { trunc: i32; } #test t :: () { s := S.{4}; #assert(s.trunc == 4 && trunc(1.5) == 1.0); }"):
             with self.subTest(source=source):
                 self.assertIn("PASS t", self.run_tool("test", "-", text=source))
+
+    def test_repeated_arrays(self):
+        """Constant arrays repeat like scalars, in functions, module storage and #run."""
+        source = """
+Color :: enum { Red, Green }
+Slot :: struct { id: u32; }
+release :: (s: &mut Slot) {}
+#impl Drop for Slot { drop = release; }
+row :: () -> [3]u16 { return [1, 2, 3]; }
+ROW :: #run row();
+COUNT :: 4;
+TABLE: [2][3]u16 = [ROW; 2];
+mut state: [300][200]u32 = [[7; 200]; 300];
+grid :: () -> i32 { a := [[[2; 3]; 4]; 5]; return a[4][3][2] + a[0][0][0]; }
+GRID :: #run grid();
+#test t :: () {
+    x: [4][2]i64 = [[0; 2]; 4];
+    y := [[[3; 2]; 5]; COUNT];
+    z := [ROW; 2];
+    e := [[Color.Green, Color.Red]; 3];
+    f: [2][2]f32 = [[1.5, -2.0]; 2];
+    slots: [3][2]Option(Slot) = [[.None; 2]; 3];
+    big := [[9; 100]; 100];
+    // Repeating a constant does not move it.
+    view := &ROW;
+    again := [ROW; 3];
+    #assert(again[2][0] == view[0]);
+    #assert(x[3][1] == 0 && y[3][4][1] == 3 && y.len == 4 && z[1][2] == 3 && TABLE[1][1] == 2);
+    #assert(e[2][0] == Color.Green && e[2][1] == Color.Red && f[1][1] == -2.0 && GRID == 4);
+    #assert(big[99][99] == 9 && big[0][0] == 9);
+    for (i in 0..3) { for (j in 0..2) {
+        match (&slots[i][j]) { .None => {}, .Some(s) => { #assert(false); } }
+    } }
+    #unsafe { #assert(state[299][199] == 7); state = [[5; 200]; 300]; #assert(state[299][199] == 5); }
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "a.alloy"
+            path.write_text(source)
+            self.assertIn("PASS t", self.run_tool("test", path))
+            for target in ("thumbv6m-none-eabi", "thumbv8m.main-none-eabi"):
+                for level in ("-O0", "-O2"):
+                    self.run_tool("object", level, "--target=" + target, path, Path(tmp) / "a.o")
+        needs = "array repetition needs a constant number, boolean or enum, an array of these"
+        for code, error in (
+                ("f :: () { x := [[0; 300]; 300]; }", "array repetition is limited to 65536 values in all"),
+                ("f :: () { x := [[[0; 41]; 40]; 40]; }", "array repetition is limited to 65536 values in all"),
+                ("f :: (v: u32) { x := [[v; 2]; 3]; }", needs),
+                ("f :: (v: u32) { x := [[1, v]; 3]; }", needs),
+                ("f :: () { a := [1, 2]; x := [a; 3]; }", needs),
+                ("P :: struct { a: u32; } f :: () { x := [[P.{1}]; 3]; }", needs),
+                ("f :: () { x: [3][2]Option(u8) = [[.Some(1); 2]; 3]; }", needs),
+                ("f :: () { x: [3][2]u8 = [[300; 2]; 3]; }", "integer literal out of range for u8"),
+                ("f :: () { x: [3][2]u8 = [[1; 3]; 3]; }", "expected [3][2]u8, found [3][3]u8")):
+            with self.subTest(code=code):
+                self.assertIn(error, self.run_tool("check", "-", text=code, code=1))
+
+    def test_copy(self):
+        """copy duplicates values that nothing else has to keep unique."""
+        source = """
+S :: struct { g: [3]i32; big: [200]u32; o: Option([2]u8); }
+#protected shared: [4]u32 = [3; 4];
+take :: (d: &mut S, s: &S) { d.g = copy(s.g); d.big = copy(s.big); d.o = copy(s.o); }
+sum :: (a: [200]u32, b: u32) -> u32 { return a[199] + b; }
+bump :: (s: &mut S) -> u32 { s.big[199] += 100; return 1; }
+twin :: () -> i32 { mut a := [1, 2]; b := copy(a); a[1] = 9; return a[0] + b[1]; }
+TWIN :: #run twin();
+#generic(T: type) dup :: (x: &T) -> T { return copy(*x); }
+pair :: (s: &S) -> S { return dup(s); }
+#test t :: () {
+    mut s := S.{[1, 2, 3], [5; 200], .Some([8, 9])};
+    mut d := copy(s);
+    s.g[0] = 50;
+    s.big[199] = 6;
+    #assert(d.g[0] == 1 && d.big[199] == 5);
+    take(&mut d, &s);
+    #assert(d.g[0] == 50 && d.big[199] == 6);
+    s.g = copy(s.g);
+    s.big = copy(s.big);
+    #assert(sum(copy(s.big), bump(&mut s)) == 7 && s.big[199] == 106);
+    r := &s;
+    p := copy(*r);
+    q := pair(r);
+    #assert(p.big[199] == r.big[199] && q.g[0] == 50 && TWIN == 3 && copy(5) == 5);
+    match (copy(s.o)) { .Some(v) => { #assert(v[1] == 9); }, .None => { #assert(false); } }
+    mut now: [4]u32 = [0; 4];
+    critical { now = copy(shared); shared[0] = 1; }
+    #assert(now[0] == 3);
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "a.alloy"
+            path.write_text(source)
+            self.assertIn("PASS t", self.run_tool("test", path))
+            for target in ("thumbv6m-none-eabi", "thumbv8m.main-none-eabi"):
+                for level in ("-O0", "-O2"):
+                    self.run_tool("object", level, "--target=" + target, path, Path(tmp) / "a.o")
+            (Path(tmp) / "token.alloy").write_text(
+                "#opaque Token :: struct { id: u32; }\nsame :: (t: &Token) -> Token { return copy(*t); }\n")
+            head = '#import "token.alloy";\n'
+            path.write_text(head + "f :: (t: &Token) -> Token { return same(t); }\n")
+            self.run_tool("check", path)
+            for code in ("f :: (t: &Token) -> Token { return copy(*t); }",
+                         "H :: struct { a: [2]Option(Token); } f :: (h: &H) -> H { return copy(*h); }",
+                         "#generic(T: type) dup :: (x: &T) -> T { return copy(*x); } "
+                         "f :: (t: &Token) -> Token { return dup(t); }"):
+                path.write_text(head + code + "\n")
+                with self.subTest(code=code):
+                    self.assertIn("cannot copy 'Token', which is opaque outside its module",
+                                  self.run_tool("check", path, code=1))
+        types = "P :: struct { a: u32; b: u32; } T :: struct { id: u32; } free_t :: (t: &mut T) {} " \
+                "#impl Drop for T { drop = free_t; } W :: struct { t: [2]Option(T); }\n"
+        for code, error in (
+                ("f :: (w: &W) { x := copy(w.t); }", "cannot copy 'T', which has a destructor"),
+                ("f :: (x: &P) { y := copy(x); }", "copy takes the value itself, as in copy(*x)"),
+                ("f :: (x: &mut P) { y := copy(x); }", "copy takes the value itself, as in copy(*x)"),
+                ("f :: (x: []u8) { y := copy(x); }", "cannot copy a borrow"),
+                ("R :: struct { r: &u32; } f :: (x: &u32) { a := R.{x}; b := copy(a); }", "cannot copy a borrow"),
+                ("f :: (p: P) { y := copy(p, 1); }", "copy takes one argument"),
+                ("g :: () {} f :: () { copy(g()); }", "copy requires a value"),
+                ("f :: () { x := #soa [P.{1, 2}]; y := copy(x[0]); }", "copy cannot take a whole #soa row"),
+                ("f :: (p: P) { mut q := p; r := &mut q; s := copy(q); r.a = 1; }", "access conflicts with an active borrow"),
+                ("f :: (p: P) { q := p; s := copy(p); }", "use of moved value"),
+                ("#protected s: [2]u32 = [0; 2]; f :: () { x := copy(s); }", "protected state requires a critical section"),
+                ("f :: (copy: *(u32) -> u32) -> u32 { return #unsafe copy(1); }",
+                 "to call the function pointer write (copy)(...), as copy(x) copies a value")):
+            with self.subTest(code=code):
+                self.assertIn(error, self.run_tool("check", "-", text=types + code, code=1))
+        # Reading beside a shared borrow is fine, and own functions come first.
+        self.run_tool("check", "-", text=types + "f :: (p: P) -> u32 { r := &p; s := copy(p); return r.a + s.a; }")
+        self.assertIn("PASS t", self.run_tool("test", "-", text="copy :: (x: i32) -> i32 { return x * 2; } "
+                                              "#test t :: () { #assert(copy(2) == 4); }"))
+
+    def test_leading_zeros(self):
+        source = """
+slow :: (x: u64, width: u64) -> u32 {
+    mut n: u64 = 0;
+    while (n < width && ((x >> (width - 1 - n)) & 1) == 0) { n += 1; }
+    return narrow(u32, n);
+}
+FIXED :: #run leading_zeros(16);
+WIDE: [2]u32 = [#run leading_zeros(wrap(u64, 0)), #run leading_zeros(wrap(u64, 1))];
+#test t :: () {
+    #assert(FIXED == 27 && WIDE[0] == 64 && WIDE[1] == 63 && leading_zeros(1) == 31);
+    mut x: u64 = 0x9E3779B97F4A7C15;
+    for (j in 0..64) {
+        i := wrap(u64, j);
+        y := x >> i;
+        #assert(leading_zeros(y) == slow(y, 64));
+        low := wrap(u32, y >> 32) >> wrap(u32, i % 32);
+        #assert(leading_zeros(low) == slow(widen(u64, low), 32));
+    }
+    x = 0;
+    #assert(leading_zeros(x) == 64 && leading_zeros(wrap(u32, x)) == 32);
+    #assert(leading_zeros(wrap(usize, x)) == wrap(u32, size_of(usize)) * 8);
+}
+#export nlz :: (x: u32) -> u32 { return leading_zeros(x); }
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "a.alloy"
+            path.write_text(source)
+            self.assertIn("PASS t", self.run_tool("test", path))
+            for target in ("thumbv6m-none-eabi", "thumbv8m.main-none-eabi"):
+                for level in ("-O0", "-O2"):
+                    self.run_tool("object", level, "--target=" + target, path, Path(tmp) / "a.o")
+        for code, error in (
+                ("f :: (x: i32) -> u32 { return leading_zeros(x); }", "leading_zeros requires u32, u64 or usize"),
+                ("f :: (x: u8) -> u32 { return leading_zeros(x); }", "leading_zeros requires u32, u64 or usize"),
+                ("f :: () -> u32 { return leading_zeros(); }", "leading_zeros takes one argument"),
+                ("f :: (leading_zeros: *(u32) -> u32) -> u32 { return #unsafe leading_zeros(1); }",
+                 "as leading_zeros(x) counts zero bits")):
+            with self.subTest(code=code):
+                self.assertIn(error, self.run_tool("check", "-", text=code, code=1))
 
     def test_compile_time_table(self):
         """A window computed by #run has the integers that C computes."""

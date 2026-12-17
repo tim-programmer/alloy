@@ -76,6 +76,9 @@ class Ownership {
     }
     if (n.kind == "raw-cast")
       return use(s, c[1]);
+    // An array repeats constants, which stay usable.
+    if (n.kind == "repeat" || (n.kind == "builtin" && n.value == "copy"))
+      return use(s, c[0], Read);
     // The condition runs again after every wakeup.
     if (n.kind == "await-until")
       use(s, c[0]);

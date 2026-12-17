@@ -987,9 +987,9 @@ void resolveAliases(Tree &tree) {
       if (auto it = tree.aliases.find(n.value); it != tree.aliases.end())
         n.value = it->second;
 }
-bool isRounding(Text name) {
+bool isBuiltin(Text name) {
   return name == "trunc" || name == "floor" || name == "ceil" ||
-         name == "round";
+         name == "round" || name == "copy" || name == "leading_zeros";
 }
 void preferDeclared(Tree &tree) {
   // The functions of math.h, double to double, do what the builtins do. A
@@ -1007,10 +1007,10 @@ void preferDeclared(Tree &tree) {
   for (auto &n : tree.nodes)
     if ((n.kind == "function" || n.kind == "prototype" ||
          n.kind == "generic") &&
-        isRounding(n.value) && !standard(n))
+        isBuiltin(n.value) && !standard(n))
       own.insert(n.value);
   for (Id id = 0, end = tree.nodes.size(); id < end; ++id)
-    if (tree.nodes[id].kind == "rounding" &&
+    if (tree.nodes[id].kind == "builtin" &&
         own.contains(tree.nodes[id].value)) {
       auto callee = tree.nodes[id];
       callee.kind = "name";

@@ -259,7 +259,8 @@ class Resolver {
       return typeOf(c[0]);
     if (n.kind == "exchange" || (n.kind == "raw" && !c.empty()))
       return typeOf(c[0]);
-    if (n.kind == "await" || n.kind == "rounding")
+    if (n.kind == "await" ||
+        (n.kind == "builtin" && n.value != "leading_zeros"))
       return typeOf(c[0]);
     if (n.kind == "widen" || n.kind == "narrow" || n.kind == "wrap" ||
         n.kind == "raw-cast")
@@ -587,7 +588,7 @@ void applyScope(std::vector<Node> &nodes, Id root, const Scope &scope,
       diag.error(n.value, "cannot declare a name in an imported module");
       continue;
     }
-    if (n.kind == "rounding" && !scope.prefix.empty() &&
+    if (n.kind == "builtin" && !scope.prefix.empty() &&
         functions.contains(n.value)) {
       // The module has a function of this name, see preferDeclared.
       Node callee{"name", {}, n.value, {}};

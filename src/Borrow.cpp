@@ -385,7 +385,8 @@ class BorrowChecker {
         return Loan{{id}, false};
       return {};
     }
-    if (n.kind == "query" || a.addresses.contains(id))
+    // An array repeats constants, which borrow nothing.
+    if (n.kind == "query" || n.kind == "repeat" || a.addresses.contains(id))
       return {};
     // The raw pointer borrows nothing. Whoever made it vouches for its use.
     if (n.kind == "raw-cast") {
@@ -394,6 +395,17 @@ class BorrowChecker {
     }
     if (n.kind == "literal" && ref(id))
       return Loan{{id}, false};
+    // A copy holds no borrows. It only reads a variable, where a move writes.
+    if (n.kind == "builtin" && n.value == "copy") {
+      Id from = c[0];
+      while (nodes[from].kind == "unary" && nodes[from].value == "#unsafe")
+        from = nodes[from].children[0];
+      if (nodes[from].kind == "name")
+        conflict(loans, from, a.declarations[from], false);
+      else
+        visit(loans, from);
+      return {};
+    }
     if (n.kind == "name") {
       auto decl = a.declarations[id];
       auto t = a.types[id];
