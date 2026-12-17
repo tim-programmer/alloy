@@ -684,8 +684,8 @@ and `int p[]` are `*mut i32`, or `*i32` with `const`, and a call passes
 pointer.
 
 A function can take and return an enum, as the integer that Clang gives it: `i32`
-if a member is negative and otherwise `u32`, or `i32` on Windows. Larger values make it
-64 bits wide. Generators read the [members](generators.md#c-macros). A pointer to an enum
+if a member is negative and otherwise `u32`, or 64 bits wide if a member needs it. On
+Windows it is always `i32`, and larger members lose their upper bits. Generators read the [members](generators.md#c-macros). A pointer to an enum
 or a field of that type is left out, because GCC for Arm uses one or two bytes for a
 small enum and Clang four.
 

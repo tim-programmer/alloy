@@ -361,7 +361,7 @@ enum early give_early(enum early x) { return x == EARLIEST ? 0 : EARLIEST; }
 enum large give_large(enum large x) { return x == HIGH_PART ? LOW_PART : HIGH_PART; }
 status_t run_hook(const struct hooks *h, enum colour c) { return from_alloy(h->handler(c)); }
 """
-        # An enum without negative members is an int on Windows, where the target of Clang says so.
+        # Every enum is an int on Windows, which cuts off the large member as well.
         source = """#c_import "api.h";
 #run { if (PLAIN) { #insert "colour :: (x: i32) -> i32 { return x; }"; } else { #insert "colour :: (x: i32) -> u32 { return wrap(u32, x); }"; } }
 hook :: (c: KIND) -> i32 { if (c == 1) { return -1; } return 0; }
@@ -371,7 +371,7 @@ main :: () -> i32 {
     #unsafe {
         if (give_status(1) != -1 || give_status(0) != 0) { return 1; }
         if (take_colour(colour(1), -1) != 5) { return 2; }
-        if (wrap(i64, give_large(0)) != 1 << 40) { return 3; }
+        if (wrap(i64, give_large(0)) != HIGH) { return 3; }
         if (give_early(-2) != 0 || give_early(0) != -2) { return 5; }
         if (run_hook(&h, 1) != -1 || run_hook(&h, 0) != 0) { return 4; }
     }
@@ -380,6 +380,7 @@ main :: () -> i32 {
 """
         windows = sys.platform == "win32"
         source = source.replace("PLAIN", str(windows).lower()).replace("KIND", "i32" if windows else "u32")
+        source = source.replace("HIGH", "0" if windows else "1 << 40")
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "api.h").write_text(header)
